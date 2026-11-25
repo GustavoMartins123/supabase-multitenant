@@ -22,6 +22,13 @@ inherently all-or-nothing on a single host** — the canary strategy below buys
 you a rehearsal, not a partial blast radius. Do not describe a control-plane
 upgrade to users as "canaried".
 
+After a new Postgres image, project databases keep their old extension versions
+until they are updated. `bash servidor/generateProject/update_extensions.sh`
+lists what is behind for pg_net, vector, supabase_vault and pg_graphql; run it
+again with `--apply` to update them, one extension per transaction. Extensions
+without an update path between the two versions are reported and left as they
+are.
+
 ## Version numbering
 
 - `VERSION` is `major.minor.patch[-prerelease]`, no build metadata.

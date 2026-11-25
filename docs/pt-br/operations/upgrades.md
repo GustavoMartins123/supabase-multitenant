@@ -24,6 +24,13 @@ tudo-ou-nada num host único** — a estratégia de canário abaixo compra um
 ensaio, não um raio de alcance parcial. Não descreva um upgrade de control
 plane para os usuários como "canariado".
 
+Depois de uma imagem nova do Postgres, os bancos dos projetos continuam com as
+versões antigas das extensões até alguém atualizar. `bash
+servidor/generateProject/update_extensions.sh` lista o que está atrasado em
+pg_net, vector, supabase_vault e pg_graphql; com `--apply` ele atualiza, uma
+extensão por transação. Extensões sem caminho de atualização entre as duas
+versões são avisadas e ficam como estão.
+
 ## Numeração de versão
 
 - `VERSION` é `major.minor.patch[-prerelease]`, sem build metadata.
