@@ -67,6 +67,7 @@ PUSH_NOTIFICATION_LEASE_SECONDS = env_float(
     "PUSH_NOTIFICATION_LEASE_SECONDS", 900, minimum=30
 )
 PUSH_SCHEMA_RETRY_SECONDS = env_float("PUSH_SCHEMA_RETRY_SECONDS", 60, minimum=1)
+PUSH_SCHEMA_RETRY_MAX_SECONDS = env_float("PUSH_SCHEMA_RETRY_MAX_SECONDS", 1800, minimum=1)
 PUSH_DB_CONNECT_TIMEOUT = env_float("PUSH_DB_CONNECT_TIMEOUT", 10, minimum=0.1)
 PUSH_MAX_TENANT_CONNECTIONS = env_int("PUSH_MAX_TENANT_CONNECTIONS", 32)
 PUSH_IDLE_WAKEUP_SECONDS = env_float("PUSH_IDLE_WAKEUP_SECONDS", 30, minimum=0.1)
@@ -286,6 +287,25 @@ async def close_connection(conn):
             await conn.close(timeout=5)
         except Exception:
             conn.terminate()
+
+
+def schema_retry_delay(previous):
+    if previous is None:
+        return PUSH_SCHEMA_RETRY_SECONDS
+    return min(previous * 2, max(PUSH_SCHEMA_RETRY_SECONDS, PUSH_SCHEMA_RETRY_MAX_SECONDS))
+
+
+async def discover_tenant_databases(conn):
+    if await conn.fetchval("SELECT to_regclass('public.projects') IS NOT NULL"):
+        sql = """SELECT d.datname FROM pg_database d
+        JOIN public.projects p ON d.datname = '_supabase_' || p.name
+        WHERE d.datallowconn
+        AND d.datname NOT IN ('_supabase','_supabase_template','_supabase_storage')"""
+    else:
+        sql = """SELECT datname FROM pg_database
+        WHERE datallowconn AND starts_with(datname,'_supabase_')
+        AND datname NOT IN ('_supabase','_supabase_template','_supabase_storage')"""
+    return {r["datname"] for r in await conn.fetch(sql)}
 
 
 async def validate_notification_schema(conn):
@@ -634,6 +654,7 @@ async def poll_tenant(db_name, connection_slots, client=None, http_slots=None):
     def listener(connection, pid, channel, payload):
         wakeup.set()
 
+    schema_wait = None
     while True:
         conn = None
         try:
@@ -647,6 +668,9 @@ async def poll_tenant(db_name, connection_slots, client=None, http_slots=None):
                         server_settings={"application_name": "supabase-push-worker"},
                     )
                     await validate_notification_schema(conn)
+                    if schema_wait is not None:
+                        event("SCHEMA_AVAILABLE", tenant=project_name)
+                        schema_wait = None
                     await conn.add_listener("new_push", listener)
                     deadline = time.monotonic() + PUSH_TENANT_SESSION_SECONDS
                     while time.monotonic() < deadline:
@@ -684,12 +708,14 @@ async def poll_tenant(db_name, connection_slots, client=None, http_slots=None):
             event("TENANT_REMOVED", tenant=project_name)
             return
         except NotificationSchemaUnavailable:
-            event(
-                "SCHEMA_UNAVAILABLE",
-                tenant=project_name,
-                migration="20261014_01_delivery_fencing.sql",
-            )
-            await asyncio.sleep(PUSH_SCHEMA_RETRY_SECONDS)
+            if schema_wait is None:
+                event(
+                    "SCHEMA_UNAVAILABLE",
+                    tenant=project_name,
+                    migration="20261014_01_delivery_fencing.sql",
+                )
+            schema_wait = schema_retry_delay(schema_wait)
+            await asyncio.sleep(schema_wait)
         except Exception as exc:
             # Driver errors may include DSNs, SQL parameter values or credentials.
             event(
@@ -730,14 +756,9 @@ async def worker_manager():
                         timeout=PUSH_DB_CONNECT_TIMEOUT,
                         command_timeout=PUSH_DB_CONNECT_TIMEOUT,
                     )
-                    databases = await conn.fetch(
-                        """SELECT datname FROM pg_database
-                        WHERE starts_with(datname,'_supabase_')
-                        AND datname NOT IN ('_supabase','_supabase_template','_supabase_storage')"""
-                    )
                     await reconcile_workers(
                         active_tasks,
-                        {r["datname"] for r in databases},
+                        await discover_tenant_databases(conn),
                         connection_slots,
                         client,
                         http_slots,
