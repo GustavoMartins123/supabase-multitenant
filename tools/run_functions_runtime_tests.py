@@ -1321,14 +1321,26 @@ def main() -> None:
                 ws_headers = gw_headers('/functions/v1/ws_wasm')
                 hdr_kw = 'additional_headers' if 'additional_headers' in inspect.signature(websockets.connect).parameters else 'extra_headers'
 
-                async def run_ws_echo() -> str:
+                async def run_ws_echo() -> tuple[str, str, list[float]]:
                     async with websockets.connect(ws_url, **{hdr_kw: ws_headers}) as ws:
                         await ws.send('hello')
-                        return str(await asyncio.wait_for(ws.recv(), timeout=5))
+                        first = str(await asyncio.wait_for(ws.recv(), timeout=5))
+                        beta_latencies: list[float] = []
+                        for _ in range(10):
+                            t_one = time.monotonic()
+                            one = client.get(f'{rt_origin}/imported', headers=beta_hdrs, timeout=5.0)
+                            assert one.status_code == 200, (one.status_code, one.text)
+                            beta_latencies.append(time.monotonic() - t_one)
+                        await asyncio.sleep(3)
+                        await ws.send('still-alive')
+                        second = str(await asyncio.wait_for(ws.recv(), timeout=5))
+                        return first, second, beta_latencies
 
-                ws_reply = asyncio.run(run_ws_echo())
-                assert ws_reply == 'ws-wasm:hello:42', ws_reply
+                ws_reply, ws_second, beta_latencies = asyncio.run(run_ws_echo())
+                assert ws_reply == 'ws-wasm:hello:42' and ws_second == 'ws-wasm:still-alive:42', (ws_reply, ws_second)
                 record('websocket_gateway_and_wasm_module_execution')
+                assert max(beta_latencies) < 0.5, f'open WS on test_alpha slowed test_beta calls: {[round(x, 2) for x in beta_latencies]}'
+                record('websocket_does_not_pause_cleanup_for_other_projects')
 
             if args.result:
                 args.result.write_text(json.dumps({'contract': args.contract, 'image': args.edge_image, 'checks': checks}, indent=2))
