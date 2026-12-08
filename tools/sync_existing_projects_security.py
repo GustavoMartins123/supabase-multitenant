@@ -37,7 +37,8 @@ PROJECT_SLUG_RE = re.compile(r"^[a-z_][a-z0-9_]{2,39}$")
 ENV_LINE_RE = re.compile(r"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 TENANT_SERVICE_PASSWORD_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 ENV_DIFF_SECRET_LINE_RE = re.compile(
-    r"^([+-][ \t]*(?:export[ \t]+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)[A-Z0-9_]*=).+$"
+    r"^([ +-][ \t]*(?:export[ \t]+)?(?:[A-Za-z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY|CREDENTIAL|DSN)[A-Za-z0-9_]*|(?:[A-Za-z0-9_]*_)?PASS)=).+$",
+    re.IGNORECASE,
 )
 AUTH_DB_PASSWORD_INTERP = "${AUTH_DB_PASSWORD:?defina AUTH_DB_PASSWORD no .env do projeto}"
 POSTGREST_DB_PASSWORD_INTERP = (
@@ -1291,9 +1292,9 @@ def _merge_region_lines(
             if not _subsequence(added, rewritten):
                 out.extend(added)
             if insertion is ours_edit:
-                edit_ours.pop(pos, None)
+                edit_ours.pop(insertion[1], None)
             else:
-                edit_theirs.pop(pos, None)
+                edit_theirs.pop(insertion[1], None)
         else:
             start = min(ours_edit[1], theirs_edit[1])
             end = max(ours_edit[2], theirs_edit[2])
@@ -1882,8 +1883,9 @@ def build_parser() -> argparse.ArgumentParser:
         dest="force_templates",
         action="store_true",
         help=(
-            "Replace project files reported as conflict/no-history with the rendered template "
-            "(a mode-0600 backup is kept); without it a project in that state is left untouched"
+            "Replace the nginx, keys, pooler stream and Dockerfile files reported as conflict/no-history "
+            "with the rendered template (a mode-0600 backup is kept). docker-compose.yml is never replaced: "
+            "in a conflict only the security keys are applied and the rest has to be merged by hand"
         ),
     )
     parser.add_argument(
