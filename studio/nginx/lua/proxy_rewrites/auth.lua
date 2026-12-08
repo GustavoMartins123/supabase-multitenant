@@ -74,4 +74,5 @@ if not signed then
     return ngx.exit(ngx.HTTP_INTERNAL_SERVER_ERROR)
 end
 
+require("security.clear_tenant_headers").clear({ preserve_control_plane_auth = true })
 ngx.var.server_path = server_domain .. "/api/projects/internal/auth-admin/" .. context.ref

@@ -18,3 +18,4 @@ local authorization = headers["X-GraphQL-Authorization"]
 
 ngx.req.set_header("apikey", key)
 ngx.req.set_header("Authorization", authorization)
+require("security.clear_tenant_headers").clear()

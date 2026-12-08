@@ -56,19 +56,41 @@ STRIPPED_REQUEST_HEADERS = frozenset(
         "host",
         "content-length",
         "connection",
+        "cookie",
+        "proxy-authorization",
         "x-internal-version",
         "x-internal-service",
         "x-internal-timestamp",
         "x-internal-nonce",
         "x-internal-signature",
         "x-user-token",
+        "x-user-id",
         "x-user-groups",
         "x-user-username",
         "x-user-display-name",
+        "x-step-up-token",
+        "x-project-ref",
         "remote-groups",
         "remote-email",
+        "remote-user",
+        "remote-name",
     }
 )
+STRIPPED_REQUEST_HEADER_PREFIXES = (
+    "x-internal-",
+    "x-user-",
+    "x-studio-",
+    "x-assistant-",
+    "x-identity-",
+    "remote-",
+)
+
+
+def _is_stripped_request_header(name: str) -> bool:
+    lowered = name.lower()
+    return lowered in STRIPPED_REQUEST_HEADERS or lowered.startswith(
+        STRIPPED_REQUEST_HEADER_PREFIXES
+    )
 
 
 def _reader_connection_params(
@@ -260,7 +282,7 @@ async def proxy_project_auth_admin(
     headers = {
         name: value
         for name, value in request.headers.items()
-        if name.lower() not in STRIPPED_REQUEST_HEADERS
+        if not _is_stripped_request_header(name)
     }
     headers["Authorization"] = f"Bearer {service_key}"
     headers["apikey"] = service_key
