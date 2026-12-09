@@ -15,6 +15,7 @@ if not key or key == "" then
 end
 ngx.req.set_header("Authorization", "Bearer " .. key)
 ngx.req.set_header("apikey", key)
+require("security.clear_tenant_headers").clear()
 ngx.var.storage_upstream_uri = require("utils.proxy_uri").escape_path(ngx.var.uri)
 ngx.ctx.service_key = key
 
