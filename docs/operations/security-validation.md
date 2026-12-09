@@ -16,8 +16,9 @@ python tools/run_functions_security_tests.py \
   --edge-image ghcr.io/gustavomartins123/multitenant-edge-runtime:v1.79.5-wsfix
 ```
 
-The runtime harness (`tools/run_functions_runtime_tests.py`, 20 checks) includes
-`worker_filesystem_scope_isolated` and `fake_websocket_upgrade_does_not_lock_slots`:
+The runtime harness (`tools/run_functions_runtime_tests.py`, 21 checks) includes
+`worker_filesystem_scope_isolated`, `fake_websocket_upgrade_does_not_lock_slots` and
+`websocket_does_not_pause_cleanup_for_other_projects`:
 every user worker gets a private `/tmp` (`tmpFsConfig`, 5 MiB quota per isolate so
 all 24 global workers fit within the 128 MiB `/tmp` tmpfs), `DENO_DIR` is isolated
 on its own 128 MiB `/var/cache/deno` tmpfs mount, workers cannot read or write

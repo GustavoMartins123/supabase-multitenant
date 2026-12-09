@@ -514,6 +514,7 @@ type Isolate = { free: () => void }
 type UserWorkersControl = {
   create(options: Record<string, unknown>): Promise<UserWorker>
   tryCleanupIdleWorkers(timeoutMs: number): Promise<number>
+  terminate?(key: string, force?: boolean): Promise<boolean>
   memStats(): Promise<Record<string, unknown>>
 }
 const userWorkers = () => (EdgeRuntime.userWorkers as unknown as UserWorkersControl)
@@ -626,12 +627,16 @@ function forgetEndedIsolates(stats: Record<string, unknown>): void {
   }
 }
 
+function cleanupKeepsLiveWebSockets(): boolean {
+  return typeof userWorkers().terminate === 'function'
+}
+
 async function runSweep(): Promise<void> {
   const started = Date.now()
   let reaped = 0
   let stats: Record<string, unknown>
   try {
-    if (upgradedAlive === 0 && wsNegotiating === 0) {
+    if (cleanupKeepsLiveWebSockets() || (upgradedAlive === 0 && wsNegotiating === 0)) {
       reaped = await userWorkers().tryCleanupIdleWorkers(SWEEP_REPLY_TIMEOUT_MS)
     }
     stats = await userWorkers().memStats()
