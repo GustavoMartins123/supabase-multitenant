@@ -8,6 +8,7 @@ import io
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -689,6 +690,55 @@ class SyncExistingProjectsSecurityTests(unittest.TestCase):
             no_labels, "demo_proj", no_labels, {}, base_env, segregate_networks=True
         )
         self.assertIn('    labels:\n      - "traefik.docker.network=supabase-project-gateways"\n', out)
+
+    def test_sync_diff_redacts_env_secrets_including_context_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            templates, server_env, projects, history = self._world(root)
+            proj = self._make_project(projects, self.NGINX_V1)
+            env_path = proj / ".env"
+            env_path.write_text(
+                env_path.read_text(encoding="utf-8")
+                + "SMTP_PASS='supersecretpassword'\n"
+                + "custom_secret=my-hidden-value\n",
+                encoding="utf-8",
+            )
+            _, out = self._sync(templates, server_env, projects, history, apply=False, show_diff=True)
+            self.assertIn("--- .env (current)", out)
+            self.assertIn(" custom_secret=<REDACTED>", out)
+            self.assertNotIn("my-hidden-value", out)
+            self.assertNotIn("a" * 64, out)
+            self.assertNotIn("supersecretpassword", out)
+            self.assertEqual(
+                sync_tool._redact_diff_line(f" API_GATEWAY_TOKEN_PROJETO={'a' * 64}", env_path),
+                " API_GATEWAY_TOKEN_PROJETO=<REDACTED>",
+            )
+            self.assertEqual(
+                sync_tool._redact_diff_line(" SMTP_PASS='supersecretpassword'", env_path),
+                " SMTP_PASS=<REDACTED>",
+            )
+            self.assertEqual(
+                sync_tool._redact_diff_line("+PROJECT_INTERNAL_SUBNET=172.52.0.0/24", env_path),
+                "+PROJECT_INTERNAL_SUBNET=172.52.0.0/24",
+            )
+
+    def test_sync_merge_ends_when_template_inserts_inside_a_project_rewrite(self) -> None:
+        base = "env:\n  A: 1\n  B: 1\n  C: 1\ntail\n"
+        ours = "env:\n  A: ours\n  B: ours\n  C: ours\ntail\n"
+        theirs = "env:\n  A: 1\n  B: 1\n  NEW: 1\n  C: 1\ntail\n"
+
+        def give_up(_signum, _frame):
+            raise TimeoutError("merge_template_change did not finish")
+
+        previous = signal.signal(signal.SIGALRM, give_up)
+        signal.alarm(5)
+        try:
+            merged, conflicts = sync_tool.merge_template_change(ours, base, theirs)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+        self.assertEqual(conflicts, 0)
+        self.assertEqual(merged, "env:\n  NEW: 1\n  A: ours\n  B: ours\n  C: ours\ntail\n")
 
     def test_sync_merge_rules_and_idempotency(self) -> None:
         base = ["key:\n", "  opt: 1\n", "other: a\n", "tail\n"]
