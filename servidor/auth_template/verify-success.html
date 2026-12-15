@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Convite Aceito</title>
+    <title>Verificação de Acesso</title>
     <style>
         * {
             margin: 0;
@@ -11,95 +11,109 @@
             box-sizing: border-box;
         }
         body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+            background: #f1f5f9;
             min-height: 100vh;
             display: flex;
             align-items: center;
             justify-content: center;
-            padding: 20px;
+            padding: 24px 16px;
+            color: #0f172a;
         }
         .container {
-            background: white;
-            border-radius: 12px;
-            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
-            max-width: 500px;
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-top: 4px solid #0f172a;
+            border-radius: 14px;
+            box-shadow: 0 18px 40px rgba(15, 23, 42, 0.08);
+            max-width: 520px;
             width: 100%;
-            padding: 40px;
+            padding: 36px 32px 32px;
             text-align: center;
         }
-        .success-icon {
-            width: 80px;
-            height: 80px;
-            background: #4CAF50;
+        .brand {
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #475569;
+            margin-bottom: 20px;
+        }
+        .status-icon {
+            width: 72px;
+            height: 72px;
+            background: #059669;
             border-radius: 50%;
             display: flex;
             align-items: center;
             justify-content: center;
             margin: 0 auto 20px;
-            animation: scaleIn 0.5s ease-out;
+            color: #ffffff;
+            font-size: 36px;
+            font-weight: 700;
         }
-        .success-icon::after {
-            content: '✓';
-            color: white;
-            font-size: 48px;
-            font-weight: bold;
+        .status-icon.loading-icon {
+            background: #334155;
+        }
+        .status-icon.info-icon {
+            background: #d97706;
+        }
+        .status-icon.error-icon {
+            background: #dc2626;
         }
         h1 {
-            color: #333;
-            font-size: 28px;
-            margin-bottom: 16px;
+            color: #0f172a;
+            font-size: 24px;
+            line-height: 1.25;
+            margin-bottom: 12px;
         }
         p {
-            color: #666;
-            font-size: 16px;
+            color: #475569;
+            font-size: 15px;
             line-height: 1.6;
             margin-bottom: 12px;
         }
         .info {
-            background: #f5f5f5;
-            border-radius: 8px;
-            padding: 20px;
-            margin-top: 24px;
+            background: #f8fafc;
+            border: 1px solid #cbd5e1;
+            border-radius: 10px;
+            padding: 16px 18px;
+            margin-top: 20px;
+            text-align: left;
         }
         .info p {
             margin: 0;
             font-size: 14px;
+            color: #0f172a;
+        }
+        .info p + p {
+            margin-top: 6px;
         }
         .muted {
-            margin-top: 16px;
-            font-size: 14px;
-            color: #94a3b8;
+            margin-top: 20px;
+            padding-top: 16px;
+            border-top: 1px solid #e2e8f0;
+            font-size: 13px;
+            color: #64748b;
+            margin-bottom: 0;
         }
         .hidden {
             display: none;
-        }
-        .error-icon {
-            background: #ef4444;
-        }
-        @keyframes scaleIn {
-            from {
-                transform: scale(0);
-                opacity: 0;
-            }
-            to {
-                transform: scale(1);
-                opacity: 1;
-            }
         }
     </style>
 </head>
 <body>
     <div class="container">
-        <div id="icon" class="success-icon"></div>
-        <h1 id="title">Confirmando seu convite...</h1>
-        <p id="description">Estamos validando o link de acesso.</p>
+        <div class="brand">Autenticação</div>
+        <div id="icon" class="status-icon loading-icon">…</div>
+        <h1 id="title">Validando seu acesso...</h1>
+        <p id="description">Estamos verificando o link recebido por e-mail.</p>
         <p id="secondary">Aguarde alguns segundos.</p>
         <div id="details" class="info hidden">
-            <p><strong>Próximos passos:</strong></p>
-            <p>Use suas credenciais para acessar o sistema.</p>
+            <p id="details-title"><strong>Próximos passos:</strong></p>
+            <p id="details-body">Você já pode retornar ao aplicativo ou fechar esta aba.</p>
         </div>
-        <p id="muted" class="muted">Se esta página não continuar automaticamente, abra novamente o convite pelo e-mail.</p>
+        <p id="muted" class="muted">Se esta página não continuar automaticamente, abra novamente o link enviado por e-mail.</p>
     </div>
     <script src="verify-success.js"></script>
 </body>

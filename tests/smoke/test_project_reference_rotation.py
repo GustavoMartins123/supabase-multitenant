@@ -129,6 +129,24 @@ class RotationTest(unittest.TestCase):
         self.rotation.rotate()
         self.assertIn("SITE_URL=https://app.example/custom\n", path.read_text())
 
+    def test_mailer_urlpaths_rotate_and_preserve_quoting_and_custom_paths(self):
+        path = self.project / ".env"
+        path.write_text(
+            self.env
+            + f'MAILER_URLPATHS_CONFIRMATION="/{OLD}/auth/v1/verify"\n'
+            + f"MAILER_URLPATHS_INVITE='/{OLD}/auth/v1/verify'\n"
+            + 'MAILER_URLPATHS_RECOVERY="/verify"\n'
+            + f"MAILER_URLPATHS_MAGIC_LINK=/{OLD}/auth/v1/verify\n"
+            + 'MAILER_URLPATHS_EMAIL_CHANGE="/custom/verify"\n'
+        )
+        self.rotation.rotate()
+        rotated = path.read_text()
+        self.assertIn(f'MAILER_URLPATHS_CONFIRMATION="/{NEW}/auth/v1/verify"\n', rotated)
+        self.assertIn(f"MAILER_URLPATHS_INVITE='/{NEW}/auth/v1/verify'\n", rotated)
+        self.assertIn(f'MAILER_URLPATHS_RECOVERY="/{NEW}/auth/v1/verify"\n', rotated)
+        self.assertIn(f"MAILER_URLPATHS_MAGIC_LINK=/{NEW}/auth/v1/verify\n", rotated)
+        self.assertIn('MAILER_URLPATHS_EMAIL_CHANGE="/custom/verify"\n', rotated)
+
     def test_render_or_restart_failure_restores_exact_files_and_reference(self):
         for method in ("render", "restart"):
             with self.subTest(method=method):
