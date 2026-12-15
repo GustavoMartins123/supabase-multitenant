@@ -49,7 +49,7 @@ def _docker_has_postgres15() -> bool:
     if os.getenv("T5_LIVE_POSTGRES") == "1":
         return True
     probe = subprocess.run(
-        ["docker", "image", "inspect", "postgres:15"],
+        ["docker", "image", "inspect", "postgres:17"],
         capture_output=True,
         text=True,
         check=False,
@@ -532,7 +532,7 @@ class T5TemplateAndLifecycleContractTest(unittest.TestCase):
 
 @unittest.skipUnless(
     _docker_has_postgres15(),
-    "Live disposable postgres:15 container required (pull postgres:15 or set T5_LIVE_POSTGRES=1)",
+    "Live disposable postgres:17 container required (pull postgres:17 or set T5_LIVE_POSTGRES=1)",
 )
 class T5LivePostgresIsolationTest(unittest.TestCase):
     container_name: str = ""
@@ -569,7 +569,7 @@ class T5LivePostgresIsolationTest(unittest.TestCase):
                 f"POSTGRES_PASSWORD={cls.admin_password}",
                 "-e",
                 "POSTGRES_DB=postgres",
-                "postgres:15",
+                "postgres:17",
                 "-c",
                 "log_statement=all",
             ],
@@ -578,7 +578,7 @@ class T5LivePostgresIsolationTest(unittest.TestCase):
             check=False,
         )
         if start.returncode != 0:
-            raise RuntimeError(f"Failed to start disposable postgres:15: {start.stderr}")
+            raise RuntimeError(f"Failed to start disposable postgres:17: {start.stderr}")
 
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
@@ -607,7 +607,7 @@ class T5LivePostgresIsolationTest(unittest.TestCase):
                 ["docker", "logs", cls.container_name], capture_output=True, text=True, check=False
             ).stdout
             cls.tearDownClass()
-            raise RuntimeError(f"Disposable postgres:15 readiness timeout:\n{logs}")
+            raise RuntimeError(f"Disposable postgres:17 readiness timeout:\n{logs}")
 
         # Seed Supabase-equivalent global roles & control-plane DB lock.
         storage_pwd = secrets.token_urlsafe(24)

@@ -334,28 +334,39 @@ def render(
                 f"          - url: \"http://supabase-nginx-{project_id}:8080\"",
             ]
         )
-    if enable_tls and tls["mode"] == "file":
-        try:
-            ipaddress.ip_address(settings.get("SERVER_URL", ""))
-            literal_ip = True
-        except ValueError:
-            literal_ip = False
-        lines.extend([
-            "tls:",
-            "  certificates:",
-            f"    - certFile: {yaml_quote(f'{CONTAINER_CERT_DIR}/{TLS_CERT_NAME}')}",
-            f"      keyFile: {yaml_quote(f'{CONTAINER_CERT_DIR}/{TLS_KEY_NAME}')}",
-            "  options:",
-            "    default:",
-            f"      sniStrict: {'false' if literal_ip else 'true'}",
-        ])
-        if literal_ip:
+    if enable_tls:
+        # Intentionally omit curvePreferences so Traefik/Go preserves native
+        # hybrid PQ key exchange (X25519MLKEM768, SecP256r1MLKEM768) with
+        # classical fallback for older clients such as Flutter/Dart.
+        lines.append("tls:")
+        if tls["mode"] == "file":
+            try:
+                ipaddress.ip_address(settings.get("SERVER_URL", ""))
+                literal_ip = True
+            except ValueError:
+                literal_ip = False
             lines.extend([
-                "  stores:",
+                "  certificates:",
+                f"    - certFile: {yaml_quote(f'{CONTAINER_CERT_DIR}/{TLS_CERT_NAME}')}",
+                f"      keyFile: {yaml_quote(f'{CONTAINER_CERT_DIR}/{TLS_KEY_NAME}')}",
+                "  options:",
                 "    default:",
-                "      defaultCertificate:",
-                f"        certFile: {yaml_quote(f'{CONTAINER_CERT_DIR}/{TLS_CERT_NAME}')}",
-                f"        keyFile: {yaml_quote(f'{CONTAINER_CERT_DIR}/{TLS_KEY_NAME}')}",
+                "      minVersion: VersionTLS12",
+                f"      sniStrict: {'false' if literal_ip else 'true'}",
+            ])
+            if literal_ip:
+                lines.extend([
+                    "  stores:",
+                    "    default:",
+                    "      defaultCertificate:",
+                    f"        certFile: {yaml_quote(f'{CONTAINER_CERT_DIR}/{TLS_CERT_NAME}')}",
+                    f"        keyFile: {yaml_quote(f'{CONTAINER_CERT_DIR}/{TLS_KEY_NAME}')}",
+                ])
+        else:
+            lines.extend([
+                "  options:",
+                "    default:",
+                "      minVersion: VersionTLS12",
             ])
     return "\n".join(lines) + "\n"
 

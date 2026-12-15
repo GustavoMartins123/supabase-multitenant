@@ -34,7 +34,7 @@ class MigrationTests(unittest.TestCase):
             f"PROJECT_UUID={self.tenant}\nKEEP_SETTING=unchanged\n"
         )
         (self.project / "Dockerfile").write_text(
-            "FROM nginx:1.31.10\nCOPY nginx/nginx_idr_campo_prod.conf /etc/nginx/nginx.conf\n"
+            "FROM nginx:1.31.11\nCOPY nginx/nginx_idr_campo_prod.conf /etc/nginx/nginx.conf\n"
         )
         (self.project / ".dockerignore").write_text(
             "**\n!Dockerfile\n!nginx/\n!nginx/nginx_*.conf\n"
@@ -79,9 +79,9 @@ class MigrationTests(unittest.TestCase):
         )
         self.compose = self.project / "docker-compose.yml"
         self.compose.write_text(
-            'name: supabase\nservices:\n  nginx:\n    image: nginx:1.31.10\n    volumes:\n      - ${HOST_PROJECT_ROOT}/projects/idr_campo_prod/auth:/usr/share/nginx/html:ro\n      - ./other:/other:ro\n    networks: [rede-supabase]\n    labels:\n      traefik.enable: "true"\n  auth:\n    image: supabase/gotrue:v2.197.0\n    environment:\n'
+            'name: supabase\nservices:\n  nginx:\n    image: nginx:1.31.11\n    volumes:\n      - ${HOST_PROJECT_ROOT}/projects/idr_campo_prod/auth:/usr/share/nginx/html:ro\n      - ./other:/other:ro\n    networks: [rede-supabase]\n    labels:\n      traefik.enable: "true"\n  auth:\n    image: supabase/gotrue:v2.199.0\n    environment:\n'
             + environment
-            + "      GOTRUE_JWT_EXP: 900\n      GOTRUE_SMTP_HOST: smtp.private\n  rest:\n    image: postgrest/postgrest:v16.5\nnetworks:\n  rede-supabase:\n    external: true\n"
+            + "      GOTRUE_JWT_EXP: 900\n      GOTRUE_SMTP_HOST: smtp.private\n  rest:\n    image: postgrest/postgrest:v16.8\nnetworks:\n  rede-supabase:\n    external: true\n"
         )
         self.document = {
             "services": {
@@ -341,7 +341,7 @@ class MigrationTests(unittest.TestCase):
         self.assertIn("./other:/other:ro", compose)
         self.assertIn("GOTRUE_JWT_EXP: 900", compose)
         self.assertIn("GOTRUE_SMTP_HOST: smtp.private", compose)
-        self.assertIn("postgrest/postgrest:v16.5", compose)
+        self.assertIn("postgrest/postgrest:v16.8", compose)
         self.assertNotIn("GOTRUE_MAILER_TEMPLATES_REAUTHENTICATION", compose)
         recipe = (self.project / "Dockerfile").read_text()
         self.assertIn("COPY nginx/mailer-static-assets/", recipe)

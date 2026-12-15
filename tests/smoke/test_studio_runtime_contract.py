@@ -107,6 +107,17 @@ class StudioRuntimeContractTests(unittest.TestCase):
         self.assertIn("chmod 644 /config/configuration.runtime.yml", entrypoint)
         self.assertIn("atomic_write(target, rendered, mode=0o644", runtime_tool)
 
+    def test_tls_server_enforces_modern_protocols_without_pinning_ecdh_curves(self) -> None:
+        nginx_conf = (ROOT / "studio/nginx/nginx.conf").read_text(encoding="utf-8")
+        active_conf = "\n".join(
+            line for line in nginx_conf.splitlines() if not line.lstrip().startswith("#")
+        )
+        tls_start = active_conf.index("listen 8443 ssl proxy_protocol;")
+        tls_block = active_conf[tls_start : tls_start + 1000]
+
+        self.assertIn("ssl_protocols TLSv1.2 TLSv1.3;", tls_block)
+        self.assertNotIn("ssl_ecdh_curve", active_conf)
+
 
 if __name__ == "__main__":
     unittest.main()

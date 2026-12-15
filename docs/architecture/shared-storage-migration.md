@@ -19,8 +19,8 @@ architecture. Required:
   `grep`, `find`, and `systemctl`;
 - `supabase-db` running;
 - Projects API and host-agent installed in the current model;
-- `STORAGE_IMAGE=supabase/storage-api:v1.61.12`, proxy
-  `nginx/nginx-unprivileged:1.31.10-alpine3.24-slim`, and file backend in
+- `STORAGE_IMAGE=supabase/storage-api:v1.109.0`, proxy
+  `nginx/nginx-unprivileged:1.31.11-alpine3.24-slim`, and file backend in
   the canonical layout (`/var/lib/storage`, internal `objects` bucket);
   different values are rejected before conversion;
 - no lifecycle job or command in `queued` or `running`;

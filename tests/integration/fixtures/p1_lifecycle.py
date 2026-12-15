@@ -55,9 +55,9 @@ def main() -> None:
     new_ref = 'b' * 20
     copied = 'p1_copy_' + suffix
     for image in ('servidor-db:latest', 'servidor-realtime:latest', 'servidor-control-plane-migrations:latest',
-                  'ghcr.io/gustavomartins123/multitenant-edge-runtime:v1.79.5-wsfix', 'supabase/supavisor:2.9.7', 'supabase/storage-api:v1.61.12',
-                  'nginx/nginx-unprivileged:1.31.10-alpine3.24-slim', 'darthsim/imgproxy:v4.0.11',
-                  'supabase/gotrue:v2.193.0-rc.3', 'postgrest/postgrest:v14.14', 'redis:8.2.2-alpine'):
+                  'ghcr.io/gustavomartins123/multitenant-edge-runtime:v1.79.5-wsfix', 'supabase/supavisor:2.10.4', 'supabase/storage-api:v1.109.0',
+                  'nginx/nginx-unprivileged:1.31.11-alpine3.24-slim', 'darthsim/imgproxy:v4.0.27',
+                  'supabase/gotrue:v2.199.0', 'postgrest/postgrest:v16.8', 'redis:8.8.6-alpine3.23'):
         assert run('docker', 'image', 'inspect', image, '--format', '{{.Os}}') == 'linux', image
     env_file = server / '.env'
     text = (server / '.env.example').read_text()

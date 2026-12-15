@@ -31,7 +31,7 @@ class CiWorkflowContract(unittest.TestCase):
     def test_workflow_runs_migrations_against_real_postgres(self) -> None:
         source = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("migrations-live", source)
-        self.assertIn("postgres:15", source)
+        self.assertIn("postgres:17", source)
         self.assertIn("RUN_MIGRATIONS_INTEGRATION", source)
         self.assertIn(
             "tests/integration/test_control_plane_migrations_postgres.py",
@@ -63,7 +63,7 @@ class CiWorkflowContract(unittest.TestCase):
             runner = (ROOT / tool).read_text(encoding="utf-8")
             self.assertIn("result.skipped", runner)
             self.assertIn("--pull=never", runner)
-        self.assertIn("--postgres-image postgres:15 --postgres-user postgres", source)
+        self.assertIn("--postgres-image postgres:17 --postgres-user postgres", source)
         self.assertIn("--edge-image ghcr.io/gustavomartins123/multitenant-edge-runtime:v1.79.5-wsfix", source)
 
     def test_e2e_suite_stays_opt_in(self) -> None:

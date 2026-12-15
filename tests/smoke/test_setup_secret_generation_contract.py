@@ -82,6 +82,40 @@ class SetupSecretGenerationContract(unittest.TestCase):
         ]
         self.assertRegex(body, r"openssl rand -hex 32\n")
 
+    def test_secret_key_base_meets_minimum_length_and_delimiter_safety(self) -> None:
+        self.assertIn(
+            "SECRET_KEY_BASE=$(env_secret servidor/.env SECRET_KEY_BASE generate_secret_key_base)",
+            self.setup,
+        )
+        self.assertIn(
+            'safe_sed "s|SECRET_KEY_BASE=pass|SECRET_KEY_BASE=$SECRET_KEY_BASE|g" servidor/.env',
+            self.setup,
+        )
+        match = re.search(
+            r"(?ms)^generate_secret_key_base\(\)\s*\{.*?^\}",
+            self.setup,
+        )
+        self.assertIsNotNone(match, "generate_secret_key_base() not found in setup.sh")
+        assert match is not None
+        script = f"{match.group(0)}\ngenerate_secret_key_base\n"
+        generated: list[str] = []
+        for _ in range(2):
+            completed = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", script],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=15,
+            )
+            value = completed.stdout
+            self.assertGreaterEqual(len(value), 64)
+            self.assertNotIn("\n", value)
+            self.assertNotIn("\r", value)
+            self.assertFalse(any(ch in value for ch in "|&\\ \t"))
+            self.assertRegex(value, r"^[A-Za-z0-9+/=]+$")
+            generated.append(value)
+        self.assertNotEqual(generated[0], generated[1])
+
     def test_setup_provisions_shared_service_hmacs_before_runtime(self) -> None:
         for key in ("STUDIO_GATEWAY_HMAC_SECRET", "PROJECTS_API_HMAC_SECRET"):
             self.assertIn(

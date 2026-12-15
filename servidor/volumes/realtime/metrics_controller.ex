@@ -2,12 +2,12 @@ defmodule RealtimeWeb.MetricsController do
   @moduledoc """
   Multitenant-compatible metrics controller.
 
-  Extends the upstream v2.112.3 controller with `:tenant` and `:region_tenant`
+  Extends the upstream v2.190.9 controller with `:tenant` and `:region_tenant`
   actions so that `/tenant-metrics` and `/tenant-metrics/:region` keep working
   after the upstream removal of the `metrics_separation_enabled` flag and the
   `LegacyMetricsController`.
 
-  Upstream v2.112.3 merged global and tenant metrics into a single response,
+  Upstream v2.190.9 merged global and tenant metrics into a single response,
   but the multitenant router still exposes the dedicated tenant endpoints
   to preserve API compatibility for existing dashboards and probes.
   """

@@ -339,13 +339,13 @@ class SyncExistingProjectsSecurityTests(unittest.TestCase):
         "}\n"
     )
     DOCKERFILE_V1 = (
-        "FROM nginx/nginx-unprivileged:1.31.10-alpine3.24-slim\n"
+        "FROM nginx/nginx-unprivileged:1.31.11-alpine3.24-slim\n"
         "COPY nginx/nginx_{{project_id}}.conf /etc/nginx/nginx.conf.template\n"
         "COPY --chown=101:101 nginx/public/ /usr/share/nginx/html/\n"
         "CMD [\"envsubst '$POSTGRES_POOLER' < /etc/nginx/nginx.conf.template > /tmp/nginx.conf\"]\n"
     )
     DOCKERFILE_V2 = (
-        "FROM nginx/nginx-unprivileged:1.31.10-alpine3.24-slim\n"
+        "FROM nginx/nginx-unprivileged:1.31.11-alpine3.24-slim\n"
         "COPY nginx/nginx_{{project_id}}.conf /etc/nginx/nginx.conf.template\n"
         "COPY --chown=101:101 nginx/public/ /usr/share/nginx/html/\n"
         "CMD [\"envsubst '$PROJECT_GATEWAYS_SUBNET' < /etc/nginx/nginx.conf.template > /tmp/nginx.conf\"]\n"

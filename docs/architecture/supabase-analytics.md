@@ -13,9 +13,9 @@ schema of the `_supabase` database.
 
 ## Components
 
-- `supabase-analytics`: Logflare `v1.47.1`, built by the local Dockerfile with
+- `supabase-analytics`: Logflare `v1.50.15`, built by the local Dockerfile with
   SQL adaptations in `servidor/volumes/analytics`;
-- `supabase-vector-global`: `timberio/vector:0.53.0-alpine`;
+- `supabase-vector-global`: `timberio/vector:0.63.0-alpine`;
 - Fluent logging driver: sends each container's name, stream, and message to
   Vector's ingestion port without Docker API access;
 - `supabase-studio`: queries Analytics through Studio's internal Nginx;

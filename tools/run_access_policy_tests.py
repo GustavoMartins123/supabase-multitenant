@@ -27,7 +27,7 @@ def main():
     parser.add_argument("--configuration-image", default="access-configuration:test")
     parser.add_argument("--api-image", default="access-api:test")
     parser.add_argument(
-        "--nginx-image", default="nginx/nginx-unprivileged:1.31.10-alpine3.24-slim"
+        "--nginx-image", default="nginx/nginx-unprivileged:1.31.11-alpine3.24-slim"
     )
     args = parser.parse_args()
     suffix = uuid.uuid4().hex[:10]
@@ -113,7 +113,7 @@ global:
 
     try:
         run("docker", "network", "create", "--subnet", "10.207.0.0/24", network)
-        db = container("pg", "postgres:15", "-e", "POSTGRES_PASSWORD=" + cfg["password"])
+        db = container("pg", "postgres:17", "-e", "POSTGRES_PASSWORD=" + cfg["password"])
         for _ in range(60):
             if (
                 subprocess.run(
@@ -129,7 +129,7 @@ global:
             raise RuntimeError("Disposable PostgreSQL not ready")
         redis = container(
             "traffic-redis",
-            "redis:8.2.2-alpine",
+            "redis:8.8.6-alpine3.23",
             command=(
                 "redis-server",
                 "--requirepass",
@@ -180,7 +180,7 @@ global:
         )
         mock = container(
             "upstream",
-            "python:3.12.13-slim",
+            "python:3.12.16-slim",
             "-v",
             str(folder) + ":/work:ro",
             "--network-alias",
@@ -203,7 +203,7 @@ global:
         )
         traefik = container(
             "edge",
-            "traefik:v3.7.6",
+            "traefik:v3.8.2",
             "-v",
             str(folder) + ":/work:ro",
             "-v",

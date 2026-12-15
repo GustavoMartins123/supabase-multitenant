@@ -227,9 +227,9 @@ class GuardExclusionRuntimeTests(unittest.TestCase):
                     case "$fmt" in
                       *'Config.Image'*)
                         if [[ "$target" == "supabase-storage-global" ]]; then
-                          echo "supabase/storage-api:v1.61.12"
+                          echo "supabase/storage-api:v1.109.0"
                         else
-                          echo "nginx/nginx-unprivileged:1.31.10-alpine3.24-slim"
+                          echo "nginx/nginx-unprivileged:1.31.11-alpine3.24-slim"
                         fi
                         ;;
                       *'NetworkSettings.Networks'*)
@@ -350,8 +350,8 @@ class GuardExclusionRuntimeTests(unittest.TestCase):
         (fake_server / ".env").write_text(
             textwrap.dedent(
                 """\
-                STORAGE_IMAGE=supabase/storage-api:v1.61.12
-                STORAGE_DATA_PLANE_PROXY_IMAGE=nginx/nginx-unprivileged:1.31.10-alpine3.24-slim
+                STORAGE_IMAGE=supabase/storage-api:v1.109.0
+                STORAGE_DATA_PLANE_PROXY_IMAGE=nginx/nginx-unprivileged:1.31.11-alpine3.24-slim
                 STORAGE_BACKEND=file
                 STORAGE_FILE_BACKEND_PATH=/var/lib/storage
                 STORAGE_INTERNAL_BUCKET=objects
@@ -429,8 +429,8 @@ class GuardExclusionRuntimeTests(unittest.TestCase):
                 POSTGRES_USER=supabase_admin
                 POSTGRES_DB=postgres
                 STORAGE_S3_REGION=us-east-1
-                STORAGE_IMAGE=supabase/storage-api:v1.61.12
-                STORAGE_DATA_PLANE_PROXY_IMAGE=nginx/nginx-unprivileged:1.31.10-alpine3.24-slim
+                STORAGE_IMAGE=supabase/storage-api:v1.109.0
+                STORAGE_DATA_PLANE_PROXY_IMAGE=nginx/nginx-unprivileged:1.31.11-alpine3.24-slim
                 STORAGE_BACKEND=file
                 STORAGE_FILE_BACKEND_PATH=/var/lib/storage
                 STORAGE_INTERNAL_BUCKET=objects

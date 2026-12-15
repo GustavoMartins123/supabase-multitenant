@@ -16,7 +16,7 @@ from app.pg_meta_crypto import encrypt_postgres_meta_uri, postgres_meta_authoriz
 
 parser=argparse.ArgumentParser(description='Verify metadata authentication and tenant connections in disposable containers.')
 parser.add_argument('--metadata-image', action='append', required=True)
-parser.add_argument('--postgres-image', default='postgres:15')
+parser.add_argument('--postgres-image', default='postgres:17')
 parser.add_argument('--result', type=Path)
 args=parser.parse_args()
 prefix='meta-auth-probe-'+uuid.uuid4().hex[:8]
