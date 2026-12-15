@@ -76,6 +76,24 @@ BEGIN
         EXECUTE format('GRANT INSERT ON realtime.messages TO %I', tenant_role);
     END IF;
     EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA realtime GRANT INSERT ON TABLES TO %I', current_user, tenant_role);
+    -- Transfer supabase_realtime ownership so Studio (SQL Editor and Realtime UI)
+    -- can manage public.* tables in the publication without superuser privileges.
+    -- Keep supabase_realtime_messages_publication platform-owned (realtime.messages).
+    -- PostgreSQL enforces table ownership on ADD TABLE and superuser on FOR ALL
+    -- TABLES / FOR TABLES IN SCHEMA, so system schemas remain inaccessible.
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_publication p
+        WHERE p.pubname = 'supabase_realtime'
+          AND NOT p.puballtables
+          AND NOT EXISTS (
+              SELECT 1
+              FROM pg_catalog.pg_publication_namespace pn
+              WHERE pn.pnpubid = p.oid
+          )
+    ) THEN
+        EXECUTE format('ALTER PUBLICATION supabase_realtime OWNER TO %I', tenant_role);
+    END IF;
     FOR obj IN SELECT nspname FROM pg_namespace WHERE nspname IN ('auth','storage','extensions') LOOP
         EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', obj.nspname, tenant_role);
         EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE, REFERENCES ON ALL TABLES IN SCHEMA %I TO %I', obj.nspname, tenant_role);

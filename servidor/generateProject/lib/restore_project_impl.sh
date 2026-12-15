@@ -352,6 +352,42 @@ if [[ -n "$REALTIME_TABLES" ]]; then
   done
 fi
 
+# Transfer supabase_realtime ownership strictly to the target tenant's metadata
+# role when it already exists, while keeping supabase_realtime_messages_publication
+# platform-owned.
+target_tenant_meta_role="tenant_meta_${PROJECT_UUID//-/}"
+if [[ "$target_tenant_meta_role" =~ ^tenant_meta_[0-9a-f]{32}$ ]]; then
+  TARGET_TENANT_META_ROLE="$target_tenant_meta_role" docker exec -i -e TARGET_TENANT_META_ROLE supabase-db \
+    psql -X -q -v ON_ERROR_STOP=1 -1 -U supabase_admin -d "$DB" <<'EOSQL' \
+    || die "Failed to set supabase_realtime publication ownership"
+\getenv meta_role TARGET_TENANT_META_ROLE
+SELECT set_config('platform.realtime_pub_owner', :'meta_role', true);
+DO $realtime_pub_owner$
+DECLARE
+  target_role text := current_setting('platform.realtime_pub_owner');
+BEGIN
+  IF target_role !~ '^tenant_meta_[0-9a-f]{32}$' THEN
+    RAISE EXCEPTION 'invalid tenant metadata SQL identity';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = target_role)
+     AND EXISTS (
+       SELECT 1
+       FROM pg_catalog.pg_publication p
+       WHERE p.pubname = 'supabase_realtime'
+         AND NOT p.puballtables
+         AND NOT EXISTS (
+           SELECT 1
+           FROM pg_catalog.pg_publication_namespace pn
+           WHERE pn.pnpubid = p.oid
+         )
+     ) THEN
+    EXECUTE format('ALTER PUBLICATION supabase_realtime OWNER TO %I', target_role);
+  END IF;
+END
+$realtime_pub_owner$;
+EOSQL
+fi
+
 docker exec supabase-db psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres -c \
   "REVOKE CONNECT, TEMPORARY, CREATE ON DATABASE $DB FROM PUBLIC, authenticator, supabase_auth_admin; GRANT CONNECT, TEMPORARY ON DATABASE $DB TO pgbouncer; GRANT CONNECT, TEMPORARY, CREATE ON DATABASE $DB TO supabase_storage_admin;"
 provision_tenant_service_roles "$DB" "$PROJECT_UUID" "$AUTH_DB_PASSWORD" "$POSTGREST_DB_PASSWORD" \
