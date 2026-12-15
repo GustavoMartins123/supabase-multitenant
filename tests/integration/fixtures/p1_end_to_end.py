@@ -23,9 +23,9 @@ from p1_lifecycle import environment, run, sql
 def validate(root: Path, suffix: str, topology: str, values: dict[str, str], benchmark: bool) -> None:
     server = root / 'servidor'
     labels = {'codex.p1.run': suffix}
-    for image in ('studio-nginx:latest', 'authelia/authelia:4.39.20', 'redis:8.2.2-alpine', 'codex-p1-browser:local',
-                  'ghcr.io/gustavomartins123/multitenant-studio:20290c7-context-v21', 'traefik:v3.7.6',
-                  'servidor-projects-api:latest', 'supabase/postgres-meta:v0.96.1'):
+    for image in ('studio-nginx:latest', 'authelia/authelia:4.39.28', 'redis:8.8.6-alpine3.23', 'codex-p1-browser:local',
+                  'ghcr.io/gustavomartins123/multitenant-studio:20290c7-context-v21', 'traefik:v3.8.2',
+                  'servidor-projects-api:latest', 'supabase/postgres-meta:v1.1.1'):
         assert run('docker', 'image', 'inspect', image, '--format', '{{.Os}}') == 'linux', image
     wire = 'p1-https-link-' + suffix
     front = 'rede-supabase' if topology == 'single' else 'p1-studio-node-' + suffix
@@ -45,7 +45,7 @@ def validate(root: Path, suffix: str, topology: str, values: dict[str, str], ben
     credentials = {actor: {'username': 'p1_' + actor, 'password': secrets.token_urlsafe(24)} for actor in actors}
     users = {}
     for actor in actors:
-        output = run('docker', 'run', '--rm', '--pull=never', 'authelia/authelia:4.39.20',
+        output = run('docker', 'run', '--rm', '--pull=never', 'authelia/authelia:4.39.28',
                      'authelia', 'crypto', 'hash', 'generate', 'argon2', '--password', credentials[actor]['password'])
         digest = next(line.split('Digest: ', 1)[1] for line in output.splitlines() if 'Digest: ' in line)
         users['p1_' + actor] = {'displayname': 'P1 ' + actor, 'password': digest,
@@ -89,7 +89,7 @@ def validate(root: Path, suffix: str, topology: str, values: dict[str, str], ben
     run('docker', 'network', 'create', '--internal', '--label', 'codex.p1.run=' + suffix, sessions_network)
     redis_volume = 'p1-sessions-data-' + suffix
     run('docker', 'volume', 'create', '--label', 'codex.p1.run=' + suffix, redis_volume)
-    redis = create('p1-redis-' + suffix, 'redis:8.2.2-alpine', sessions_network,
+    redis = create('p1-redis-' + suffix, 'redis:8.8.6-alpine3.23', sessions_network,
                    '--network-alias', 'redis-sessions', '--read-only', '--tmpfs', '/tmp:rw,mode=1777',
                    '--memory', '384m', '--cpus', '0.5',
                    '-v', redis_volume + ':/data',
@@ -109,7 +109,7 @@ def validate(root: Path, suffix: str, topology: str, values: dict[str, str], ben
                            ('SESSION_SECRET', 'SESSION_SECRET_FILE'), ('STORAGE_ENCRYPTION_KEY', 'STORAGE_ENCRYPTION_KEY_FILE'),
                            ('REDIS_SESSION_PASSWORD', 'SESSION_REDIS_PASSWORD_FILE')]:
         secret_args += ['-v', f'{secret_dir}/{name}:/run/secrets/{name}:ro', '-e', f'AUTHELIA_{variable}=/run/secrets/{name}']
-    create('p1-authelia-' + suffix, 'authelia/authelia:4.39.20', sessions_network,
+    create('p1-authelia-' + suffix, 'authelia/authelia:4.39.28', sessions_network,
            '--network-alias', 'authelia', '-v', str(config) + ':/config', *secret_args,
            '-e', 'AUTHELIA_SESSION_REDIS_HOST=redis-sessions',
            command=('authelia', '--config=/config/configuration.runtime.yml'))
@@ -177,7 +177,7 @@ def validate(root: Path, suffix: str, topology: str, values: dict[str, str], ben
             'gatewayadmission': {'moduleName': 'github.com/GustavoMartins123/gatewayadmission'}}},
         'accessLog': {'format': 'json'}, 'log': {'level': 'INFO'},
         'global': {'checkNewVersion': False, 'sendAnonymousUsage': False}}), encoding='utf-8')
-    traefik = create('p1-traefik-' + suffix, 'traefik:v3.7.6', 'rede-supabase',
+    traefik = create('p1-traefik-' + suffix, 'traefik:v3.8.2', 'rede-supabase',
                      '-v', str(server / 'traefik') + ':' + str(server / 'traefik') + ':ro',
                      '-v', str(tls) + ':/certs/traefik:ro',
                      '-v', str(server / 'traefik/plugins-local') + ':/plugins-local:ro',

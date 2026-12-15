@@ -4,7 +4,7 @@ Esta imagem parte do Supabase Studio no commit
 `20290c71bdc48bef1720bfe7d292f3b9e6154f7d` e aplica os patches verificados
 `studio-project-context.patch`, `studio-edge-functions.patch` e
 `studio-security-deps.patch` (`next@16.4.6` e `sharp@0.35.5` sobre runtime
-limpo `node:22.23.5-trixie-slim` como usuário não-root `node`).
+limpo `node:22.24.0-trixie-slim` como usuário não-root `node`).
 
 Desde a `20290c7-context-v20`, a imagem também leva o arquivo
 `libpg-query.wasm`, usado para ler consultas SQL no servidor, e o tamanho do

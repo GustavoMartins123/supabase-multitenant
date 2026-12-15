@@ -12,7 +12,7 @@ x-vector-logging: &vector-logging
 services:
   traffic-redis:
     container_name: traffic-redis
-    image: redis:8.2.2-alpine
+    image: redis:8.8.6-alpine3.23
     restart: unless-stopped
     networks: [traffic-admission]
     environment:
@@ -269,7 +269,7 @@ services:
     build:
       context: ./postgres-meta
       args:
-        POSTGRES_META_IMAGE: supabase/postgres-meta:v0.96.1
+        POSTGRES_META_IMAGE: supabase/postgres-meta:v1.1.1
     restart: unless-stopped
     logging: *vector-logging
     networks: [rede-supabase]

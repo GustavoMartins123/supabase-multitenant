@@ -8,7 +8,7 @@ PUSH_TEST_SUFFIX="$$"
 PUSH_TEST_NETWORK="supabase-push-test-$PUSH_TEST_SUFFIX"
 PUSH_TEST_PG="supabase-push-pg-$PUSH_TEST_SUFFIX"
 PUSH_TEST_NGINX="supabase-push-nginx-$PUSH_TEST_SUFFIX"
-PUSH_PG_IMAGE=${PUSH_PG_IMAGE:-postgres:15}
+PUSH_PG_IMAGE=${PUSH_PG_IMAGE:-postgres:17}
 PUSH_NGINX_IMAGE=${PUSH_NGINX_IMAGE:-supabase-studio-nginx}
 PUSH_PYTHON_IMAGE=${PUSH_PYTHON_IMAGE:-servidor-projects-api}
 cleanup() {

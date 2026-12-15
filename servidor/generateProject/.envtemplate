@@ -5,7 +5,7 @@ PROJECT_INTERNAL_SUBNET={{project_internal_subnet}}
 POSTGRES_DATABASE=_supabase_{{project_id}}
 PROJECT_ROOT="{{project_root}}"
 
-AUTH_IMAGE=supabase/gotrue:v2.193.0-rc.3
+AUTH_IMAGE=supabase/gotrue:v2.199.0
 GOTRUE_API_HOST=0.0.0.0
 GOTRUE_API_PORT=9999
 GOTRUE_DB_DRIVER=postgres
@@ -14,7 +14,7 @@ GOTRUE_JWT_AUD=authenticated
 GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated
 AUTH_DB_USER={{auth_db_user}}
 AUTH_DB_PASSWORD={{auth_db_password}}
-POSTGREST_IMAGE=postgrest/postgrest:v14.14
+POSTGREST_IMAGE=postgrest/postgrest:v16.8
 POSTGREST_DB_USER={{postgrest_db_user}}
 POSTGREST_DB_PASSWORD={{postgrest_db_password}}
 PGRST_DB_SCHEMA_CACHE_DURATION=20

@@ -13,9 +13,9 @@ do setup novo. O Logflare persiste seus metadados e tabelas no schema
 
 ## Componentes
 
-- `supabase-analytics`: Logflare `v1.47.1`, compilado pelo Dockerfile local com
+- `supabase-analytics`: Logflare `v1.50.15`, compilado pelo Dockerfile local com
   as adaptacoes SQL em `servidor/volumes/analytics`;
-- `supabase-vector-global`: `timberio/vector:0.53.0-alpine`;
+- `supabase-vector-global`: `timberio/vector:0.63.0-alpine`;
 - logging driver Fluent: envia nome, stream e mensagem de cada container para
   a porta de ingestao do Vector sem acesso a API Docker;
 - `supabase-studio`: consulta Analytics pelo Nginx interno do Studio;

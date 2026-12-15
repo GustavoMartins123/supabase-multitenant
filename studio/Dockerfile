@@ -1,4 +1,4 @@
-ARG AUTHELIA_IMAGE=authelia/authelia:4.39.20
+ARG AUTHELIA_IMAGE=authelia/authelia:4.39.28
 
 FROM ghcr.io/cirruslabs/flutter:3.44.0 AS builder
 

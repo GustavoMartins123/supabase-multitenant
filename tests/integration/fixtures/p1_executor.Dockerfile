@@ -1,4 +1,4 @@
-FROM docker:29.3.1-cli AS docker_cli
+FROM docker:29.10.2-cli AS docker_cli
 FROM servidor-projects-api:latest
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \

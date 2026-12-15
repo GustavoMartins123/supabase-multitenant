@@ -23,31 +23,30 @@ tested against. One row per moving part; the platform row is the canonical
 
 | Component | Pinned version | Where the pin lives | Patched here |
 | --- | --- | --- | --- |
-| Supabase Studio | commit `20290c71bdc48bef1720bfe7d292f3b9e6154f7d` (`multitenant-studio:20290c7-context-v21`, `next@16.4.6`, `sharp@0.35.5`, `node:22.23.5-trixie-slim`, non-root `node`) | `studio/docker-compose.yml`, `studio/studio-slug/Dockerfile` | yes — `studio-project-context.patch`, `studio-edge-functions.patch`, `studio-security-deps.patch` |
-| Postgres (projects) | `supabase/postgres:15.14.1.142` | `servidor/volumes/db/Dockerfile` | no |
-| Realtime | `v2.112.3` | `servidor/volumes/realtime/Dockerfile` (`REALTIME_VER`) | yes — 3 `.ex` + 1 `.exs` |
-| Realtime `pg_delta` | commit `d706336a6772318e92db419eda5a5ea51123510e` | `servidor/volumes/realtime/Dockerfile` (`PG_DELTA_COMMIT`) | no |
-| Storage API | `supabase/storage-api:v1.61.12` | `servidor/.env.example` (`STORAGE_IMAGE`) | no — official image, unpatched by design |
-| imgproxy | `darthsim/imgproxy:v4.0.11` | `servidor/.env.example` (`IMGPROXY_IMAGE`) | no |
-| Supavisor | `supabase/supavisor:2.9.7` | `servidor/docker-compose.yml` | no |
+| Supabase Studio | commit `20290c71bdc48bef1720bfe7d292f3b9e6154f7d` (`multitenant-studio:20290c7-context-v21`, `next@16.4.6`, `sharp@0.35.5`, `node:22.24.0-trixie-slim`, non-root `node`) | `studio/docker-compose.yml`, `studio/studio-slug/Dockerfile` | yes — `studio-project-context.patch`, `studio-edge-functions.patch`, `studio-security-deps.patch` |
+| Postgres (projects) | `supabase/postgres:17.12.0.006` | `servidor/volumes/db/Dockerfile` | no |
+| Realtime | `v2.190.9` (`supabase/realtime:v2.190.9` + patched `.beam`s) | `servidor/volumes/realtime/Dockerfile` (`REALTIME_VER`) | yes — 3 `.ex` |
+| Storage API | `supabase/storage-api:v1.109.0` | `servidor/.env.example` (`STORAGE_IMAGE`) | no — official image, unpatched by design |
+| imgproxy | `darthsim/imgproxy:v4.0.27` | `servidor/.env.example` (`IMGPROXY_IMAGE`) | no |
+| Supavisor | `supabase/supavisor:2.10.4` | `servidor/docker-compose.yml` | no |
 | Edge Runtime | `ghcr.io/gustavomartins123/multitenant-edge-runtime:v1.79.5-wsfix` | `servidor/docker-compose.yml` | yes — `GustavoMartins123/supabase-edge-runtime-custom@v1.79.5-wsfix` |
-| Postgres-Meta | `supabase/postgres-meta:v0.96.1` | `servidor/docker-compose-api.yml` | no |
-| Logflare / Analytics | `v1.47.1` | `servidor/volumes/analytics/Dockerfile` (`LOGFLARE_VER`) | yes — 2 `.ex` + 1 `.exs` |
+| Postgres-Meta | `supabase/postgres-meta:v1.1.1` | `servidor/docker-compose-api.yml` | yes — internal auth wrapper |
+| Logflare / Analytics | `v1.50.15` | `servidor/volumes/analytics/Dockerfile` (`LOGFLARE_VER`) | yes — 2 `.ex` + 1 `.exs` |
 
 ## Infrastructure components
 
 | Component | Pinned version | Where the pin lives |
 | --- | --- | --- |
-| Traefik | `traefik:v3.7.6` | `servidor/traefik/docker-compose.yml` |
-| Vector | `timberio/vector:0.53.0-alpine` | `servidor/docker-compose.yml` |
+| Traefik | `traefik:v3.8.2` | `servidor/traefik/docker-compose.yml` |
+| Vector | `timberio/vector:0.63.0-alpine` | `servidor/docker-compose.yml` |
 | OpenResty (Studio gateway) | `openresty/openresty:1.31.9.1-noble` | `studio/Dockerfile` |
-| Nginx (data-plane proxy) | `nginx/nginx-unprivileged:1.31.10-alpine3.24-slim` | `servidor/.env.example` (`STORAGE_DATA_PLANE_PROXY_IMAGE`), `servidor/traefik/docker-compose.yml` |
-| Authelia | `authelia/authelia:4.39.20` | `studio/docker-compose.yml` |
-| Redis (Authelia sessions) | `redis:8.2.2-alpine` | `studio/docker-compose.yml` |
-| Studio assistant | `node:22-bookworm-slim`, AI SDK 6, local SQLite | `studio/assistant/Dockerfile` |
-| Python (API image) | `python:3.12.13-slim` | `servidor/api-internal/Dockerfile` |
-| Elixir / OTP (Realtime) | `1.18` / `27.3` on `bookworm-20250929-slim` | `servidor/volumes/realtime/Dockerfile` |
-| Elixir / OTP (Analytics) | `1.19.5` / `27.3.4.6` on `trixie-20260112-slim` | `servidor/volumes/analytics/Dockerfile` |
+| Nginx (data-plane proxy) | `nginx/nginx-unprivileged:1.31.11-alpine3.24-slim` | `servidor/.env.example` (`STORAGE_DATA_PLANE_PROXY_IMAGE`), `servidor/traefik/docker-compose.yml` |
+| Authelia | `authelia/authelia:4.39.28` | `studio/docker-compose.yml` |
+| Redis (Authelia sessions & traffic) | `redis:8.8.6-alpine3.23` | `studio/docker-compose.yml`, `servidor/docker-compose-api.yml` |
+| Studio assistant | `node:22.24.0-trixie-slim`, AI SDK 6, local SQLite | `studio/assistant/Dockerfile` |
+| Python (API image) | `python:3.12.16-slim` | `servidor/api-internal/Dockerfile` |
+| Realtime runtime | `supabase/realtime:v2.190.9` (official release image) | `servidor/volumes/realtime/Dockerfile` |
+| Elixir / OTP (Analytics) | `1.19.7` / `27.3.4.21` on `trixie-20261123-slim` | `servidor/volumes/analytics/Dockerfile` |
 
 ## Toolchain used to produce release artifacts
 
@@ -70,10 +69,10 @@ silently drop or conflict with these. Any bump must re-apply and re-test them.
 | `servidor/volumes/analytics/dialect_translation.ex` | Logflare | `lib/logflare/sql/dialect_translation.ex` | behavioral smoke (`analytics/Dockerfile:46`) |
 | `servidor/volumes/analytics/sql.ex` | Logflare | `lib/logflare/sql.ex` | behavioral smoke (`analytics/Dockerfile:46`) |
 | `servidor/volumes/analytics/translation_smoke.exs` | — (own script) | nothing; copied to `/tmp` | it *is* the smoke |
-| `servidor/volumes/realtime/replication_connection.ex` | Realtime | `lib/realtime/tenants/replication_connection.ex` | `mix compile` only |
-| `servidor/volumes/realtime/metrics_controller.ex` | Realtime | `lib/realtime_web/controllers/metrics_controller.ex` | `mix compile` only |
-| `servidor/volumes/realtime/router.ex` | Realtime | `lib/realtime_web/router.ex` | `mix compile` only |
-| `servidor/volumes/realtime/tenant_controller_test.exs` | Realtime | `test/realtime_web/controllers/tenant_controller_test.exs` | **none — `mix test` never runs** |
+| `servidor/volumes/realtime/replication_connection.ex` | Realtime | `lib/realtime/tenants/replication_connection.ex` (compiled `.beam` overlay on `supabase/realtime:v2.190.9`) | `Code.compile_file` only (`realtime/Dockerfile:21`) |
+| `servidor/volumes/realtime/metrics_controller.ex` | Realtime | `lib/realtime_web/controllers/metrics_controller.ex` (compiled `.beam` overlay on `supabase/realtime:v2.190.9`) | `Code.compile_file` only (`realtime/Dockerfile:21`) |
+| `servidor/volumes/realtime/router.ex` | Realtime | `lib/realtime_web/router.ex` (compiled `.beam` overlay on `supabase/realtime:v2.190.9`) | `Code.compile_file` only (`realtime/Dockerfile:21`) |
+| `servidor/volumes/realtime/tenant_controller_test.exs` | Realtime | not copied into image (reference test only) | **none — not built or executed in image build** |
 
 The three guard levels are not equivalent, and the difference decides how risky
 a bump of each component is.
@@ -83,15 +82,19 @@ a bump of each component is.
 moves under the patch. Studio and Logflare are therefore safe to bump in the
 sense that a broken bump cannot produce a silently wrong image.
 
-The three Realtime `.ex` files are full-file overwrites guarded only by
-`mix compile`. That catches a renamed or re-signatured upstream function, but
-**not** the failure that actually matters: upstream fixing a bug inside one of
-these files, and the overwrite silently reverting the fix. A Realtime bump must
-be reviewed by diffing upstream's version of each overwritten path between the
-old and new ref — the build will not do it for you.
+The three Realtime `.ex` files are full-file module replacements compiled via
+`Code.compile_file` against the official `supabase/realtime:v2.190.9` release
+runtime (`servidor/volumes/realtime/Dockerfile`) and overlaid into
+`/app/lib/realtime-2.190.9/ebin/`. Compilation catches syntax errors or missing
+macros/structs at build time, but **not** the failure that actually matters:
+upstream fixing a bug inside one of these modules, and the replacement silently
+reverting the fix. A Realtime bump must be reviewed by diffing upstream's
+version of each replaced path between the old and new ref — the build will not
+do it for you.
 
-`tenant_controller_test.exs` is copied into `test/` but nothing ever runs
-`mix test` in the image build, so it currently guards nothing.
+`tenant_controller_test.exs` remains in the repository as a reference file and
+is not copied into or executed during the `supabase/realtime:v2.190.9` image
+build, so it currently guards nothing.
 
 ## Update procedure
 

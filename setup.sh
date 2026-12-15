@@ -131,7 +131,7 @@ generate_vault_enc_key() {
 }
 
 generate_secret_key_base() {
-    openssl rand -base64 32 | tr -d '\n' | head -c 48
+    openssl rand -base64 48 | tr -d '\n'
 }
 
 generate_logflare_api_key() {

@@ -3,8 +3,8 @@
 ## Adopted upstream contract
 
 The implementation uses the official multi-tenant mode of
-`supabase/storage-api:v1.61.12` without patches. The reference was checked at
-the upstream repository's `v1.61.12` tag, not only at HEAD.
+`supabase/storage-api:v1.109.0` without patches. The reference was checked at
+the upstream repository's `v1.109.0` tag, not only at HEAD.
 
 The global service uses:
 
@@ -18,7 +18,7 @@ The global service uses:
 - one internal `IMGPROXY_URL`.
 
 The lifecycle is deliberately coupled to this contract verified at the
-`v1.61.12` tag: it requires the canonical image, `STORAGE_BACKEND=file`,
+`v1.109.0` tag: it requires the canonical image, `STORAGE_BACKEND=file`,
 `STORAGE_FILE_BACKEND_PATH=/var/lib/storage`, and internal `objects` bucket.
 It fails before mutating data if the configuration or actually running image
 differs; it does not interpret another backend as a file layout.

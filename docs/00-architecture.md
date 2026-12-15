@@ -215,7 +215,7 @@ Details: [Multi-tenant Realtime authentication](09-multi-tenant-realtime-authent
 
 ### Storage and imgproxy
 
-There is one `supabase-storage-global` in the official multi-tenant mode of Storage API v1.61.12 and one `supabase-imgproxy-global`. Each project is registered through the Admin API as an independent tenant with its own database URL, pool URL, JWT secret, internal keys, limits, and feature flags.
+There is one `supabase-storage-global` in the official multi-tenant mode of Storage API v1.109.0 and one `supabase-imgproxy-global`. Each project is registered through the Admin API as an independent tenant with its own database URL, pool URL, JWT secret, internal keys, limits, and feature flags.
 
 Each project's Nginx overwrites `X-Forwarded-Host` with `<tenant_uuid>.storage.internal`. The client cannot control this value. The file backend uses the official namespace `objects/<tenant_uuid>/<bucket_id>/<object_name>`, so buckets with the same name in different projects remain physically separate.
 

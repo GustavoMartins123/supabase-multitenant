@@ -70,7 +70,7 @@ these commands from the repository root:
 ```bash
 docker build -t push-gateway:test -f studio/Dockerfile studio
 docker build -t push-worker:test -f servidor/api-internal/Dockerfile servidor
-docker pull postgres:15
+docker pull postgres:17
 PUSH_NGINX_IMAGE=push-gateway:test \
 PUSH_PYTHON_IMAGE=push-worker:test \
   bash tests/push/run_local.sh

@@ -59,7 +59,7 @@ docker build -t session-browser:local -f tests/integration/fixtures/studio_sessi
 docker build -t session-runtime:local -f tests/integration/fixtures/studio_session_runtime.Dockerfile tests/integration/fixtures
 python tools/run_studio_session_tests.py \
   --studio-image studio-nginx:latest \
-  --authelia-image authelia/authelia:4.39.20 --redis-image redis:8.2.2-alpine \
+  --authelia-image authelia/authelia:4.39.28 --redis-image redis:8.8.6-alpine3.23 \
   --runtime-image session-runtime:local --browser-image session-browser:local \
   --ui-image ghcr.io/gustavomartins123/multitenant-studio:20290c7-context-v11
 ```

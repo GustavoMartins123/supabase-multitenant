@@ -2,9 +2,8 @@ defmodule RealtimeWeb.Router do
   use RealtimeWeb, :router
 
   require Logger
-  require OpenTelemetry.Tracer, as: Tracer
 
-  import RealtimeWeb.ChannelsAuthorization, only: [authorize: 3]
+  alias RealtimeWeb.JwtVerification
 
   pipeline :browser do
     plug(:accepts, ["html"])
@@ -37,6 +36,14 @@ defmodule RealtimeWeb.Router do
     plug(:set_span_request_id)
   end
 
+  pipeline :broadcast_single do
+    plug(:accepts, ["json", "octet-stream"])
+    plug(RealtimeWeb.Plugs.ValidateBroadcastContentType)
+    plug(RealtimeWeb.Plugs.AssignTenant)
+    plug(RealtimeWeb.Plugs.RateLimiter)
+    plug(:set_span_request_id)
+  end
+
   pipeline :dashboard_admin do
     plug(:dashboard_auth)
   end
@@ -56,20 +63,15 @@ defmodule RealtimeWeb.Router do
   scope "/", RealtimeWeb do
     pipe_through(:browser)
 
-    live("/", PageLive.Index, :index)
-    live("/inspector", InspectorLive.Index, :index)
-    live("/inspector/new", InspectorLive.Index, :new)
+    live("/", InspectorLive.Index, :index)
     live("/status", StatusLive.Index, :index)
+    get("/inspector", PageController, :redirect_to_root)
+    get("/inspector/new", PageController, :redirect_to_root)
   end
 
   scope "/swaggerui" do
     pipe_through(:browser)
     get("/", OpenApiSpex.Plug.SwaggerUI, path: "/api/openapi")
-  end
-
-  scope "/admin", RealtimeWeb do
-    pipe_through [:browser, :dashboard_admin]
-    live("/tenants", TenantsLive.Index, :index)
   end
 
   scope "/metrics", RealtimeWeb do
@@ -99,6 +101,7 @@ defmodule RealtimeWeb.Router do
     post("/tenants/:tenant_id/reload", TenantController, :reload)
     post("/tenants/:tenant_id/shutdown", TenantController, :shutdown)
     get("/tenants/:tenant_id/health", TenantController, :health)
+    post("/tenants/health", TenantController, :bulk_health)
   end
 
   scope "/api", RealtimeWeb do
@@ -111,6 +114,12 @@ defmodule RealtimeWeb.Router do
     pipe_through([:open_cors, :tenant_api, :secure_tenant_api])
 
     post("/broadcast", BroadcastController, :broadcast)
+  end
+
+  scope "/api", RealtimeWeb do
+    pipe_through([:open_cors, :broadcast_single, :secure_tenant_api])
+
+    post("/broadcast/:topic/events/:event", BroadcastSingleController, :broadcast)
   end
 
   # Enables LiveDashboard only for development
@@ -134,8 +143,14 @@ defmodule RealtimeWeb.Router do
       ecto_psql_extras_options: [long_running_queries: [threshold: "200 milliseconds"]],
       metrics: RealtimeWeb.Telemetry,
       additional_pages: [
-        route_name: Realtime.Dashboard.ProcessDump,
-        tenant_info: Realtime.Dashboard.TenantInfo
+        route_name: RealtimeWeb.Dashboard.ProcessDump,
+        recon_trace: RealtimeWeb.Dashboard.ReconTrace,
+        node_info: RealtimeWeb.Dashboard.NodeInfo,
+        muster: RealtimeWeb.Dashboard.Muster,
+        tenant_info: RealtimeWeb.Dashboard.TenantInfo,
+        tenant_migrations: RealtimeWeb.Dashboard.TenantMigrations,
+        sql_inspector: RealtimeWeb.Dashboard.SqlInspector,
+        feature_flags: RealtimeWeb.Dashboard.FeatureFlags
       ]
     )
   end
@@ -159,7 +174,7 @@ defmodule RealtimeWeb.Router do
 
   defp authorize_any(token, secrets) do
     Enum.find_value(secrets, {:error, :unauthorized}, fn secret ->
-      case authorize(token, secret, nil) do
+      case JwtVerification.verify(token, secret, nil) do
         {:ok, claims} -> {:ok, claims}
         _ -> nil
       end
@@ -186,7 +201,7 @@ defmodule RealtimeWeb.Router do
     # Must have been set by BaggageRequestId
     # We can't set the span attribute there because the phoenix span only starts after it reaches the Router
     if request_id = Logger.metadata()[:request_id] do
-      Tracer.set_attribute(:request_id, request_id)
+      OpenTelemetry.Tracer.set_attribute(:request_id, request_id)
     end
 
     conn

@@ -29,7 +29,7 @@ secrets:
 
 services:
   redis-sessions:
-    image: redis:8.2.2-alpine
+    image: redis:8.8.6-alpine3.23
     entrypoint: ["sh", "/usr/local/bin/start-sessions.sh"]
     volumes:
       - redis-sessions:/data
@@ -51,7 +51,7 @@ services:
     restart: unless-stopped
     logging: *vector-logging
   usersdb-init:
-    image: alpine:3.23
+    image: alpine:3.25.0
     command: >
         sh -c "cp -R /seed/* /config &&
               chown -R 65534:65534 /config &&
@@ -62,7 +62,7 @@ services:
     restart: "no"
     logging: *vector-logging
   authelia:
-    image: authelia/authelia:4.39.20
+    image: authelia/authelia:4.39.28
     container_name: authelia
     mem_limit: 384m
     memswap_limit: 768m
@@ -97,7 +97,7 @@ services:
       context: .
       dockerfile: Dockerfile 
       args:
-        AUTHELIA_IMAGE: authelia/authelia:4.39.20
+        AUTHELIA_IMAGE: authelia/authelia:4.39.28
     container_name: nginx
     ports:
       - "${STUDIO_HTTPS_PORT}:443"

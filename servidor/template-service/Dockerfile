@@ -1,4 +1,4 @@
-FROM golang:1.27.1-alpine AS engine
+FROM golang:1.27.5-alpine AS engine
 WORKDIR /src
 COPY engine/ .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /template-engine .

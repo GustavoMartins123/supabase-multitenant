@@ -1,20 +1,6 @@
 defmodule Realtime.Tenants.ReplicationConnection do
   @moduledoc """
   ReplicationConnection it's the module that provides a way to stream data from a PostgreSQL database using logical replication.
-
-  ## Struct parameters
-  * `connection_opts` - The connection options to connect to the database.
-  * `table` - The table to replicate. If `:all` is passed, it will replicate all tables.
-  * `schema` - The schema of the table to replicate. If not provided, it will use the `public` schema. If `:all` is passed, this option is ignored.
-  * `opts` - The options to pass to this module
-  * `step` - The current step of the replication process
-  * `publication_name` - The name of the publication to create. If not provided, it will use the schema and table name.
-  * `replication_slot_name` - The name of the replication slot to create. If not provided, it will use the schema and table name.
-  * `output_plugin` - The output plugin to use. Default is `pgoutput`.
-  * `proto_version` - The protocol version to use. Default is `1`.
-  * `handler_module` - The module that will handle the data received from the replication stream.
-  * `metadata` - The metadata to pass to the handler module.
-
   """
   use Postgrex.ReplicationConnection
   use Realtime.Logs
@@ -27,23 +13,45 @@ defmodule Realtime.Tenants.ReplicationConnection do
   alias Realtime.Adapters.Postgres.Protocol.Write
   alias Realtime.Api.Tenant
   alias Realtime.Database
+  alias Realtime.FeatureFlags
+  alias Realtime.GenCounter
+  alias Realtime.RateCounter
   alias Realtime.Telemetry
-  alias Realtime.Tenants.BatchBroadcast
+  alias Realtime.Tenants
   alias Realtime.Tenants.Cache
   alias Realtime.Tenants.Connect
+  alias Realtime.Tenants.ReplicationConnection.Watchdog
+  alias RealtimeWeb.RealtimeChannel
+  alias RealtimeWeb.Socket.UserBroadcast
+  alias RealtimeWeb.TenantBroadcaster
 
   @default_query_timeout :timer.minutes(4)
 
+  @typedoc """
+  * `tenant_id` - The tenant this connection replicates for.
+  * `opts` - Reserved, defaults to `[]`.
+  * `step` - The current step of the replication process.
+  * `publication_name` - The name of the publication to create. Defaults to `"supabase_\#{schema}_\#{table}_publication"` if not provided.
+  * `replication_slot_name` - The name of the replication slot to create. Defaults to `"supabase_\#{schema}_\#{table}_replication_slot_\#{slot_suffix()}"` if not provided.
+  * `output_plugin` - The output plugin to use. Default is `pgoutput`.
+  * `proto_version` - The protocol version to use. Default is `2`.
+  * `relations` - Cache of decoded relation (table) metadata, keyed by relation id, populated as `Relation` messages stream in.
+  * `buffer` - Reserved, defaults to `[]`.
+  * `monitored_pid` - The process this connection is linked to; the connection stops when it dies.
+  * `latency_committed_at` - Timestamp of the last commit, used to compute broadcast latency.
+  * `query_timeout` - Timeout for queries run during the replication setup steps.
+  * `pg_version` - Major Postgres version of the tenant database, read on connect.
+  """
   @type t :: %__MODULE__{
           tenant_id: String.t(),
           opts: Keyword.t(),
           step:
             :disconnected
+            | :check_pg_version
             | :check_replication_slot
             | :create_publication
-            | :check_publication
             | :validate_publication
-            | :create_slot
+            | :create_replication_slot
             | :start_replication_slot
             | :streaming,
           publication_name: String.t(),
@@ -54,7 +62,8 @@ defmodule Realtime.Tenants.ReplicationConnection do
           buffer: list(),
           monitored_pid: pid(),
           latency_committed_at: integer(),
-          query_timeout: timeout()
+          query_timeout: timeout(),
+          pg_version: pos_integer() | nil
         }
   defstruct tenant_id: nil,
             opts: [],
@@ -67,24 +76,20 @@ defmodule Realtime.Tenants.ReplicationConnection do
             buffer: [],
             monitored_pid: nil,
             latency_committed_at: nil,
-            query_timeout: @default_query_timeout
+            query_timeout: @default_query_timeout,
+            pg_version: nil
 
-  @table "messages"
   @schema "realtime"
+  @table "messages"
+  @row_filter "(NOT skip_broadcast)"
+
   @doc """
   Starts the replication connection for a tenant and monitors a given pid to stop the ReplicationConnection.
   """
-  @spec start(Realtime.Api.Tenant.t(), pid(), query_timeout :: timeout()) ::
-          {:ok, pid()} | {:error, any()}
+  @spec start(Realtime.Api.Tenant.t(), pid(), query_timeout :: timeout) :: {:ok, pid()} | {:error, any()}
   def start(tenant, monitored_pid, query_timeout \\ @default_query_timeout) do
     Logger.info("Starting replication for Broadcast Changes")
-
-    opts = %__MODULE__{
-      tenant_id: tenant.external_id,
-      monitored_pid: monitored_pid,
-      query_timeout: query_timeout
-    }
-
+    opts = %__MODULE__{tenant_id: tenant.external_id, monitored_pid: monitored_pid, query_timeout: query_timeout}
     supervisor_spec = supervisor_spec(tenant.external_id)
 
     child_spec = %{
@@ -131,14 +136,16 @@ defmodule Realtime.Tenants.ReplicationConnection do
 
   def ready?(tenant_id) do
     RealtimeWeb.Endpoint.subscribe(Connect.syn_topic(tenant_id))
-
+    # We do a lookup after subscribing because we could've missed a message while subscribing
     case Connect.replication_status(tenant_id) do
       {:ok, _} ->
         true
 
       _ ->
+        # Wait for up to 5 seconds for the ready event
         receive do
-          %{event: "ready", payload: %{replication_conn: conn}} when is_pid(conn) -> true
+          %{event: "ready", payload: %{replication_conn: conn}} when is_pid(conn) ->
+            true
         after
           5_000 -> false
         end
@@ -148,27 +155,26 @@ defmodule Realtime.Tenants.ReplicationConnection do
   end
 
   @spec health_check(pid(), timeout()) :: :ok | no_return()
-  def health_check(pid, timeout),
-    do: Postgrex.ReplicationConnection.call(pid, :health_check, timeout)
+  def health_check(pid, timeout), do: Postgrex.ReplicationConnection.call(pid, :health_check, timeout)
 
   def start_link(%__MODULE__{tenant_id: tenant_id} = attrs) do
     tenant = Cache.get_tenant_by_external_id(tenant_id)
 
-    with {:ok, db_settings} <-
-           Database.from_tenant(tenant, "realtime_broadcast_changes", :stop) do
-      connection_opts = [
-        name: {:via, Registry, {Realtime.Registry.Unique, {__MODULE__, tenant_id}}},
-        hostname: db_settings.hostname,
-        username: db_settings.username,
-        password: db_settings.password,
-        database: db_settings.database,
-        port: db_settings.port,
-        socket_options: db_settings.socket_options,
-        ssl: db_settings.ssl,
-        sync_connect: true,
-        auto_reconnect: false,
-        parameters: [application_name: "realtime_replication_connection"]
-      ]
+    with {:ok, db_settings} <- Database.from_tenant(tenant, "realtime_broadcast_changes", :stop) do
+      connection_opts =
+        [
+          name: {:via, Registry, {Realtime.Registry.Unique, {__MODULE__, tenant_id}}},
+          hostname: db_settings.hostname,
+          username: db_settings.username,
+          password: db_settings.password,
+          database: db_settings.database,
+          port: db_settings.port,
+          socket_options: db_settings.socket_options,
+          ssl: db_settings.ssl,
+          sync_connect: true,
+          auto_reconnect: false,
+          parameters: [application_name: "realtime_replication_connection"]
+        ]
 
       case Postgrex.ReplicationConnection.start_link(__MODULE__, attrs, connection_opts) do
         {:ok, pid} -> {:ok, pid}
@@ -185,10 +191,10 @@ defmodule Realtime.Tenants.ReplicationConnection do
     Logger.metadata(external_id: tenant_id, project: tenant_id)
     Process.monitor(monitored_pid)
 
-    slot_name = replication_slot_name(@schema, @table, tenant_id)
+    slot_name = replication_slot_name(@schema, @table, state.tenant_id)
 
     {:ok, _watchdog_pid} =
-      Realtime.Tenants.ReplicationConnection.Watchdog.start_link(
+      Watchdog.start_link(
         parent_pid: self(),
         tenant_id: tenant_id,
         replication_slot_name: slot_name
@@ -207,9 +213,13 @@ defmodule Realtime.Tenants.ReplicationConnection do
 
   @impl true
   def handle_connect(state) do
+    # Postgrex.Protocol.connect/1 traps exits due to how DbConnection works
+    # But ReplicationConnection does not interact with DbConnection so we don't
+    # want to trap exits
     Process.flag(:trap_exit, false)
-
-    replication_slot_name = state.replication_slot_name
+    # Postgrex.Protocol.connect/1 also replaces the process label with its own
+    Process.set_label({__MODULE__, state.tenant_id})
+    replication_slot_name = replication_slot_name(@schema, @table, state.tenant_id)
     Logger.info("Checking if replication slot #{replication_slot_name} exists")
 
     query = "SELECT * FROM pg_replication_slots WHERE slot_name = '#{replication_slot_name}'"
@@ -218,104 +228,99 @@ defmodule Realtime.Tenants.ReplicationConnection do
   end
 
   @impl true
-  def handle_result(
-        [%Postgrex.Result{num_rows: 1}],
-        %__MODULE__{step: :check_replication_slot} = _state
-      ) do
+  def handle_result([%Postgrex.Result{num_rows: 1}], %__MODULE__{step: :check_replication_slot} = _state) do
     Logger.info("Replication slot already exists and in use, deferring connection")
     {:disconnect, {:shutdown, :replication_slot_in_use}}
   end
 
-  def handle_result(
-        [%Postgrex.Result{num_rows: 0}],
-        %__MODULE__{step: :check_replication_slot} = state
-      ) do
-    %__MODULE__{
-      output_plugin: output_plugin,
-      replication_slot_name: replication_slot_name,
-      step: :check_replication_slot
-    } = state
-
-    Logger.info("Create replication slot #{replication_slot_name} using plugin #{output_plugin}")
-
-    query =
-      "CREATE_REPLICATION_SLOT #{replication_slot_name} TEMPORARY LOGICAL #{output_plugin} NOEXPORT_SNAPSHOT"
-
-    {:query, query, [timeout: state.query_timeout], %{state | step: :check_publication}}
+  def handle_result([%Postgrex.Result{num_rows: 0}], %__MODULE__{step: :check_replication_slot} = state) do
+    if FeatureFlags.enabled?("broadcast_persistence", state.tenant_id) do
+      query = "SELECT current_setting('server_version_num')::int / 10000"
+      {:query, query, [timeout: state.query_timeout], %{state | step: :check_pg_version}}
+    else
+      check_publication_exists(state)
+    end
   end
 
-  def handle_result([%Postgrex.Result{}], %__MODULE__{step: :check_publication} = state) do
-    %__MODULE__{publication_name: publication_name} = state
-
-    Logger.info("Check publication #{publication_name} for table #{@schema}.#{@table} exists")
-    query = "SELECT * FROM pg_publication WHERE pubname = '#{publication_name}'"
-
-    {:query, query, [timeout: state.query_timeout], %{state | step: :create_publication}}
+  def handle_result([%Postgrex.Result{rows: [[pg_version]]}], %__MODULE__{step: :check_pg_version} = state) do
+    state = %{state | pg_version: String.to_integer(pg_version)}
+    check_publication_exists(state)
   end
 
-  def handle_result(
-        [%Postgrex.Result{num_rows: 0}],
-        %__MODULE__{step: :create_publication} = state
-      ) do
+  def handle_result([%Postgrex.Result{num_rows: 0}], %__MODULE__{step: :create_publication} = state) do
     %__MODULE__{publication_name: publication_name} = state
 
     Logger.info("Create publication #{publication_name} for table #{@schema}.#{@table}")
-    query = "CREATE PUBLICATION #{publication_name} FOR TABLE #{@schema}.#{@table}"
 
-    {:query, query, [timeout: state.query_timeout], %{state | step: :start_replication_slot}}
+    query = create_publication_query(state)
+    {:query, query, [timeout: state.query_timeout], %{state | step: :create_replication_slot}}
   end
 
-  def handle_result(
-        [%Postgrex.Result{num_rows: 1}],
-        %__MODULE__{step: :create_publication} = state
-      ) do
+  def handle_result([%Postgrex.Result{num_rows: 1}], %__MODULE__{step: :create_publication} = state) do
     %__MODULE__{publication_name: publication_name} = state
 
     Logger.info("Publication #{publication_name} exists, validating contents")
 
-    query = """
-      SELECT schemaname, tablename
-      FROM pg_publication_tables
-      WHERE pubname = '#{publication_name}'
-    """
-
+    query = validate_publication_query(state)
     {:query, query, [timeout: state.query_timeout], %{state | step: :validate_publication}}
   end
 
-  def handle_result(
-        [%Postgrex.Result{rows: rows}],
-        %__MODULE__{step: :validate_publication} = state
-      ) do
+  def handle_result([%Postgrex.Result{rows: rows}], %__MODULE__{step: :validate_publication} = state) do
     %__MODULE__{publication_name: publication_name} = state
 
-    valid_tables =
-      Enum.all?(rows, fn [schema, table] ->
-        schema == @schema and (table == @table or String.starts_with?(table, "#{@table}_"))
+    valid_publication =
+      Enum.all?(rows, fn
+        [schema, table] -> valid_messages_table?(schema, table)
+        [schema, table, expected_options] -> expected_options == "t" and valid_messages_table?(schema, table)
       end)
 
-    if valid_tables and rows != [] do
-      {:query, "SELECT 1", [timeout: state.query_timeout],
-       %{state | step: :start_replication_slot}}
+    if valid_publication and rows != [] do
+      {:query, "SELECT 1", [timeout: state.query_timeout], %{state | step: :create_replication_slot}}
     else
-      query =
-        "DROP PUBLICATION IF EXISTS #{publication_name}; CREATE PUBLICATION #{publication_name} FOR TABLE #{@schema}.#{@table}"
+      query = "DROP PUBLICATION IF EXISTS #{publication_name}; #{create_publication_query(state)}"
 
-      Logger.warning("Publication #{publication_name} contains unexpected tables. Recreating...")
-      {:query, query, [timeout: state.query_timeout], %{state | step: :start_replication_slot}}
+      Logger.warning("Publication #{publication_name} does not match the expected configuration. Recreating...")
+      {:query, query, [timeout: state.query_timeout], %{state | step: :create_replication_slot}}
     end
   end
 
-  def handle_result(
-        %Postgrex.Error{postgres: %{message: message}},
-        %__MODULE__{step: :start_replication_slot} = _state
-      ) do
+  def handle_result(%Postgrex.Error{postgres: %{message: message}}, %__MODULE__{step: :create_replication_slot}) do
+    {:disconnect, "Error creating publication: #{message}"}
+  end
+
+  def handle_result(%Postgrex.Error{message: message}, %__MODULE__{step: :create_replication_slot}) do
+    {:disconnect, "Error creating publication: #{message}"}
+  end
+
+  def handle_result(results, %__MODULE__{step: :create_replication_slot} = state) do
+    %__MODULE__{
+      output_plugin: output_plugin,
+      replication_slot_name: replication_slot_name
+    } = state
+
+    case Enum.find(results, &match?(%Postgrex.Error{}, &1)) do
+      %Postgrex.Error{} = error ->
+        {:disconnect, "Error creating publication: #{error.message}"}
+
+      nil ->
+        Logger.info("Create replication slot #{replication_slot_name} using plugin #{output_plugin}")
+
+        query = "CREATE_REPLICATION_SLOT #{replication_slot_name} TEMPORARY LOGICAL #{output_plugin} NOEXPORT_SNAPSHOT"
+
+        {:query, query, [timeout: state.query_timeout], %{state | step: :start_replication_slot}}
+    end
+  end
+
+  def handle_result(%Postgrex.Error{postgres: %{pg_code: pg_code}}, %__MODULE__{step: :start_replication_slot})
+      when pg_code in ~w(53300 53400) do
+    {:disconnect, :max_wal_senders_reached}
+  end
+
+  def handle_result(%Postgrex.Error{postgres: %{message: message}}, %__MODULE__{step: :start_replication_slot} = _state) do
     {:disconnect, "Error starting replication: #{message}"}
   end
 
-  def handle_result(
-        %Postgrex.Error{message: message},
-        %__MODULE__{step: :start_replication_slot} = _state
-      ) do
+  def handle_result(%Postgrex.Error{message: message}, %__MODULE__{step: :start_replication_slot} = _state) do
     {:disconnect, "Error starting replication: #{message}"}
   end
 
@@ -332,7 +337,7 @@ defmodule Realtime.Tenants.ReplicationConnection do
       } = state
 
       Logger.info(
-        "Starting stream replication for slot #{replication_slot_name} using publication #{publication_name} and protocol version #{proto_version}"
+        "#{inspect(self())} Starting stream replication for slot #{replication_slot_name} using publication #{publication_name} and protocol version #{proto_version}"
       )
 
       query =
@@ -342,8 +347,7 @@ defmodule Realtime.Tenants.ReplicationConnection do
     end
   end
 
-  def handle_result(%Postgrex.Error{postgres: %{pg_code: pg_code}}, _state)
-      when pg_code in ~w(53300 53400) do
+  def handle_result(%Postgrex.Error{postgres: %{pg_code: pg_code}}, _state) when pg_code in ~w(53300 53400) do
     {:disconnect, :max_wal_senders_reached}
   end
 
@@ -354,13 +358,8 @@ defmodule Realtime.Tenants.ReplicationConnection do
   @impl true
   def handle_data(data, state) when is_keep_alive(data) do
     %KeepAlive{reply: reply, wal_end: wal_end} = parse(data)
-    wal_end = wal_end + 1
 
-    message =
-      case reply do
-        :now -> standby_status(wal_end, wal_end, wal_end, reply)
-        :later -> hold()
-      end
+    message = standby_status(wal_end, wal_end, wal_end, reply)
 
     {:noreply, message, state}
   end
@@ -387,9 +386,7 @@ defmodule Realtime.Tenants.ReplicationConnection do
   def handle_info(_, state), do: {:noreply, state}
 
   defp handle_message(%Decoder.Messages.Begin{commit_timestamp: commit_timestamp}, state) do
-    latency_committed_at =
-      NaiveDateTime.utc_now() |> NaiveDateTime.diff(commit_timestamp, :millisecond)
-
+    latency_committed_at = NaiveDateTime.utc_now() |> NaiveDateTime.diff(commit_timestamp, :millisecond)
     {:noreply, %{state | latency_committed_at: latency_committed_at}}
   end
 
@@ -417,41 +414,55 @@ defmodule Realtime.Tenants.ReplicationConnection do
 
   defp handle_message(%Decoder.Messages.Insert{} = msg, state) do
     %Decoder.Messages.Insert{relation_id: relation_id, tuple_data: tuple_data} = msg
-
-    %{relations: relations, tenant_id: tenant_id, latency_committed_at: latency_committed_at} =
-      state
+    %{relations: relations, tenant_id: tenant_id, latency_committed_at: latency_committed_at} = state
 
     with %{columns: columns} <- Map.get(relations, relation_id),
          to_broadcast = tuple_to_map(tuple_data, columns),
-         {:ok, payload} <- get_or_error(to_broadcast, "payload", :payload_missing),
+         :ok <- check_should_broadcast(to_broadcast),
          {:ok, inserted_at} <- get_or_error(to_broadcast, "inserted_at", :inserted_at_missing),
          {:ok, event} <- get_or_error(to_broadcast, "event", :event_missing),
          {:ok, id} <- get_or_error(to_broadcast, "id", :id_missing),
          {:ok, topic} <- get_or_error(to_broadcast, "topic", :topic_missing),
          {:ok, private} <- get_or_error(to_broadcast, "private", :private_missing),
+         {:ok, encoding, body} <- pick_payload(to_broadcast),
          %Tenant{} = tenant <- Cache.get_tenant_by_external_id(tenant_id),
-         broadcast_message = %{
-           id: id,
-           topic: topic,
-           event: event,
-           private: private,
-           payload: Jason.Fragment.new(payload)
-         },
-         :ok <- BatchBroadcast.broadcast(nil, tenant, %{messages: [broadcast_message]}, true) do
-      latency_inserted_at =
-        NaiveDateTime.utc_now(:microsecond) |> NaiveDateTime.diff(inserted_at, :microsecond)
+         :ok <- Tenants.validate_payload_size(tenant, body) do
+      tenant_topic = Tenants.tenant_topic(tenant, topic, not private)
+
+      broadcast = %UserBroadcast{
+        topic: tenant_topic,
+        user_event: event,
+        user_payload: body,
+        user_payload_encoding: encoding,
+        metadata: %{"id" => id}
+      }
+
+      # RateCounter.get/1 starts the RateCounter if it is not running, so the telemetry is emitted.
+      events_per_second_rate = Tenants.events_per_second_rate(tenant)
+      RateCounter.get(events_per_second_rate)
+      GenCounter.add(events_per_second_rate.id)
+
+      tenant_metadata = Telemetry.tenant_metadata(tenant)
+
+      TenantBroadcaster.pubsub_broadcast(
+        tenant_metadata,
+        tenant_topic,
+        broadcast,
+        RealtimeChannel.MessageDispatcher,
+        :broadcast
+      )
+
+      latency_inserted_at = NaiveDateTime.utc_now(:microsecond) |> NaiveDateTime.diff(inserted_at, :microsecond)
 
       Telemetry.execute(
         [:realtime, :tenants, :broadcast_from_database],
         %{latency_committed_at: latency_committed_at, latency_inserted_at: latency_inserted_at},
-        %{tenant: tenant_id}
+        tenant_metadata
       )
 
       {:noreply, state}
     else
-      {:error, %Ecto.Changeset{valid?: false} = changeset} ->
-        error = Ecto.Changeset.traverse_errors(changeset, &elem(&1, 0))
-        log_error("UnableToBroadcastChanges", error)
+      {:error, :skip_broadcast} ->
         {:noreply, state}
 
       {:error, error} ->
@@ -472,14 +483,14 @@ defmodule Realtime.Tenants.ReplicationConnection do
   end
 
   defp handle_message(_, state), do: {:noreply, state}
+
   @impl true
   def handle_disconnect(state) do
-    Logger.warning("Disconnecting broadcast changes handler in the step : #{inspect(state.step)}")
+    Logger.info("Disconnecting broadcast changes handler in the step : #{inspect(state.step)}")
     {:noreply, %{state | step: :disconnected}}
   end
 
-  @spec supervisor_spec(String.t()) :: term()
-  def supervisor_spec(tenant_id) do
+  defp supervisor_spec(tenant_id) do
     {:via, PartitionSupervisor, {__MODULE__.DynamicSupervisor, tenant_id}}
   end
 
@@ -487,12 +498,53 @@ defmodule Realtime.Tenants.ReplicationConnection do
     "supabase_#{schema}_#{table}_publication"
   end
 
-  ##original
-  ##def replication_slot_name(schema, table) do
-  ##"supabase_#{schema}_#{table}_replication_slot_#{slot_suffix()}"
-  ##end
+  defp row_filter?(%__MODULE__{pg_version: pg_version}),
+    do: is_integer(pg_version) and pg_version >= 15
 
-  ##defp slot_suffix, do: Application.get_env(:realtime, :slot_name_suffix)
+  defp valid_messages_table?(schema, table),
+    do: schema == @schema and (table == @table or String.starts_with?(table, "#{@table}_"))
+
+  defp check_publication_exists(%__MODULE__{publication_name: publication_name} = state) do
+    Logger.info("Check publication #{publication_name} for table #{@schema}.#{@table} exists")
+    query = "SELECT * FROM pg_publication WHERE pubname = '#{publication_name}'"
+
+    {:query, query, [timeout: state.query_timeout], %{state | step: :create_publication}}
+  end
+
+  defp create_publication_query(%__MODULE__{publication_name: publication_name} = state) do
+    if FeatureFlags.enabled?("broadcast_persistence", state.tenant_id) do
+      row_filter = if row_filter?(state), do: " WHERE #{@row_filter}", else: ""
+
+      "CREATE PUBLICATION #{publication_name} FOR TABLE #{@schema}.#{@table}#{row_filter} WITH (publish = 'insert', publish_via_partition_root = true)"
+    else
+      "CREATE PUBLICATION #{publication_name} FOR TABLE #{@schema}.#{@table}"
+    end
+  end
+
+  defp validate_publication_query(%__MODULE__{publication_name: publication_name} = state) do
+    if FeatureFlags.enabled?("broadcast_persistence", state.tenant_id) do
+      row_filter = if row_filter?(state), do: " AND t.rowfilter = '#{@row_filter}'", else: ""
+
+      """
+        SELECT t.schemaname,
+               t.tablename,
+               p.pubinsert AND NOT p.pubupdate AND NOT p.pubdelete AND NOT p.pubtruncate AND p.pubviaroot#{row_filter}
+        FROM pg_publication_tables t
+        JOIN pg_publication p ON p.pubname = t.pubname
+        WHERE t.pubname = '#{publication_name}'
+      """
+    else
+      """
+        SELECT schemaname, tablename
+        FROM pg_publication_tables
+        WHERE pubname = '#{publication_name}'
+      """
+    end
+  end
+
+  def replication_slot_name(schema, table) do
+    "supabase_#{schema}_#{table}_replication_slot_#{slot_suffix()}"
+  end
 
   def replication_slot_name(schema, table, tenant_id) do
     tenant_hash =
@@ -502,6 +554,8 @@ defmodule Realtime.Tenants.ReplicationConnection do
 
     "supabase_#{schema}_#{table}_replication_slot_#{tenant_hash}"
   end
+
+  defp slot_suffix, do: Application.get_env(:realtime, :slot_name_suffix)
 
   defp tuple_to_map(tuple_data, columns) do
     tuple_data
@@ -514,10 +568,17 @@ defmodule Realtime.Tenants.ReplicationConnection do
     end)
   end
 
+  defp check_should_broadcast(%{"skip_broadcast" => true}), do: {:error, :skip_broadcast}
+  defp check_should_broadcast(_), do: :ok
+
   defp get_or_error(map, key, error_type) do
     case Map.get(map, key) do
       nil -> {:error, error_type}
       value -> {:ok, value}
     end
   end
+
+  defp pick_payload(%{"binary_payload" => bin}) when is_binary(bin), do: {:ok, :binary, bin}
+  defp pick_payload(%{"payload" => json}) when is_binary(json), do: {:ok, :json, json}
+  defp pick_payload(_), do: {:error, :payload_missing}
 end

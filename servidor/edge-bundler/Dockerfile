@@ -1,4 +1,4 @@
-FROM python:3.12.13-slim
+FROM python:3.12.16-slim
 COPY --from=ghcr.io/gustavomartins123/multitenant-edge-runtime:v1.79.5-wsfix /usr/local/bin/edge-runtime /usr/local/bin/edge-runtime
 WORKDIR /app
 COPY policy.py server.py ./

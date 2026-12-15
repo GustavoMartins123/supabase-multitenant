@@ -260,8 +260,8 @@ sinks:
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
-    headers:
-      x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
+      headers:
+        x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
     uri: http://analytics:4000/api/logs?source_name=gotrue.logs.prod
 
   logflare_rest:
@@ -272,8 +272,8 @@ sinks:
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
-    headers:
-      x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
+      headers:
+        x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
     uri: http://analytics:4000/api/logs?source_name=postgREST.logs.prod
 
   logflare_storage:
@@ -284,8 +284,8 @@ sinks:
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
-    headers:
-      x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
+      headers:
+        x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
     uri: http://analytics:4000/api/logs?source_name=storage.logs.prod.2
 
   logflare_realtime:
@@ -296,8 +296,8 @@ sinks:
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
-    headers:
-      x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
+      headers:
+        x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
     uri: http://analytics:4000/api/logs?source_name=realtime.logs.prod
 
   logflare_functions:
@@ -308,8 +308,8 @@ sinks:
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
-    headers:
-      x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
+      headers:
+        x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
     uri: http://analytics:4000/api/logs?source_name=deno-relay-logs
 
   logflare_db:
@@ -320,8 +320,8 @@ sinks:
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
-    headers:
-      x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
+      headers:
+        x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
     uri: http://analytics:4000/api/logs?source_name=postgres.logs
 
   logflare_gateway:
@@ -332,6 +332,6 @@ sinks:
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
-    headers:
-      x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
+      headers:
+        x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
     uri: http://analytics:4000/api/logs?source_name=cloudflare.logs.prod

@@ -96,7 +96,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:15
+        image: postgres:17
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -132,12 +132,12 @@ jobs:
         run: python -m pip install -r servidor/api-internal/requirements.txt
       - name: Explicit disposable test images
         run: |
-          docker pull python:3.12-slim-bookworm
+          docker pull python:3.12.16-slim
           docker pull ghcr.io/gustavomartins123/multitenant-edge-runtime:v1.79.5-wsfix
       - name: Required Functions filesystem and worker isolation checks (no skips)
         run: |
           python tools/run_functions_security_tests.py \
-            --lifecycle-image python:3.12-slim-bookworm \
+            --lifecycle-image python:3.12.16-slim \
             --edge-image ghcr.io/gustavomartins123/multitenant-edge-runtime:v1.79.5-wsfix
 
       - name: Required Functions network allowlist checks
@@ -145,11 +145,11 @@ jobs:
           python tools/run_functions_network_tests.py \
             --supervisor servidor/volumes/functions/main --contract projected \
             --edge-image ghcr.io/gustavomartins123/multitenant-edge-runtime:v1.79.5-wsfix \
-            --python-image python:3.12-slim-bookworm
+            --python-image python:3.12.16-slim
       - name: Build authenticated metadata and obtain disposable database
         run: |
           docker build -t metadata-security-ci:local servidor/postgres-meta
-          docker pull postgres:15
+          docker pull postgres:17
       - name: Required metadata authentication and tenant connection checks
         run: python tools/run_metadata_security_tests.py --metadata-image metadata-security-ci:local
 
@@ -168,45 +168,45 @@ jobs:
       - name: Build production OpenResty image and obtain disposable PostgreSQL
         run: |
           docker build -t studio-security-ci:local -f studio/Dockerfile studio
-          docker pull postgres:15
+          docker pull postgres:17
       - name: Build production push worker image
         run: docker build -t push-worker-ci:local -f servidor/api-internal/Dockerfile servidor
       - name: Required push delivery checks (no skips)
         env:
-          PUSH_PG_IMAGE: postgres:15
+          PUSH_PG_IMAGE: postgres:17
           PUSH_NGINX_IMAGE: studio-security-ci:local
           PUSH_PYTHON_IMAGE: push-worker-ci:local
         run: bash tests/push/run_local.sh
       - name: Required authorization, revocation, directory and tenant SQL checks (no skips)
         run: |
           python tools/run_auth_security_tests.py \
-            --postgres-image postgres:15 --postgres-user postgres \
+            --postgres-image postgres:17 --postgres-user postgres \
             --studio-image studio-security-ci:local
       - name: Build and obtain disposable Functions integration images
         run: |
           docker build -t functions-authorizer-ci:local -f servidor/key-authorizer/Dockerfile servidor
           docker pull ghcr.io/gustavomartins123/multitenant-edge-runtime:v1.79.5-wsfix
-          docker pull nginx/nginx-unprivileged:1.31.10-alpine3.24-slim
-          docker pull postgrest/postgrest:v14.14
-          docker pull redis:8.2.2-alpine
+          docker pull nginx/nginx-unprivileged:1.31.11-alpine3.24-slim
+          docker pull postgrest/postgrest:v16.8
+          docker pull redis:8.8.6-alpine3.23
       - name: Required Studio publication, opaque invocation and tenant REST acceptance
         run: |
           python tools/run_functions_management_tests.py \
             --api-image push-worker-ci:local --authorizer-image functions-authorizer-ci:local \
-            --gateway-image studio-security-ci:local --rest-image postgrest/postgrest:v14.14 \
-            --redis-image redis:8.2.2-alpine
+            --gateway-image studio-security-ci:local --rest-image postgrest/postgrest:v16.8 \
+            --redis-image redis:8.8.6-alpine3.23
       - name: Explicit real-session test images
         run: |
           docker build -t session-browser-ci:local -f tests/integration/fixtures/studio_session_browser.Dockerfile tests/integration/fixtures
           docker build -t session-runtime-ci:local -f tests/integration/fixtures/studio_session_runtime.Dockerfile tests/integration/fixtures
-          docker pull authelia/authelia:4.39.20
-          docker pull redis:8.2.2-alpine
+          docker pull authelia/authelia:4.39.28
+          docker pull redis:8.8.6-alpine3.23
           docker pull ghcr.io/gustavomartins123/multitenant-studio:20290c7-context-v21
       - name: Required real Authelia browser CSRF acceptance (verified TLS, no skips)
         run: |
           python tools/run_studio_session_tests.py \
             --studio-image studio-security-ci:local \
-            --authelia-image authelia/authelia:4.39.20 --redis-image redis:8.2.2-alpine \
+            --authelia-image authelia/authelia:4.39.28 --redis-image redis:8.8.6-alpine3.23 \
             --runtime-image session-runtime-ci:local \
             --browser-image session-browser-ci:local \
             --ui-image ghcr.io/gustavomartins123/multitenant-studio:20290c7-context-v21
@@ -236,23 +236,23 @@ jobs:
       - name: Explicit production service images
         run: |
           docker pull ghcr.io/gustavomartins123/multitenant-edge-runtime:v1.79.5-wsfix
-          docker pull supabase/supavisor:2.9.7
-          docker pull supabase/storage-api:v1.61.12
-          docker pull nginx/nginx-unprivileged:1.31.10-alpine3.24-slim
-          docker pull darthsim/imgproxy:v4.0.11
-          docker pull supabase/gotrue:v2.193.0-rc.3
-          docker pull postgrest/postgrest:v14.14
-          docker pull redis:8.2.2-alpine
+          docker pull supabase/supavisor:2.10.4
+          docker pull supabase/storage-api:v1.109.0
+          docker pull nginx/nginx-unprivileged:1.31.11-alpine3.24-slim
+          docker pull darthsim/imgproxy:v4.0.27
+          docker pull supabase/gotrue:v2.199.0
+          docker pull postgrest/postgrest:v16.8
+          docker pull redis:8.8.6-alpine3.23
       - name: Explicit end-to-end dependencies
         if: matrix.topology != 'physical'
         run: |
           docker build -t studio-nginx:latest -f studio/Dockerfile studio
           docker build -t codex-p1-browser:local -f tests/integration/fixtures/studio_session_browser.Dockerfile tests/integration/fixtures
-          docker pull authelia/authelia:4.39.20
-          docker pull redis:8.2.2-alpine
+          docker pull authelia/authelia:4.39.28
+          docker pull redis:8.8.6-alpine3.23
           docker pull ghcr.io/gustavomartins123/multitenant-studio:20290c7-context-v21
-          docker pull traefik:v3.7.6
-          docker pull supabase/postgres-meta:v0.96.1
+          docker pull traefik:v3.8.2
+          docker pull supabase/postgres-meta:v1.1.1
       - name: Required physical script lifecycle and real Storage/Vectors drill
         if: matrix.topology == 'physical'
         run: python tools/run_p1_lifecycle_tests.py --executor-image codex-p1-executor:local

@@ -59,6 +59,7 @@ class RendererTlsBehaviorTest(unittest.TestCase):
         self.assertNotIn("websecure", output)
         self.assertIn("- web\n", output)
         self.assertNotIn("force-https", output)
+        self.assertNotIn("tls", yaml.safe_load(output))
 
     def test_file_mode_without_certificates_is_rejected(self) -> None:
         self.write_env(
@@ -89,7 +90,10 @@ class RendererTlsBehaviorTest(unittest.TestCase):
             'certFile': '/certs/traefik/tls.crt',
             'keyFile': '/certs/traefik/tls.key',
         }])
-        self.assertTrue(model['tls']['options']['default']['sniStrict'])
+        default_opts = model['tls']['options']['default']
+        self.assertEqual(default_opts['minVersion'], 'VersionTLS12')
+        self.assertNotIn('curvePreferences', default_opts)
+        self.assertTrue(default_opts['sniStrict'])
         self.assertIn("force-https:", output)
         self.assertIn("force-https-redirect:", output)
         self.assertIn("permanent: true", output)
@@ -117,7 +121,10 @@ class RendererTlsBehaviorTest(unittest.TestCase):
             "TRAEFIK_ENABLE_TLS=true\nTRAEFIK_TLS_MODE=file\n"
         )
         model = yaml.safe_load(self.renderer.render(self.env, self.projects, cert_dir=certs))
-        self.assertFalse(model["tls"]["options"]["default"]["sniStrict"])
+        default_opts = model["tls"]["options"]["default"]
+        self.assertEqual(default_opts["minVersion"], "VersionTLS12")
+        self.assertNotIn("curvePreferences", default_opts)
+        self.assertFalse(default_opts["sniStrict"])
         self.assertEqual(model["tls"]["stores"]["default"]["defaultCertificate"], {
             "certFile": "/certs/traefik/tls.crt", "keyFile": "/certs/traefik/tls.key",
         })
@@ -133,6 +140,12 @@ class RendererTlsBehaviorTest(unittest.TestCase):
         output = self.renderer.render(self.env, self.projects)
         self.assertIn("certResolver: letsencrypt", output)
         self.assertIn("force-https:", output)
+        model = yaml.safe_load(output)
+        self.assertNotIn("certificates", model["tls"])
+        self.assertNotIn("stores", model["tls"])
+        default_opts = model["tls"]["options"]["default"]
+        self.assertEqual(default_opts["minVersion"], "VersionTLS12")
+        self.assertNotIn("curvePreferences", default_opts)
 
     def test_server_proto_https_without_tls_fails_closed(self) -> None:
         self.write_env("PROJECTS_API_PORT=18000\nSERVER_PROTO=https\n")
@@ -154,8 +167,14 @@ class StaticConfigAndComposeContractTest(unittest.TestCase):
         self.assertIn('address: ":443"', static)
         self.assertIn("certificatesResolvers:", static)
         self.assertIn("letsencrypt:", static)
+        self.assertIn("keyType: EC256", static)
         self.assertIn("httpChallenge:", static)
         self.assertIn("entryPoint: web", static)
+        static_doc = yaml.safe_load(static)
+        self.assertEqual(
+            static_doc["certificatesResolvers"]["letsencrypt"]["acme"]["keyType"],
+            "EC256",
+        )
 
     def test_compose_publishes_https_and_mounts_certs_readonly(self) -> None:
         compose = (TRAEFIK_DIR / "docker-compose.yml").read_text(encoding="utf-8")

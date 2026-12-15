@@ -1,4 +1,4 @@
-ARG POSTGRES_META_IMAGE=supabase/postgres-meta:v0.96.1
+ARG POSTGRES_META_IMAGE=supabase/postgres-meta:v1.1.1
 FROM ${POSTGRES_META_IMAGE}
 
 COPY internal-auth.mjs install-auth.mjs healthcheck.mjs /usr/src/app/security/
