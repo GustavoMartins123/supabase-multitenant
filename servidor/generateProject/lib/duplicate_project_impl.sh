@@ -415,6 +415,21 @@ docker exec -i supabase-db psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$NEW_DB
   < "$PROJECT_ROOT/volumes/db/graphql.sql"
 [[ -s "$RT_STRUCTURE_FILE" ]] || die "Dump da estrutura Realtime ficou vazio"
 [[ -s "$RT_MIGRATIONS_FILE" ]] || die "Dump das migrations Realtime ficou vazio"
+# Ensure the canonical least-privilege Realtime owner role exists before restoring
+# realtime-structure.sql (which may reference OWNER TO supabase_realtime_admin).
+docker exec -i supabase-db psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$NEW_DB" <<'SQL'
+DO $realtime_admin$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'supabase_realtime_admin') THEN
+    BEGIN
+      CREATE ROLE supabase_realtime_admin WITH NOINHERIT NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    EXCEPTION WHEN duplicate_object OR unique_violation THEN
+      NULL;
+    END;
+  END IF;
+END
+$realtime_admin$;
+SQL
 docker exec -i supabase-db psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$NEW_DB" < "$RT_STRUCTURE_FILE"
 docker exec -i supabase-db psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$NEW_DB" < "$RT_MIGRATIONS_FILE"
 

@@ -296,6 +296,21 @@ say "Restaurando dump do banco..."
 gunzip -c "$SRC_DIR/db.sql.gz" \
   | python3 "$SCRIPT_DIR/lib/pg_dump_filter.py" sql \
   | docker exec -i supabase-db psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$DB" >/dev/null
+# Ensure the canonical least-privilege Realtime owner role exists before restoring
+# realtime-structure.sql.gz (which may reference OWNER TO supabase_realtime_admin).
+docker exec -i supabase-db psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$DB" <<'SQL' >/dev/null
+DO $realtime_admin$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'supabase_realtime_admin') THEN
+    BEGIN
+      CREATE ROLE supabase_realtime_admin WITH NOINHERIT NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    EXCEPTION WHEN duplicate_object OR unique_violation THEN
+      NULL;
+    END;
+  END IF;
+END
+$realtime_admin$;
+SQL
 gunzip -c "$SRC_DIR/realtime-structure.sql.gz" \
   | docker exec -i supabase-db psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$DB" >/dev/null
 gunzip -c "$SRC_DIR/realtime-migrations.sql.gz" \

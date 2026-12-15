@@ -189,10 +189,29 @@ class PolicyParsingTests(unittest.TestCase):
         for sql in (
             "SELECT 1",
             "CREATE POLICY p ON public.items TO authenticated USING(true)",
-            "ALTER TABLE storage.objects DISABLE ROW LEVEL SECURITY",
+            "ALTER TABLE public.items DISABLE ROW LEVEL SECURITY",
+            "INSERT INTO realtime.messages (topic, extension) VALUES ('room:1', 'broadcast')",
             "not sql",
         ):
             self.assertIsNone(policies.prepare_policy_statements(sql))
+
+    def test_realtime_messages_rls_and_storage_enable_rls_are_delegated(self):
+        for sql in (
+            "ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY",
+            "ALTER TABLE ONLY realtime.messages ENABLE ROW LEVEL SECURITY",
+            "ALTER TABLE IF EXISTS realtime.messages ENABLE ROW LEVEL SECURITY",
+            "ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY",
+            "ALTER TABLE ONLY storage.buckets ENABLE ROW LEVEL SECURITY",
+            "CREATE POLICY allow_room_read ON realtime.messages FOR SELECT TO authenticated USING (realtime.topic() = 'room:' || (SELECT auth.uid())::text)",
+            "CREATE POLICY allow_room_write ON realtime.messages FOR INSERT TO authenticated WITH CHECK (realtime.topic() = 'room:1' AND public.can_publish_room(realtime.topic()))",
+            "CREATE POLICY block_anon ON realtime.messages AS RESTRICTIVE FOR ALL TO anon USING (false) WITH CHECK (false)",
+            "ALTER POLICY allow_room_read ON realtime.messages TO authenticated, service_role USING (realtime.topic() = 'room:2' AND auth.role() = 'authenticated')",
+            "DROP POLICY IF EXISTS allow_room_read ON realtime.messages",
+        ):
+            with self.subTest(sql=sql):
+                prepared = policies.prepare_policy_statements(sql)
+                self.assertIsNotNone(prepared)
+                self.assertTrue(any(delegated for _, delegated in prepared))
 
     def test_privileged_policy_expressions_and_targets_are_rejected(self):
         for sql in (
@@ -204,7 +223,57 @@ class PolicyParsingTests(unittest.TestCase):
             "CREATE POLICY p ON storage.objects TO authenticated USING(set_config('role','postgres',false) IS NOT NULL)",
             "CREATE POLICY p ON storage.objects TO authenticated USING(name='x'::public.secret_domain)",
             "CREATE POLICY p ON storage.objects TO authenticated USING(EXISTS(WITH x AS(DELETE FROM public.items RETURNING id) SELECT 1 FROM x))",
+            "CREATE POLICY p ON storage.objects TO authenticated USING(realtime.topic() = 'room:1')",
             "DROP POLICY p ON storage.objects CASCADE",
+            "ALTER TABLE storage.objects DISABLE ROW LEVEL SECURITY",
+            "ALTER TABLE storage.objects FORCE ROW LEVEL SECURITY",
+            "ALTER TABLE storage.objects NO FORCE ROW LEVEL SECURITY",
+            "ALTER TABLE storage.buckets DISABLE ROW LEVEL SECURITY",
+            "ALTER TABLE realtime.messages DISABLE ROW LEVEL SECURITY",
+            "ALTER TABLE realtime.messages FORCE ROW LEVEL SECURITY",
+            "ALTER TABLE realtime.messages NO FORCE ROW LEVEL SECURITY",
+            "ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY",
+            "ALTER TABLE realtime.messages ADD COLUMN extra text",
+            "ALTER TABLE realtime.messages DROP COLUMN topic",
+            "ALTER TABLE realtime.subscription ENABLE ROW LEVEL SECURITY",
+            "ALTER TABLE auth.users ENABLE ROW LEVEL SECURITY",
+            "ALTER TABLE vault.secrets ENABLE ROW LEVEL SECURITY",
+            "DROP TABLE realtime.messages",
+            "DROP TABLE IF EXISTS realtime.messages CASCADE",
+            "DROP SCHEMA realtime",
+            "TRUNCATE realtime.messages",
+            "CREATE POLICY p ON realtime.messages FOR SELECT TO PUBLIC USING(true)",
+            "CREATE POLICY p ON realtime.messages FOR SELECT USING(true)",
+            "CREATE POLICY p ON realtime.messages FOR SELECT TO postgres USING(true)",
+            "CREATE POLICY p ON realtime.messages FOR SELECT TO supabase_realtime_admin USING(true)",
+            "ALTER POLICY p ON realtime.messages TO PUBLIC USING(true)",
+            "CREATE POLICY p ON realtime.messages FOR SELECT TO authenticated USING(realtime.topic('x') = 'room:1')",
+            "CREATE POLICY p ON realtime.messages FOR SELECT TO authenticated USING(realtime.topic() OVER () = 'room:1')",
+            "CREATE POLICY p ON realtime.messages FOR SELECT TO authenticated USING(realtime.send('{}'::jsonb, 'ev', 'room:1', true) IS NULL)",
+            "CREATE POLICY p ON realtime.messages FOR SELECT TO authenticated USING(EXISTS (SELECT 1 FROM realtime.subscription))",
+            "CREATE POLICY p ON realtime.messages FOR SELECT TO authenticated USING(EXISTS (SELECT 1 FROM realtime.messages_2026_12_15))",
+            "CREATE POLICY p ON realtime.messages FOR SELECT TO authenticated USING(storage.foldername(topic) IS NOT NULL)",
+            "CREATE POLICY p ON realtime.subscription FOR SELECT TO authenticated USING(true)",
+            "ALTER POLICY p ON realtime.subscription TO authenticated USING(true)",
+            "DROP POLICY p ON realtime.subscription",
+            "DROP POLICY p ON realtime.messages CASCADE",
+            "CREATE POLICY p ON auth.users FOR SELECT TO authenticated USING(true)",
+            "DROP POLICY p ON auth.users",
+            "CREATE POLICY p ON vault.secrets FOR SELECT TO authenticated USING(true)",
+            "DROP POLICY p ON vault.secrets",
+            "CREATE TRIGGER t AFTER INSERT ON realtime.messages FOR EACH ROW EXECUTE FUNCTION public.f()",
+            "DROP TRIGGER t ON realtime.messages",
+            "ALTER TABLE realtime.messages DISABLE TRIGGER t",
+            "CREATE INDEX idx_rt_topic ON realtime.messages (topic)",
+            "DROP INDEX realtime.idx_rt_topic",
+            "ALTER TABLE public.items OWNER TO supabase_realtime_admin",
+            "SET ROLE supabase_realtime_admin",
+            "SET ROLE supabase_realtime_admin; ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY; RESET ROLE",
+            "SET ROLE supabase_realtime_admin; CREATE POLICY p ON realtime.messages FOR SELECT TO authenticated USING (realtime.topic() = 'room:1'); RESET ROLE",
+            "SET ROLE supabase_realtime_admin; DROP TABLE realtime.messages; RESET ROLE",
+            "SET ROLE supabase_realtime_admin; CREATE POLICY p ON storage.objects TO authenticated USING(true); RESET ROLE",
+            "SET ROLE supabase_storage_admin; CREATE POLICY p ON realtime.messages TO authenticated USING(true); RESET ROLE",
+            "DO $$ BEGIN SET ROLE supabase_realtime_admin; END $$",
         ):
             with self.subTest(sql=sql), self.assertRaises(policies.StoragePolicyError):
                 policies.prepare_policy_statements(sql)
@@ -263,10 +332,18 @@ class PolicyDatabaseTests(unittest.IsolatedAsyncioTestCase):
         await self.admin.execute("""DO $$ BEGIN
             IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='supabase_storage_admin') THEN
                 CREATE ROLE supabase_storage_admin LOGIN NOINHERIT CREATEROLE PASSWORD 'storage-test-only';
+            ELSE
+                ALTER ROLE supabase_storage_admin PASSWORD 'storage-test-only';
+            END IF;
+            IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='supabase_auth_admin') THEN
                 CREATE ROLE supabase_auth_admin LOGIN NOINHERIT CREATEROLE PASSWORD 'auth-test-only';
-                CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;
-                CREATE ROLE service_role NOLOGIN BYPASSRLS;
-            END IF; END $$;""")
+            ELSE
+                ALTER ROLE supabase_auth_admin PASSWORD 'auth-test-only';
+            END IF;
+            IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+            IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+            IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+        END $$;""")
         await self.admin.execute('CREATE DATABASE "' + self.database + '"')
         await self.admin.execute('CREATE DATABASE "' + self.control_database + '"')
         self.control = await asyncpg.create_pool(self.dsn, database=self.control_database, min_size=1, max_size=2)
@@ -753,3 +830,321 @@ class PolicyDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 exp,
                 proof,
             )
+
+    async def _install_partitioned_realtime(self, conn, *, owner="supabase_realtime_admin"):
+        await conn.execute("""
+            CREATE SCHEMA IF NOT EXISTS realtime;
+            CREATE OR REPLACE FUNCTION realtime.topic() RETURNS text LANGUAGE sql STABLE AS $$
+                SELECT nullif(current_setting('realtime.topic', true), '')::text
+            $$;
+            CREATE TABLE IF NOT EXISTS realtime.messages (
+                id bigserial,
+                topic text NOT NULL,
+                extension text NOT NULL DEFAULT 'broadcast',
+                payload jsonb,
+                event text,
+                private boolean DEFAULT false,
+                inserted_at timestamp NOT NULL DEFAULT now(),
+                PRIMARY KEY (id, inserted_at)
+            ) PARTITION BY RANGE (inserted_at);
+            CREATE TABLE IF NOT EXISTS realtime.messages_2026_12_15
+                PARTITION OF realtime.messages
+                FOR VALUES FROM ('2026-12-15') TO ('2026-12-16');
+            CREATE TABLE IF NOT EXISTS realtime.subscription (
+                id bigint PRIMARY KEY,
+                entity regclass
+            );
+            GRANT USAGE ON SCHEMA realtime TO anon, authenticated, service_role;
+            GRANT SELECT, INSERT, UPDATE ON realtime.messages TO anon, authenticated, service_role;
+            GRANT USAGE ON SEQUENCE realtime.messages_id_seq TO anon, authenticated, service_role;
+            GRANT EXECUTE ON FUNCTION realtime.topic() TO anon, authenticated, service_role;
+        """)
+        if owner is not None:
+            await conn.execute(f'ALTER TABLE realtime.messages OWNER TO "{owner}"')
+            await conn.execute(f'ALTER TABLE realtime.subscription OWNER TO "{owner}"')
+            await conn.execute(f'ALTER FUNCTION realtime.topic() OWNER TO "{owner}"')
+
+    async def _signed_execute_policy(self, statement: str):
+        import hashlib
+        import hmac as _hmac
+        exp = int(time.time()) + 60
+        proof = _hmac.new(
+            tenant_storage_policy_key(self.project["tenant_uuid"], self.master),
+            f"{self.role}\n{exp}\n{statement}".encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        await self.tenant.execute(
+            "SELECT studio_storage_guard.execute_policy($1, $2, $3)",
+            statement,
+            exp,
+            proof,
+        )
+
+    async def test_realtime_messages_delegated_rls_policies_partitions_and_isolation(self):
+        # Lazy creation: provisioning already ran before realtime.messages existed.
+        # Verify helper_role and supabase_realtime_admin remain strictly non-privileged.
+        helper_role = self.role.replace("tenant_meta_", "tenant_storage_policy_")
+        for role_name in (helper_role, "supabase_realtime_admin"):
+            attrs = await self.admin.fetchrow(
+                "SELECT rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls "
+                "FROM pg_roles WHERE rolname=$1",
+                role_name,
+            )
+            self.assertIsNotNone(attrs)
+            self.assertTrue(all(value is False for value in attrs.values()), (role_name, dict(attrs)))
+        self.assertEqual(
+            await self.tenant.fetchval(
+                "SELECT count(*) FROM pg_auth_members WHERE member=current_user::regrole"
+            ),
+            0,
+        )
+        with self.assertRaises(asyncpg.InsufficientPrivilegeError):
+            await self.tenant.execute("SET ROLE supabase_realtime_admin")
+
+        # Simulate Realtime lazily creating partitioned realtime.messages owned by supabase_realtime_admin.
+        await self._install_partitioned_realtime(self.owner, owner="supabase_realtime_admin")
+        await self.owner.execute(
+            "INSERT INTO realtime.messages (topic, extension, payload, inserted_at) VALUES "
+            "('room:alpha', 'broadcast', '{\"n\":1}'::jsonb, '2026-12-15 10:00:00'), "
+            "('room:beta', 'broadcast', '{\"n\":2}'::jsonb, '2026-12-15 11:00:00')"
+        )
+
+        # Direct execution by tenant_meta fails because it does not own realtime.messages.
+        with self.assertRaises(asyncpg.InsufficientPrivilegeError):
+            await self.tenant.execute("ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY")
+
+        # Create a tenant-owned helper in public and run full delegated RLS migration WITHOUT re-provisioning.
+        user_a = str(uuid.uuid4())
+        user_b = str(uuid.uuid4())
+        await self.tenant.execute("""
+            CREATE TABLE public.room_members (room text NOT NULL, user_id uuid NOT NULL, PRIMARY KEY (room, user_id));
+            CREATE FUNCTION public.can_access_room(p_topic text) RETURNS boolean
+            LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+                SELECT EXISTS (
+                    SELECT 1 FROM public.room_members
+                    WHERE room = p_topic AND user_id = auth.uid()
+                )
+            $$;
+            GRANT EXECUTE ON FUNCTION public.can_access_room(text) TO authenticated;
+        """)
+        await self.tenant.execute(
+            "INSERT INTO public.room_members VALUES ('room:alpha', $1::uuid), ('room:beta', $2::uuid)",
+            user_a,
+            user_b,
+        )
+
+        migration_sql = """BEGIN;
+        ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE ONLY realtime.messages ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE storage.buckets ENABLE ROW LEVEL SECURITY;
+        DROP POLICY IF EXISTS allow_room_select ON realtime.messages;
+        CREATE POLICY allow_room_select ON realtime.messages FOR SELECT TO authenticated
+            USING (topic = realtime.topic() AND public.can_access_room(realtime.topic()) AND (SELECT auth.uid()) IS NOT NULL);
+        DROP POLICY IF EXISTS allow_room_insert ON realtime.messages;
+        CREATE POLICY allow_room_insert ON realtime.messages FOR INSERT TO authenticated
+            WITH CHECK (topic = realtime.topic() AND public.can_access_room(realtime.topic()));
+        ALTER POLICY allow_room_select ON realtime.messages TO authenticated
+            USING (extension = 'broadcast' AND topic = realtime.topic() AND public.can_access_room(realtime.topic()));
+        COMMIT;"""
+        await self.tenant.execute(self.rewritten(migration_sql))
+
+        self.assertTrue(
+            await self.owner.fetchval(
+                "SELECT relrowsecurity FROM pg_class WHERE oid='realtime.messages'::regclass"
+            )
+        )
+        self.assertFalse(
+            await self.owner.fetchval(
+                "SELECT relforcerowsecurity FROM pg_class WHERE oid='realtime.messages'::regclass"
+            )
+        )
+        self.assertTrue(
+            await self.owner.fetchval(
+                "SELECT relrowsecurity FROM pg_class WHERE oid='storage.buckets'::regclass"
+            )
+        )
+
+        # Verify real RLS enforcement on realtime.messages for authenticated, anon, and service_role.
+        async def visible_topics(role_name: str, uid: str | None, topic: str | None):
+            async with self.owner.transaction():
+                await self.owner.execute("SELECT set_config('request.jwt.claim.sub', $1, true)", uid or "")
+                await self.owner.execute("SELECT set_config('realtime.topic', $1, true)", topic or "")
+                await self.owner.execute(f'SET LOCAL ROLE "{role_name}"')
+                rows = await self.owner.fetch("SELECT topic FROM realtime.messages ORDER BY id")
+                return [row["topic"] for row in rows]
+
+        self.assertEqual(await visible_topics("authenticated", user_a, "room:alpha"), ["room:alpha"])
+        self.assertEqual(await visible_topics("authenticated", user_a, "room:beta"), [])
+        self.assertEqual(await visible_topics("authenticated", user_b, "room:beta"), ["room:beta"])
+        self.assertEqual(await visible_topics("anon", None, "room:alpha"), [])
+        self.assertEqual(await visible_topics("service_role", None, None), ["room:alpha", "room:beta"])
+
+        # Verify superuser partition management (ATTACH PARTITION & PARTITION OF & DROP old partition) still works!
+        await self.owner.execute("""
+            CREATE TABLE realtime.messages_2026_12_16 (
+                LIKE realtime.messages INCLUDING DEFAULTS INCLUDING CONSTRAINTS
+            );
+            ALTER TABLE realtime.messages ATTACH PARTITION realtime.messages_2026_12_16
+                FOR VALUES FROM ('2026-12-16') TO ('2026-12-17');
+            CREATE TABLE realtime.messages_2026_12_17
+                PARTITION OF realtime.messages
+                FOR VALUES FROM ('2026-12-17') TO ('2026-12-18');
+            DROP TABLE realtime.messages_2026_12_17;
+        """)
+
+        # Verify transaction rollback rolls back realtime.messages policies atomically.
+        broken_sql = """BEGIN;
+        CREATE POLICY temp_rollback_policy ON realtime.messages FOR SELECT TO authenticated USING (realtime.topic() = 'room:tmp');
+        SELECT 1/0;
+        COMMIT;"""
+        with self.assertRaises(asyncpg.DivisionByZeroError):
+            await self.tenant.execute(self.rewritten(broken_sql))
+        await self.tenant.execute("ROLLBACK")
+        self.assertEqual(
+            await self.owner.fetchval(
+                "SELECT count(*) FROM pg_policies WHERE schemaname='realtime' AND tablename='messages' AND policyname='temp_rollback_policy'"
+            ),
+            0,
+        )
+
+        # Verify privileged SECURITY DEFINER functions are rejected in realtime.messages policies.
+        await self.owner.execute("""
+            CREATE FUNCTION public.superuser_rt_helper() RETURNS boolean LANGUAGE sql SECURITY DEFINER AS 'SELECT true';
+            GRANT EXECUTE ON FUNCTION public.superuser_rt_helper() TO authenticated;
+            CREATE FUNCTION public.rt_admin_helper() RETURNS boolean LANGUAGE sql SECURITY DEFINER AS 'SELECT true';
+            ALTER FUNCTION public.rt_admin_helper() OWNER TO supabase_realtime_admin;
+            GRANT EXECUTE ON FUNCTION public.rt_admin_helper() TO authenticated;
+        """)
+        for fn_expr in ("public.superuser_rt_helper()", "public.rt_admin_helper()"):
+            with self.subTest(fn_expr=fn_expr), self.assertRaises(asyncpg.InsufficientPrivilegeError):
+                await self.tenant.execute(
+                    self.rewritten(
+                        f"CREATE POLICY bad_priv_rt ON realtime.messages FOR SELECT TO authenticated USING ({fn_expr})"
+                    )
+                )
+
+        # Verify SQL-side execute_policy rejects forbidden DDL even with a valid HMAC signature.
+        for forbidden_stmt in (
+            "ALTER TABLE realtime.messages DISABLE ROW LEVEL SECURITY",
+            "ALTER TABLE realtime.messages FORCE ROW LEVEL SECURITY",
+            "ALTER TABLE realtime.messages NO FORCE ROW LEVEL SECURITY",
+            "ALTER TABLE realtime.messages ADD COLUMN hacked text",
+            "ALTER TABLE realtime.subscription ENABLE ROW LEVEL SECURITY",
+            "DROP TABLE realtime.messages",
+            "CREATE POLICY p_sub ON realtime.subscription FOR SELECT TO authenticated USING (true)",
+            "DROP POLICY p_sub ON realtime.subscription",
+            "DROP POLICY allow_room_select ON realtime.messages CASCADE",
+            "CREATE TRIGGER trg_rt AFTER INSERT ON realtime.messages FOR EACH ROW EXECUTE FUNCTION public.can_access_room()",
+            "CREATE INDEX idx_rt_topic ON realtime.messages (topic)",
+            "ALTER TABLE storage.objects DISABLE ROW LEVEL SECURITY",
+            "ALTER TABLE storage.objects FORCE ROW LEVEL SECURITY",
+            "CREATE POLICY p_pub ON realtime.messages FOR SELECT TO PUBLIC USING (true)",
+            "CREATE POLICY p_missing_to ON realtime.messages FOR SELECT USING (true)",
+            'CREATE POLICY "' + ("é" * 40) + '" ON realtime.messages FOR SELECT TO PUBLIC USING (true)',
+        ):
+            with self.subTest(forbidden_stmt=forbidden_stmt), self.assertRaises(asyncpg.InsufficientPrivilegeError):
+                await self._signed_execute_policy(forbidden_stmt)
+
+        # Verify long (>63 byte) UTF-8 policy names work cleanly when targeting valid roles.
+        long_policy_name = "room_" + ("é" * 40)
+        await self.tenant.execute(
+            self.rewritten(
+                f'CREATE POLICY "{long_policy_name}" ON realtime.messages FOR SELECT TO authenticated USING (realtime.topic() = \'room:utf8\')'
+            )
+        )
+        await self.tenant.execute(
+            self.rewritten(f'DROP POLICY IF EXISTS "{long_policy_name}" ON realtime.messages')
+        )
+
+        # Verify DROP POLICY works cleanly via delegation.
+        await self.tenant.execute(self.rewritten("DROP POLICY IF EXISTS allow_room_insert ON realtime.messages"))
+        self.assertEqual(
+            await self.owner.fetchval(
+                "SELECT count(*) FROM pg_policies WHERE schemaname='realtime' AND tablename='messages' AND policyname='allow_room_insert'"
+            ),
+            0,
+        )
+
+    async def test_realtime_messages_ownership_reconciliation_and_untrusted_owner_rejection(self):
+        # Create partitioned realtime.messages owned by superuser (legacy state), then re-provision.
+        await self._install_partitioned_realtime(self.owner, owner=None)
+        before_owner = await self.owner.fetchval(
+            "SELECT relowner::regrole::text FROM pg_class WHERE oid='realtime.messages'::regclass"
+        )
+        self.assertNotEqual(before_owner, "supabase_realtime_admin")
+
+        await self.provision()
+
+        after_owner = await self.owner.fetchval(
+            "SELECT relowner::regrole::text FROM pg_class WHERE oid='realtime.messages'::regclass"
+        )
+        self.assertEqual(after_owner, "supabase_realtime_admin")
+
+        # Delegated RLS works immediately after ownership reconciliation.
+        await self.tenant.execute(
+            self.rewritten(
+                "ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY; "
+                "CREATE POLICY reconciled_pol ON realtime.messages FOR SELECT TO authenticated USING (realtime.topic() = 'room:ok');"
+            )
+        )
+
+        # Unexpected non-superuser owner must fail closed during provisioning.
+        rogue_role = "rogue_rt_" + uuid.uuid4().hex[:8]
+        await self.admin.execute(f'CREATE ROLE "{rogue_role}" NOLOGIN')
+        try:
+            await self.owner.execute(f'ALTER TABLE realtime.messages OWNER TO "{rogue_role}"')
+            with self.assertRaisesRegex(asyncpg.RaiseError, "Realtime table messages has unexpected owner"):
+                await self.provision()
+        finally:
+            await self.owner.execute("ALTER TABLE realtime.messages OWNER TO supabase_realtime_admin")
+            await self.admin.execute(f'DROP ROLE IF EXISTS "{rogue_role}"')
+
+        # Unexpected parent membership granted to supabase_realtime_admin must fail closed.
+        parent_probe = "parent_rt_" + uuid.uuid4().hex[:8]
+        await self.admin.execute(f'CREATE ROLE "{parent_probe}" NOLOGIN')
+        try:
+            await self.admin.execute(f'GRANT "{parent_probe}" TO supabase_realtime_admin')
+            with self.assertRaisesRegex(
+                asyncpg.RaiseError,
+                "Role supabase_realtime_admin has unexpected privileged attributes or memberships",
+            ):
+                await self.provision()
+        finally:
+            await self.admin.execute(f'REVOKE "{parent_probe}" FROM supabase_realtime_admin')
+            await self.admin.execute(f'DROP ROLE IF EXISTS "{parent_probe}"')
+
+    async def test_realtime_only_database_provisions_delegation_guard(self):
+        rt_proj = {"name": "rtonly_" + uuid.uuid4().hex[:12], "tenant_uuid": uuid.uuid4()}
+        rt_db = "_supabase_" + rt_proj["name"]
+        await self.admin.execute(f'CREATE DATABASE "{rt_db}"')
+        await self.control.execute("INSERT INTO projects VALUES($1,$2)", rt_proj["name"], rt_proj["tenant_uuid"])
+        rt_owner = await asyncpg.connect(self.dsn, database=rt_db)
+        rt_tenant = None
+        try:
+            await self._install_partitioned_realtime(rt_owner, owner=None)
+            await self.provision()
+            rt_role, rt_pwd = tenant_meta_credentials(rt_proj["tenant_uuid"], self.master)
+            rt_tenant = await asyncpg.connect(self.dsn, database=rt_db, user=rt_role, password=rt_pwd)
+            await rt_tenant.execute(
+                policies.rewrite_policy_statements(
+                    policies.prepare_policy_statements(
+                        "ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY; "
+                        "CREATE POLICY rt_only_pol ON realtime.messages FOR SELECT TO authenticated USING (realtime.topic() = 'room:1');"
+                    ),
+                    rt_proj["tenant_uuid"],
+                )
+            )
+            self.assertEqual(
+                await rt_owner.fetchval(
+                    "SELECT count(*) FROM pg_policies WHERE schemaname='realtime' AND tablename='messages' AND policyname='rt_only_pol'"
+                ),
+                1,
+            )
+        finally:
+            if rt_tenant is not None:
+                await rt_tenant.close()
+            await rt_owner.close()
+            await self.control.execute("DELETE FROM projects WHERE name=$1", rt_proj["name"])
+            await self.admin.execute(f'DROP DATABASE "{rt_db}" WITH (FORCE)')
+            for prefix in ("tenant_storage_policy_", "tenant_ai_reader_", "tenant_meta_"):
+                await self.admin.execute(f'DROP ROLE IF EXISTS "{prefix}{rt_proj["tenant_uuid"].hex}"')

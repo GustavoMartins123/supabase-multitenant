@@ -60,6 +60,7 @@ async def ensure_tenant_meta_roles(pool: asyncpg.Pool, *, admin_dsn: str, passwo
                 await conn.execute(sql)
                 if await conn.fetchval(
                     "SELECT to_regclass('storage.objects') IS NOT NULL"
+                    " OR to_regclass('realtime.messages') IS NOT NULL"
                     " OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_roles r ON r.oid = c.relowner"
                     " WHERE c.oid = to_regclass('auth.users') AND r.rolname = 'supabase_auth_admin')"
                     " OR EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'wrappers')"

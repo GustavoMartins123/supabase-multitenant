@@ -1,5 +1,5 @@
--- Delegated DDL for Storage/Auth runs inside the caller's transaction while
--- keeping Storage/Auth ownership unchanged and tenant logins free of memberships.
+-- Delegated DDL for Storage/Auth/Realtime runs inside the caller's transaction while
+-- keeping service ownership least-privilege and tenant logins free of memberships.
 DO $guard_schema$
 DECLARE
     tenant_role TEXT := current_setting('platform.meta_role');
@@ -132,83 +132,108 @@ BEGIN
     trimmed := btrim(statement);
     m := pg_catalog.regexp_match(
         trimmed,
-        '^(CREATE|ALTER)\s+POLICY\s+' || ident || '\s+ON\s+(storage|"storage")\.(objects|"objects"|buckets|"buckets")(?:\s|$)',
+        '^(CREATE|ALTER)\s+POLICY\s+(' || ident || ')\s+ON\s+(?:(storage|"storage")\.(objects|"objects"|buckets|"buckets")|(realtime|"realtime")\.(messages|"messages"))(?:\s|$)',
         'i'
     );
     IF m IS NOT NULL THEN
         ddl_kind := 'policy_write';
+        obj_name := studio_storage_guard.unquote_ident(m[2]);
+        target_schema := studio_storage_guard.unquote_ident(coalesce(m[3], m[5]));
+        target_table := studio_storage_guard.unquote_ident(coalesce(m[4], m[6]));
     ELSE
         m := pg_catalog.regexp_match(
             trimmed,
-            '^DROP\s+POLICY\s+(?:IF\s+EXISTS\s+)?' || ident || '\s+ON\s+(storage|"storage")\.(objects|"objects"|buckets|"buckets")\s*$',
+            '^DROP\s+POLICY\s+(?:IF\s+EXISTS\s+)?' || ident || '\s+ON\s+(?:(storage|"storage")\.(objects|"objects"|buckets|"buckets")|(realtime|"realtime")\.(messages|"messages"))\s*$',
             'i'
         );
         IF m IS NOT NULL THEN
             ddl_kind := 'policy_drop';
+            target_schema := studio_storage_guard.unquote_ident(coalesce(m[1], m[3]));
+            target_table := studio_storage_guard.unquote_ident(coalesce(m[2], m[4]));
         ELSE
             m := pg_catalog.regexp_match(
                 trimmed,
-                '^CREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+(' || ident || ')\s+(?:BEFORE|AFTER|INSTEAD\s+OF)\s+.+?\s+ON\s+(storage|"storage"|auth|"auth")\.(objects|"objects"|buckets|"buckets"|users|"users"|identities|"identities")\s+',
+                '^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:(storage|"storage")\.(objects|"objects"|buckets|"buckets")|(realtime|"realtime")\.(messages|"messages"))\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY\s*$',
                 'i'
             );
             IF m IS NOT NULL THEN
-                ddl_kind := 'trigger_create';
-                obj_name := studio_storage_guard.unquote_ident(m[1]);
-                target_schema := studio_storage_guard.unquote_ident(m[2]);
-                target_table := studio_storage_guard.unquote_ident(m[3]);
+                ddl_kind := 'rls_enable';
+                target_schema := studio_storage_guard.unquote_ident(coalesce(m[1], m[3]));
+                target_table := studio_storage_guard.unquote_ident(coalesce(m[2], m[4]));
             ELSE
                 m := pg_catalog.regexp_match(
                     trimmed,
-                    '^DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?(' || ident || ')\s+ON\s+(storage|"storage"|auth|"auth")\.(objects|"objects"|buckets|"buckets"|users|"users"|identities|"identities")\s*$',
+                    '^CREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+(' || ident || ')\s+(?:BEFORE|AFTER|INSTEAD\s+OF)\s+.+?\s+ON\s+(storage|"storage"|auth|"auth")\.(objects|"objects"|buckets|"buckets"|users|"users"|identities|"identities")\s+',
                     'i'
                 );
                 IF m IS NOT NULL THEN
-                    ddl_kind := 'trigger_drop';
+                    ddl_kind := 'trigger_create';
                     obj_name := studio_storage_guard.unquote_ident(m[1]);
                     target_schema := studio_storage_guard.unquote_ident(m[2]);
                     target_table := studio_storage_guard.unquote_ident(m[3]);
                 ELSE
                     m := pg_catalog.regexp_match(
                         trimmed,
-                        '^ALTER\s+TABLE\s+(?:ONLY\s+)?(storage|"storage"|auth|"auth")\.(objects|"objects"|buckets|"buckets"|users|"users"|identities|"identities")\s+(?:ENABLE|DISABLE)\s+TRIGGER\s+(' || ident || ')\s*$',
+                        '^DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?(' || ident || ')\s+ON\s+(storage|"storage"|auth|"auth")\.(objects|"objects"|buckets|"buckets"|users|"users"|identities|"identities")\s*$',
                         'i'
                     );
                     IF m IS NOT NULL THEN
-                        ddl_kind := 'trigger_toggle';
-                        target_schema := studio_storage_guard.unquote_ident(m[1]);
-                        target_table := studio_storage_guard.unquote_ident(m[2]);
-                        obj_name := studio_storage_guard.unquote_ident(m[3]);
-                        IF lower(obj_name) IN ('all','user') THEN
-                            RAISE EXCEPTION 'Bulk trigger modification on %.% is not allowed', target_schema, target_table USING ERRCODE='42501';
-                        END IF;
+                        ddl_kind := 'trigger_drop';
+                        obj_name := studio_storage_guard.unquote_ident(m[1]);
+                        target_schema := studio_storage_guard.unquote_ident(m[2]);
+                        target_table := studio_storage_guard.unquote_ident(m[3]);
                     ELSE
                         m := pg_catalog.regexp_match(
                             trimmed,
-                            '^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(' || ident || ')\s+ON\s+(?:ONLY\s+)?(storage|"storage"|auth|"auth")\.(objects|"objects"|buckets|"buckets"|users|"users"|identities|"identities")(?:\s+USING\s+(?:btree|hash|gin|gist|brin))?\s*\(',
+                            '^ALTER\s+TABLE\s+(?:ONLY\s+)?(storage|"storage"|auth|"auth")\.(objects|"objects"|buckets|"buckets"|users|"users"|identities|"identities")\s+(?:ENABLE|DISABLE)\s+TRIGGER\s+(' || ident || ')\s*$',
                             'i'
                         );
                         IF m IS NOT NULL THEN
-                            ddl_kind := 'index_create';
-                            obj_name := studio_storage_guard.unquote_ident(m[1]);
-                            target_schema := studio_storage_guard.unquote_ident(m[2]);
-                            target_table := studio_storage_guard.unquote_ident(m[3]);
+                            ddl_kind := 'trigger_toggle';
+                            target_schema := studio_storage_guard.unquote_ident(m[1]);
+                            target_table := studio_storage_guard.unquote_ident(m[2]);
+                            obj_name := studio_storage_guard.unquote_ident(m[3]);
+                            IF lower(obj_name) IN ('all','user') THEN
+                                RAISE EXCEPTION 'Bulk trigger modification on %.% is not allowed', target_schema, target_table USING ERRCODE='42501';
+                            END IF;
                         ELSE
                             m := pg_catalog.regexp_match(
                                 trimmed,
-                                '^DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(storage|"storage"|auth|"auth")\.(' || ident || ')\s*$',
+                                '^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(' || ident || ')\s+ON\s+(?:ONLY\s+)?(storage|"storage"|auth|"auth")\.(objects|"objects"|buckets|"buckets"|users|"users"|identities|"identities")(?:\s+USING\s+(?:btree|hash|gin|gist|brin))?\s*\(',
                                 'i'
                             );
                             IF m IS NOT NULL THEN
-                                ddl_kind := 'index_drop';
-                                target_schema := studio_storage_guard.unquote_ident(m[1]);
-                                obj_name := studio_storage_guard.unquote_ident(m[2]);
+                                ddl_kind := 'index_create';
+                                obj_name := studio_storage_guard.unquote_ident(m[1]);
+                                target_schema := studio_storage_guard.unquote_ident(m[2]);
+                                target_table := studio_storage_guard.unquote_ident(m[3]);
                             ELSE
-                                RAISE EXCEPTION 'Delegated Storage/Auth DDL statement is not allowed' USING ERRCODE='42501';
+                                m := pg_catalog.regexp_match(
+                                    trimmed,
+                                    '^DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(storage|"storage"|auth|"auth")\.(' || ident || ')\s*$',
+                                    'i'
+                                );
+                                IF m IS NOT NULL THEN
+                                    ddl_kind := 'index_drop';
+                                    target_schema := studio_storage_guard.unquote_ident(m[1]);
+                                    obj_name := studio_storage_guard.unquote_ident(m[2]);
+                                ELSE
+                                    RAISE EXCEPTION 'Delegated Storage/Auth/Realtime DDL statement is not allowed' USING ERRCODE='42501';
+                                END IF;
                             END IF;
                         END IF;
                     END IF;
                 END IF;
             END IF;
+        END IF;
+    END IF;
+
+    IF ddl_kind IN ('policy_write','policy_drop','rls_enable') THEN
+        IF NOT (
+            (target_schema='storage' AND target_table IN ('objects','buckets'))
+            OR (target_schema='realtime' AND target_table='messages')
+        ) THEN
+            RAISE EXCEPTION 'Delegated policy target %.% is not allowed', target_schema, target_table USING ERRCODE='42501';
         END IF;
     END IF;
 
@@ -236,7 +261,7 @@ BEGIN
         END IF;
     END IF;
 
-    -- The API signs only parsed Storage/Auth DDL for allowed tables.
+    -- The API signs only parsed Storage/Auth/Realtime DDL for allowed tables.
     -- Other SQL keeps the isolated tenant identity.
     EXECUTE statement;
 
@@ -263,15 +288,43 @@ BEGIN
             RAISE EXCEPTION 'Trigger % on %.% requires a SECURITY DEFINER function owned by the project role',
                 obj_name, target_schema, target_table USING ERRCODE='42501';
         END IF;
-    ELSIF ddl_kind='policy_write' THEN
+    ELSIF ddl_kind IN ('policy_write','rls_enable') THEN
         IF EXISTS (
             SELECT 1 FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-             WHERE n.nspname='storage' AND c.relname IN ('objects','buckets') AND c.relforcerowsecurity
+             WHERE (
+                       (n.nspname='storage' AND c.relname IN ('objects','buckets'))
+                    OR (n.nspname='realtime' AND c.relname='messages')
+                   )
+               AND c.relforcerowsecurity
         ) THEN
-            RAISE EXCEPTION 'FORCE ROW LEVEL SECURITY is not permitted on storage tables' USING ERRCODE='42501';
+            RAISE EXCEPTION 'FORCE ROW LEVEL SECURITY is not permitted on delegated tables' USING ERRCODE='42501';
         END IF;
-        IF EXISTS (
+        IF ddl_kind='policy_write' AND EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_policy pol
+              JOIN pg_catalog.pg_class c ON c.oid=pol.polrelid
+              JOIN pg_catalog.pg_namespace cn ON cn.oid=c.relnamespace
+             WHERE cn.nspname=target_schema
+               AND c.relname=target_table
+               AND pol.polname=obj_name::name
+               AND (
+                   pol.polroles IS NULL
+                   OR cardinality(pol.polroles)=0
+                   OR EXISTS (
+                       SELECT 1
+                         FROM unnest(pol.polroles) AS role_oid
+                         LEFT JOIN pg_catalog.pg_roles r ON r.oid=role_oid
+                        WHERE role_oid=0::oid
+                           OR r.rolname IS NULL
+                           OR r.rolname NOT IN ('anon','authenticated','service_role')
+                   )
+               )
+        ) THEN
+            RAISE EXCEPTION 'Delegated policy % on %.% must explicitly target anon, authenticated, or service_role',
+                obj_name, target_schema, target_table USING ERRCODE='42501';
+        END IF;
+        IF ddl_kind='policy_write' AND EXISTS (
             SELECT 1
               FROM pg_catalog.pg_policy pol
               JOIN pg_catalog.pg_class c ON c.oid=pol.polrelid
@@ -282,20 +335,23 @@ BEGIN
               JOIN pg_catalog.pg_proc p ON p.oid=d.refobjid
               JOIN pg_catalog.pg_namespace pn ON pn.oid=p.pronamespace
               JOIN pg_catalog.pg_roles r ON r.oid=p.proowner
-             WHERE cn.nspname='storage'
-               AND c.relname IN ('objects','buckets')
+             WHERE (
+                       (cn.nspname='storage' AND c.relname IN ('objects','buckets'))
+                    OR (cn.nspname='realtime' AND c.relname='messages')
+                   )
                AND p.prosecdef
-               AND pn.nspname NOT IN ('auth','storage','pg_catalog')
+               AND pn.nspname NOT IN ('auth','storage','realtime','pg_catalog')
                AND (
                    r.rolsuper
                    OR r.rolcreaterole
                    OR r.rolname IN (
                        'supabase_storage_admin','supabase_auth_admin',
-                       'supabase_functions_admin','postgres','supabase_admin'
+                       'supabase_realtime_admin','supabase_functions_admin',
+                       'postgres','supabase_admin'
                    )
                )
         ) THEN
-            RAISE EXCEPTION 'Storage policy cannot reference a privileged SECURITY DEFINER function' USING ERRCODE='42501';
+            RAISE EXCEPTION 'Delegated policy cannot reference a privileged SECURITY DEFINER function' USING ERRCODE='42501';
         END IF;
     ELSIF ddl_kind='index_create' AND NOT idx_existed THEN
         INSERT INTO studio_storage_guard.managed_indexes(schema_name,index_name)
@@ -338,7 +394,8 @@ BEGIN
            OR r.rolcreaterole
            OR r.rolname IN (
                'supabase_storage_admin','supabase_auth_admin',
-               'supabase_functions_admin','postgres','supabase_admin'
+               'supabase_realtime_admin','supabase_functions_admin',
+               'postgres','supabase_admin'
            )
            OR EXISTS (
                SELECT 1 FROM unnest(coalesce(p.proconfig,ARRAY[]::text[])) cfg
@@ -396,8 +453,33 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='supabase_auth_admin') THEN
         EXECUTE format('GRANT supabase_auth_admin TO %I',helper_role);
     END IF;
+    -- Ensure the canonical least-privilege Realtime owner role exists so lazy
+    -- realtime.messages creation works without ever granting a superuser role.
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='supabase_realtime_admin') THEN
+        BEGIN
+            CREATE ROLE supabase_realtime_admin WITH NOINHERIT NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+        EXCEPTION WHEN duplicate_object OR unique_violation THEN
+            NULL;
+        END;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_roles
+        WHERE rolname='supabase_realtime_admin'
+          AND (rolsuper OR rolcanlogin OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+    ) OR EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_auth_members m
+        JOIN pg_catalog.pg_roles member ON member.oid=m.member
+        WHERE member.rolname='supabase_realtime_admin'
+    ) THEN
+        RAISE EXCEPTION 'Role supabase_realtime_admin has unexpected privileged attributes or memberships';
+    END IF;
+    EXECUTE format('GRANT supabase_realtime_admin TO %I',helper_role);
+    IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname='realtime') THEN
+        GRANT USAGE ON SCHEMA realtime TO supabase_realtime_admin;
+    END IF;
     FOR ns IN
-        SELECT nspname FROM pg_namespace WHERE nspname IN ('public','auth','storage','extensions')
+        SELECT nspname FROM pg_namespace WHERE nspname IN ('public','auth','storage','realtime','extensions')
     LOOP
         EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I',ns.nspname,helper_role);
     END LOOP;
@@ -414,6 +496,7 @@ BEGIN
         JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner
         WHERE (n.nspname='storage' AND c.relname IN ('objects','buckets') AND c.relkind='r')
            OR (n.nspname='auth' AND c.relname IN ('users','identities') AND c.relkind='r')
+           OR (n.nspname='realtime' AND c.relname='messages' AND c.relkind IN ('r','p'))
     LOOP
         IF target.nspname='storage' AND target.owner<>'supabase_storage_admin' THEN
             RAISE EXCEPTION 'Storage table % has unexpected owner %',target.relname,target.owner;
@@ -421,6 +504,13 @@ BEGIN
         IF target.nspname='auth' AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname='supabase_auth_admin')
            AND target.owner<>'supabase_auth_admin' AND NOT target.rolsuper THEN
             RAISE EXCEPTION 'Auth table % has unexpected owner %',target.relname,target.owner;
+        END IF;
+        IF target.nspname='realtime' AND target.relname='messages' AND target.owner<>'supabase_realtime_admin' THEN
+            IF target.rolsuper THEN
+                EXECUTE 'ALTER TABLE realtime.messages OWNER TO supabase_realtime_admin';
+            ELSE
+                RAISE EXCEPTION 'Realtime table % has unexpected owner %',target.relname,target.owner;
+            END IF;
         END IF;
     END LOOP;
     EXECUTE format('REVOKE ALL ON studio_storage_guard.authorities FROM %I',tenant_role);

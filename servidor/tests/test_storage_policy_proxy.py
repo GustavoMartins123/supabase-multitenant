@@ -142,6 +142,36 @@ class StoragePolicyProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("RESET ROLE", forwarded_sql)
         self.assertEqual(forwarded_sql.count("studio_storage_guard.execute_policy("), 2)
 
+    async def test_realtime_messages_rls_migration_reaches_metadata_signed(self):
+        sql = (
+            "BEGIN; "
+            "ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY; "
+            "DROP POLICY IF EXISTS allow_room ON realtime.messages; "
+            "CREATE POLICY allow_room ON realtime.messages FOR SELECT TO authenticated "
+            "USING (realtime.topic() = 'room:' || auth.uid()::text); "
+            "COMMIT;"
+        )
+        response = await self.query(sql)
+        self.assertEqual(response.status_code, 200, response.text)
+        forwarded_sql = json.loads(self.forwarded[0].content)["query"]
+        self.assertTrue(forwarded_sql.startswith("BEGIN;"))
+        self.assertTrue(forwarded_sql.endswith("COMMIT;"))
+        self.assertEqual(forwarded_sql.count("studio_storage_guard.execute_policy("), 3)
+
+    async def test_unsafe_realtime_ddl_does_not_reach_metadata(self):
+        for sql in (
+            "ALTER TABLE realtime.messages DISABLE ROW LEVEL SECURITY",
+            "ALTER TABLE realtime.messages FORCE ROW LEVEL SECURITY",
+            "DROP TABLE realtime.messages",
+            "CREATE POLICY p ON realtime.subscription FOR SELECT TO authenticated USING (true)",
+            "CREATE TRIGGER t AFTER INSERT ON realtime.messages FOR EACH ROW EXECUTE FUNCTION public.f()",
+            "CREATE INDEX idx_rt ON realtime.messages (topic)",
+        ):
+            with self.subTest(sql=sql):
+                response = await self.query(sql)
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertEqual(self.forwarded, [])
+
     async def test_unavailable_signing_key_does_not_reach_metadata(self):
         with patch.object(storage_policies, "delegation_key", side_effect=RuntimeError("missing key")):
             response = await self.query("CREATE POLICY p ON storage.objects TO authenticated USING(true)")
