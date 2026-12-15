@@ -1,8 +1,26 @@
 from urllib.parse import urlsplit
 
+MAILER_URLPATH_KEYS = (
+    "MAILER_URLPATHS_CONFIRMATION",
+    "MAILER_URLPATHS_INVITE",
+    "MAILER_URLPATHS_RECOVERY",
+    "MAILER_URLPATHS_EMAIL_CHANGE",
+    "MAILER_URLPATHS_MAGIC_LINK",
+)
+
+
+def _strip_quotes(value: str) -> tuple[str, str]:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        return value[1:-1], value[0]
+    return value, ""
+
 
 def render_project_url_values(current: dict[str, str], replacements: dict[str, str]) -> dict[str, str]:
-    configured = {key: current[key] for key in ("SITE_URL", "ADDITIONAL_REDIRECT_URLS") if key in current}
+    configured = {
+        key: current[key]
+        for key in ("SITE_URL", "ADDITIONAL_REDIRECT_URLS", *MAILER_URLPATH_KEYS)
+        if key in current
+    }
     if not configured:
         return {}
     old_auth_url = current.get("API_EXTERNAL_URL", "")
@@ -20,4 +38,12 @@ def render_project_url_values(current: dict[str, str], replacements: dict[str, s
             new_default if entry == old_default else entry
             for entry in configured["ADDITIONAL_REDIRECT_URLS"].split(",")
         )
+    old_verify_path = parsed.path + "/verify"
+    new_verify_path = urlsplit(replacements["project_public_url"]).path.rstrip("/") + "/auth/v1/verify"
+    for key in MAILER_URLPATH_KEYS:
+        if key not in configured:
+            continue
+        raw, quote = _strip_quotes(configured[key])
+        if raw in {"/verify", old_verify_path}:
+            configured[key] = f"{quote}{new_verify_path}{quote}"
     return configured

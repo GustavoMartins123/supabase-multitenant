@@ -120,7 +120,25 @@ class HTMLPolicyTests(unittest.TestCase):
 
     def test_embedded_defaults_obey_policy(self):
         for path in (ROOT / "template-service/engine/defaults").glob("*.html"):
-            policy.validate(path.read_text(), [], path.stem)
+            body = path.read_text()
+            policy.validate(body, [], path.stem)
+            self.assertIn("{{ .Token }}", body)
+            if path.stem != "reauthentication":
+                self.assertIn('href="{{ .ConfirmationURL }}"', body)
+
+    def test_auth_template_matches_embedded_defaults(self):
+        for kind, filename in migration.FILES.items():
+            auth_file = ROOT / "auth_template" / filename
+            default_file = ROOT / "template-service/engine/defaults" / f"{kind}.html"
+            self.assertTrue(auth_file.is_file(), f"Missing {auth_file}")
+            body = default_file.read_text(encoding="utf-8")
+            self.assertEqual(auth_file.read_text(encoding="utf-8"), body)
+            self.assertIn("AUTENTICAÇÃO", body)
+        for asset in ("verify-success.html", "verify-success.js"):
+            self.assertEqual(
+                (ROOT / "auth_template" / asset).read_text(encoding="utf-8"),
+                (ROOT / "generateProject/public" / asset).read_text(encoding="utf-8"),
+            )
 
     def test_resource_bounds_and_markup_in_template_actions(self):
         for body in [
@@ -667,15 +685,24 @@ class MailerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def legacy_payload(self, *, other=True):
+        legacy_link = (
+            lambda vtype: '{{ if .RedirectTo }}{{ .RedirectTo }}?token={{ .TokenHash }}&type='
+            + vtype
+            + '{{ else }}{{ .SiteURL }}?token={{ .TokenHash }}&type='
+            + vtype
+            + '{{ end }}'
+        )
         defaults = {
-            kind: (ROOT / "auth_template" / name).read_text()
-            for kind, name in migration.FILES.items()
-            if (ROOT / "auth_template" / name).is_file()
+            "confirmation": f'<!DOCTYPE html><html><body><h1>Bem-vindo!</h1><a href="{legacy_link("signup")}">Confirmar</a></body></html>',
+            "invite": f'<!DOCTYPE html><html><body><h1>Convite</h1><a href="{legacy_link("invite")}">Aceitar</a><div>{{{{ .Token }}}}</div></body></html>',
+            "magic_link": f'<!DOCTYPE html><html><body><h1>Seu Link de Acesso</h1><a href="{legacy_link("magiclink")}">Entrar</a></body></html>',
+            "recovery": "<!DOCTYPE html><html><body><h2>Redefinição de Senha</h2><h3>{{ .Token }}</h3></body></html>",
+            "email_change": f'<!DOCTYPE html><html><body><h1>Troca de E-mail</h1><a href="{legacy_link("email_change")}">Confirmar</a></body></html>',
         }
         # Existing templates use conditional RedirectTo links, which new
         # Studio edits must not be allowed to publish without policy checks.
         custom = defaults["magic_link"].replace(
-            "Seu Link de Acesso", "IDR Campo legado"
+            "Seu Link de Acesso", "Projeto legado customizado"
         )
         projects = [
             {
@@ -825,8 +852,8 @@ class MailerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         original = overrides["magic_link"]
         response = await self.client.post(self.base + "/magic_link/preview", headers=self.headers, json={"body": original})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertIn("IDR Campo legado", response.json()["html"])
-        edited = original.replace("IDR Campo legado", "Outra edição")
+        self.assertIn("Projeto legado customizado", response.json()["html"])
+        edited = original.replace("Projeto legado customizado", "Outra edição")
         response = await self.client.post(self.base + "/magic_link/preview", headers=self.headers, json={"body": edited})
         self.assertEqual(response.status_code, 422, response.text)
         other = f"/internal/projects/{self.other}/mailer-templates/magic_link/preview"
@@ -973,7 +1000,7 @@ class MailerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(result["imported"], 12)
             self.templates.pool = limited
-            self.assertIn("IDR Campo legado", (await self.get_runtime()).text)
+            self.assertIn("Projeto legado customizado", (await self.get_runtime()).text)
             async with limited.acquire() as conn:
                 for query in (
                     "SELECT * FROM project_members",

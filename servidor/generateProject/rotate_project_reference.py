@@ -248,7 +248,16 @@ class ReferenceRotation:
         updates = {"PROJECT_PUBLIC_REF": self.new_ref, "API_EXTERNAL_URL": url + "/auth/v1"}
         env = self.directory / ".env"
         configured = {}
-        for key in ("API_EXTERNAL_URL", "SITE_URL", "ADDITIONAL_REDIRECT_URLS"):
+        for key in (
+            "API_EXTERNAL_URL",
+            "SITE_URL",
+            "ADDITIONAL_REDIRECT_URLS",
+            "MAILER_URLPATHS_CONFIRMATION",
+            "MAILER_URLPATHS_INVITE",
+            "MAILER_URLPATHS_RECOVERY",
+            "MAILER_URLPATHS_EMAIL_CHANGE",
+            "MAILER_URLPATHS_MAGIC_LINK",
+        ):
             value = read_canonical_env_value(env, key)
             if value is not None:
                 configured[key] = value
