@@ -1,4 +1,4 @@
-"""Validate Studio SQL against role/password mutations and delegate Storage/Auth/Vector DDL."""
+"""Validate Studio SQL against role/password mutations and delegate Storage/Auth/Realtime/Vector DDL."""
 
 from __future__ import annotations
 
@@ -50,6 +50,7 @@ class _PinnedVectorServerSql:
 DELEGATED_POLICY_TABLES = {
     ("storage", "objects"),
     ("storage", "buckets"),
+    ("realtime", "messages"),
 }
 DELEGATED_DDL_TABLES = {
     ("storage", "objects"),
@@ -60,6 +61,9 @@ DELEGATED_DDL_TABLES = {
 DELEGATED_ROLE_SCHEMAS = {
     "supabase_storage_admin": "storage",
     "supabase_auth_admin": "auth",
+}
+DELEGATED_SCHEMA_ROLES = {
+    schema: role for role, schema in DELEGATED_ROLE_SCHEMAS.items()
 }
 RESERVED_SCHEMAS = {
     "pg_catalog",
@@ -97,6 +101,7 @@ PROTECTED_OWNER_ROLES = {
     "supabase_admin",
     "supabase_storage_admin",
     "supabase_auth_admin",
+    "supabase_realtime_admin",
     "supabase_functions_admin",
     "authenticator",
     "pgbouncer",
@@ -209,7 +214,7 @@ _SET_SESSION_AUTH_RE = re.compile(
     re.IGNORECASE,
 )
 _DO_SET_DELEGATED_ROLE_RE = re.compile(
-    r'\bSET\s+(?:LOCAL\s+)?ROLE\s+"?(?:supabase_storage_admin|supabase_auth_admin)"?\b',
+    r'\bSET\s+(?:LOCAL\s+)?ROLE\s+"?(?:supabase_storage_admin|supabase_auth_admin|supabase_realtime_admin)"?\b',
     re.IGNORECASE,
 )
 _CANONICAL_UUID_RE = re.compile(
@@ -408,7 +413,7 @@ def _check_body_for_role_mutations(body: str, *, allow_do_role_hint: bool = Fals
         )
     if allow_do_role_hint and _DO_SET_DELEGATED_ROLE_RE.search(cleaned):
         raise StoragePolicyError(
-            "Use SET ROLE supabase_storage_admin/supabase_auth_admin como comando SQL direto (fora de blocos DO $$)"
+            "SET ROLE inside DO $$ blocks is not permitted; use top-level SQL statements"
         )
 
 
@@ -441,6 +446,31 @@ def _extract_do_or_func_bodies(tree: dict) -> list[tuple[str, bool]]:
 def _is_protected_owner_role(role_name: str) -> bool:
     lowered = (role_name or "").lower()
     return lowered in PROTECTED_OWNER_ROLES or lowered.startswith(PROTECTED_OWNER_PREFIXES)
+
+
+def _object_touches_schema(obj, schemas: set[str]) -> bool:
+    if isinstance(obj, dict):
+        if isinstance(obj.get("sval"), str) and obj["sval"].lower() in schemas:
+            return True
+        if obj.get("@") == "ObjectWithArgs":
+            names = [
+                item["sval"].lower()
+                for item in (obj.get("objname") or ())
+                if isinstance(item, dict) and isinstance(item.get("sval"), str)
+            ]
+            if len(names) >= 2 and names[0] in schemas:
+                return True
+        if obj.get("@") == "RangeVar" and (obj.get("schemaname") or "").lower() in schemas:
+            return True
+    elif isinstance(obj, list):
+        names = [
+            item["sval"].lower()
+            for item in obj
+            if isinstance(item, dict) and isinstance(item.get("sval"), str)
+        ]
+        if len(names) >= 2 and names[0] in schemas:
+            return True
+    return False
 
 
 def _object_touches_internal_guard(obj) -> bool:
@@ -537,18 +567,43 @@ def _check_forbidden_statement(tree: dict) -> None:
                     "Alteração ou chamada direta aos schemas internos de guarda do Studio não é permitida"
                 )
         if kind == "DropStmt":
+            remove_type = node.get("removeType")
             for obj in node.get("objects") or ():
                 if _object_touches_internal_guard(obj):
                     raise StoragePolicyError(
                         "Alteração nos schemas internos de guarda do Studio não é permitida"
                     )
                 if (
-                    node.get("removeType") == "OBJECT_EVENT_TRIGGER"
+                    remove_type == "OBJECT_EVENT_TRIGGER"
                     and isinstance(obj, dict)
                     and (obj.get("sval") or "").lower() in INTERNAL_GUARD_EVENT_TRIGGERS
                 ):
                     raise StoragePolicyError(
                         "Alteração nos schemas internos de guarda do Studio não é permitida"
+                    )
+                if (
+                    remove_type
+                    in {
+                        "OBJECT_TABLE",
+                        "OBJECT_SCHEMA",
+                        "OBJECT_VIEW",
+                        "OBJECT_MATVIEW",
+                        "OBJECT_FOREIGN_TABLE",
+                        "OBJECT_SEQUENCE",
+                        "OBJECT_FUNCTION",
+                        "OBJECT_PROCEDURE",
+                        "OBJECT_ROUTINE",
+                    }
+                    and _object_touches_schema(obj, {"realtime"})
+                ):
+                    raise StoragePolicyError(
+                        "Dropping objects in schema realtime is not permitted"
+                    )
+        if kind == "TruncateStmt":
+            for rel in node.get("relations") or ():
+                if isinstance(rel, dict) and (rel.get("schemaname") or "").lower() == "realtime":
+                    raise StoragePolicyError(
+                        "Truncating tables in schema realtime is not permitted"
                     )
         if kind == "AlterObjectSchemaStmt":
             if (node.get("newschema") or "").lower() in INTERNAL_GUARD_SCHEMAS or _object_touches_internal_guard(
@@ -1194,53 +1249,61 @@ def _delegated_role_stmt(tree: dict) -> tuple[str, str | None, bool] | None:
             if role_name in DELEGATED_ROLE_SCHEMAS:
                 return ("set", role_name, is_local)
         raise StoragePolicyError(
-            "SET ROLE pela interface só é permitido para operações delegadas de supabase_storage_admin ou supabase_auth_admin"
+            "SET ROLE is only allowed for delegated supabase_storage_admin or supabase_auth_admin operations"
         )
     raise StoragePolicyError(
-        "SET ROLE pela interface só é permitido para operações delegadas de supabase_storage_admin ou supabase_auth_admin"
+        "SET ROLE is only allowed for delegated supabase_storage_admin or supabase_auth_admin operations"
     )
 
 
 def _delegated_target(tree: dict) -> tuple[str, str] | None:
-    """Return (kind, schema) if statement is delegated Storage/Auth DDL, else None."""
+    """Return (kind, schema) if statement is delegated Storage/Auth/Realtime DDL, else None."""
     stmt_type = tree["@"]
 
     if stmt_type in {"CreatePolicyStmt", "AlterPolicyStmt"}:
         table = tree["table"]
         schema = table.get("schemaname")
-        if schema != "storage":
+        if schema not in {"storage", "realtime", "auth", "vault"}:
             return None
-        if table.get("catalogname") or (schema, table["relname"]) not in DELEGATED_POLICY_TABLES:
+        if (
+            table.get("catalogname")
+            or table.get("relpersistence", "p") != "p"
+            or (schema, table["relname"]) not in DELEGATED_POLICY_TABLES
+        ):
             raise StoragePolicyError(
-                "Gerencie políticas somente de storage.objects ou storage.buckets"
+                "Manage delegated policies only on storage.objects, storage.buckets, or realtime.messages"
             )
-        return ("policy", "storage")
+        return ("policy", schema)
 
     if stmt_type == "DropStmt" and tree.get("removeType") == "OBJECT_POLICY":
         objects = [_names(parts) for parts in tree["objects"]]
-        if not any(parts and parts[0] == "storage" for parts in objects):
+        if not any(parts and parts[0] in {"storage", "realtime", "auth", "vault"} for parts in objects):
             return None
-        if tree["behavior"] != "DROP_RESTRICT" or any(
-            len(parts) != 3 or (parts[0], parts[1]) not in DELEGATED_POLICY_TABLES
-            for parts in objects
+        if (
+            tree["behavior"] != "DROP_RESTRICT"
+            or len(objects) != 1
+            or len(objects[0]) != 3
+            or (objects[0][0], objects[0][1]) not in DELEGATED_POLICY_TABLES
         ):
-            raise StoragePolicyError("Remova uma política de Storage sem CASCADE")
-        return ("policy_drop", "storage")
+            raise StoragePolicyError(
+                "Drop one delegated policy at a time on storage.objects, storage.buckets, or realtime.messages without CASCADE"
+            )
+        return ("policy_drop", objects[0][0])
 
     if stmt_type == "CreateTrigStmt":
         relation = tree["relation"]
         schema = relation.get("schemaname")
-        if schema not in {"storage", "auth"}:
+        if schema not in {"storage", "auth", "realtime"}:
             return None
         if relation.get("catalogname") or (schema, relation["relname"]) not in DELEGATED_DDL_TABLES:
             raise StoragePolicyError(
-                "Crie triggers delegados somente em storage.objects, storage.buckets, auth.users ou auth.identities"
+                "Create delegated triggers only on storage.objects, storage.buckets, auth.users, or auth.identities"
             )
         return ("trigger", schema)
 
     if stmt_type == "DropStmt" and tree.get("removeType") == "OBJECT_TRIGGER":
         objects = [_names(parts) for parts in tree["objects"]]
-        if not any(parts and parts[0] in {"storage", "auth"} for parts in objects):
+        if not any(parts and parts[0] in {"storage", "auth", "realtime"} for parts in objects):
             return None
         if (
             tree["behavior"] != "DROP_RESTRICT"
@@ -1249,16 +1312,20 @@ def _delegated_target(tree: dict) -> tuple[str, str] | None:
             or (objects[0][0], objects[0][1]) not in DELEGATED_DDL_TABLES
         ):
             raise StoragePolicyError(
-                "Remova um trigger de Storage/Auth por vez, sem CASCADE"
+                "Drop one Storage/Auth trigger at a time without CASCADE"
             )
         return ("trigger_drop", objects[0][0])
 
     if stmt_type == "AlterTableStmt":
         relation = tree["relation"]
         schema = relation.get("schemaname")
-        if schema not in {"storage", "auth"}:
-            return None
-        cmds = tree.get("cmds") or ()
+        cmds = tree.get("cmds") or []
+        rls_subtypes = {
+            "AT_EnableRowSecurity",
+            "AT_DisableRowSecurity",
+            "AT_ForceRowSecurity",
+            "AT_NoForceRowSecurity",
+        }
         trigger_subtypes = {
             "AT_EnableTrig",
             "AT_DisableTrig",
@@ -1269,11 +1336,49 @@ def _delegated_target(tree: dict) -> tuple[str, str] | None:
             "AT_EnableAlwaysTrig",
             "AT_EnableReplicaTrig",
         }
+        if schema == "realtime":
+            if (
+                relation.get("catalogname")
+                or relation.get("relpersistence", "p") != "p"
+                or tree.get("objtype") != "OBJECT_TABLE"
+                or (schema, relation["relname"]) not in DELEGATED_POLICY_TABLES
+            ):
+                raise StoragePolicyError(
+                    "Only ENABLE ROW LEVEL SECURITY on realtime.messages is allowed in schema realtime"
+                )
+            if len(cmds) != 1 or cmds[0].get("subtype") != "AT_EnableRowSecurity":
+                raise StoragePolicyError(
+                    "Only ENABLE ROW LEVEL SECURITY is allowed on realtime.messages"
+                )
+            return ("rls_enable", "realtime")
+        if schema == "vault":
+            if cmds and any(cmd.get("subtype") in rls_subtypes for cmd in cmds):
+                raise StoragePolicyError(
+                    "Row level security changes on schema vault are not permitted"
+                )
+            return None
+        if schema not in {"storage", "auth"}:
+            return None
+        if cmds and any(cmd.get("subtype") in rls_subtypes for cmd in cmds):
+            if (
+                relation.get("catalogname")
+                or relation.get("relpersistence", "p") != "p"
+                or tree.get("objtype") != "OBJECT_TABLE"
+                or (schema, relation["relname"]) not in DELEGATED_POLICY_TABLES
+            ):
+                raise StoragePolicyError(
+                    "ENABLE ROW LEVEL SECURITY is only allowed on storage.objects, storage.buckets, or realtime.messages"
+                )
+            if len(cmds) != 1 or cmds[0].get("subtype") != "AT_EnableRowSecurity":
+                raise StoragePolicyError(
+                    "Only ENABLE ROW LEVEL SECURITY is allowed on delegated policy tables"
+                )
+            return ("rls_enable", schema)
         if not cmds or not any(cmd.get("subtype") in trigger_subtypes for cmd in cmds):
             return None
         if relation.get("catalogname") or (schema, relation["relname"]) not in DELEGATED_DDL_TABLES:
             raise StoragePolicyError(
-                "Altere triggers somente em storage.objects, storage.buckets, auth.users ou auth.identities"
+                "Alter triggers only on storage.objects, storage.buckets, auth.users, or auth.identities"
             )
         if (
             len(cmds) != 1
@@ -1281,24 +1386,24 @@ def _delegated_target(tree: dict) -> tuple[str, str] | None:
             or not cmds[0].get("name")
         ):
             raise StoragePolicyError(
-                "Informe explicitamente o nome de um trigger do projeto para habilitar ou desabilitar"
+                "Specify a single project trigger name to enable or disable"
             )
         return ("trigger_toggle", schema)
 
     if stmt_type == "IndexStmt":
         relation = tree["relation"]
         schema = relation.get("schemaname")
-        if schema not in {"storage", "auth"}:
+        if schema not in {"storage", "auth", "realtime"}:
             return None
         if relation.get("catalogname") or (schema, relation["relname"]) not in DELEGATED_DDL_TABLES:
             raise StoragePolicyError(
-                "Crie índices delegados somente em storage.objects, storage.buckets, auth.users ou auth.identities"
+                "Create delegated indexes only on storage.objects, storage.buckets, auth.users, or auth.identities"
             )
         return ("index", schema)
 
     if stmt_type == "DropStmt" and tree.get("removeType") == "OBJECT_INDEX":
         objects = [_names(parts) for parts in tree["objects"]]
-        if not any(parts and parts[0] in {"storage", "auth"} for parts in objects):
+        if not any(parts and parts[0] in {"storage", "auth", "realtime"} for parts in objects):
             return None
         if (
             tree["behavior"] != "DROP_RESTRICT"
@@ -1308,37 +1413,43 @@ def _delegated_target(tree: dict) -> tuple[str, str] | None:
             or objects[0][0] not in {"storage", "auth"}
         ):
             raise StoragePolicyError(
-                "Remova um índice de Storage/Auth por vez, sem CASCADE nem CONCURRENTLY"
+                "Drop one Storage/Auth index at a time without CASCADE or CONCURRENTLY"
             )
         return ("index_drop", objects[0][0])
 
     return None
 
 
-def _validate_policy(tree: dict) -> None:
+def _validate_policy(tree: dict, target_schema: str) -> None:
     for kind, node in _nodes(tree):
         if kind not in NODES:
-            raise StoragePolicyError("Expressão não suportada na política de Storage")
+            raise StoragePolicyError("Unsupported expression in delegated policy")
         if kind == "RoleSpec" and (
             node["roletype"] != "ROLESPEC_CSTRING"
             or node["rolename"] not in {"anon", "authenticated", "service_role"}
         ):
             raise StoragePolicyError(
-                "Informe explicitamente anon, authenticated ou service_role na política"
+                "Explicitly specify anon, authenticated, or service_role in the delegated policy"
             )
         if kind == "CreatePolicyStmt" and not node.get("roles"):
             raise StoragePolicyError(
-                "Informe explicitamente os papéis da política de Storage"
+                "Explicitly specify the target roles in the delegated policy"
             )
         if kind == "RangeVar":
             schema = node.get("schemaname")
+            relname = node.get("relname")
+            allowed_rangevar = (
+                schema in {"storage", "public", "auth"}
+                or (target_schema == "realtime" and schema == "realtime" and relname == "messages")
+                or _is_user_schema(schema)
+            )
             if (
                 node.get("catalogname")
                 or node.get("relpersistence", "p") != "p"
-                or not (schema in {"storage", "public", "auth"} or _is_user_schema(schema))
+                or not allowed_rangevar
             ):
                 raise StoragePolicyError(
-                    "Qualifique as tabelas da política com o schema do projeto"
+                    "Qualify policy tables with a project schema or allowed delegated table"
                 )
         if kind == "FuncCall":
             names = _names(node["funcname"])
@@ -1348,31 +1459,44 @@ def _validate_policy(tree: dict) -> None:
                 ["auth", "role"],
                 ["auth", "email"],
             )
-            allowed_storage = names in (
+            allowed_storage = target_schema == "storage" and names in (
                 ["storage", "foldername"],
                 ["storage", "filename"],
                 ["storage", "extension"],
             )
+            allowed_realtime = target_schema == "realtime" and names == ["realtime", "topic"]
             allowed_project_fn = len(names) == 2 and _is_user_schema(names[0])
             if not (
                 allowed_identity
                 or allowed_storage
+                or allowed_realtime
                 or allowed_project_fn
                 or _builtin(names, SAFE_BUILTINS)
             ):
-                raise StoragePolicyError("Função não suportada na política de Storage")
-            if allowed_identity and node.get("args"):
+                raise StoragePolicyError("Unsupported function in delegated policy")
+            if (allowed_identity or allowed_realtime) and any(
+                node.get(key)
+                for key in (
+                    "args",
+                    "agg_order",
+                    "agg_filter",
+                    "over",
+                    "agg_star",
+                    "agg_distinct",
+                    "func_variadic",
+                )
+            ):
                 raise StoragePolicyError(
-                    "Use auth.uid(), auth.jwt(), auth.role() ou auth.email() sem argumentos"
+                    "Use auth.uid(), auth.jwt(), auth.role(), auth.email(), and realtime.topic() without arguments"
                 )
         if kind == "TypeName" and not _builtin(_names(node.get("names") or []), TYPES):
-            raise StoragePolicyError("Use tipos nativos do PostgreSQL na política")
+            raise StoragePolicyError("Use built-in PostgreSQL types in delegated policies")
         if (
             kind == "A_Expr"
             and len(_names(node["name"])) > 1
             and _names(node["name"])[:-1] != ["pg_catalog"]
         ):
-            raise StoragePolicyError("Use operadores nativos do PostgreSQL na política")
+            raise StoragePolicyError("Use built-in PostgreSQL operators in delegated policies")
         if kind in {
             "InsertStmt",
             "UpdateStmt",
@@ -1383,7 +1507,7 @@ def _validate_policy(tree: dict) -> None:
             "TruncateStmt",
         }:
             raise StoragePolicyError(
-                "A expressão da política não pode executar alterações"
+                "Policy expressions cannot execute write or DDL statements"
             )
 
 
@@ -1468,9 +1592,9 @@ def _validate_index(tree: dict) -> None:
         _validate_safe_invoker_expr(where_clause, "cláusula WHERE do índice de Storage/Auth")
 
 
-def _validate_delegated(kind: str, tree: dict) -> None:
+def _validate_delegated(kind: str, tree: dict, schema: str) -> None:
     if kind == "policy":
-        _validate_policy(tree)
+        _validate_policy(tree, schema)
     elif kind == "trigger":
         _validate_trigger(tree)
     elif kind == "index":
@@ -1545,13 +1669,15 @@ def prepare_policy_statements(
         if target is not None:
             kind, schema = target
             if active_role is not None and schema != active_schema:
-                expected_role = (
-                    "supabase_storage_admin" if schema == "storage" else "supabase_auth_admin"
-                )
+                expected_role = DELEGATED_SCHEMA_ROLES.get(schema)
+                if expected_role is None:
+                    raise StoragePolicyError(
+                        f"Delegated operations in schema {schema} cannot run inside SET ROLE {active_role}; close with RESET ROLE"
+                    )
                 raise StoragePolicyError(
-                    f"Use SET ROLE {expected_role} para operações delegadas em {schema}"
+                    f"Use SET ROLE {expected_role} for delegated operations in schema {schema}"
                 )
-            _validate_delegated(kind, tree)
+            _validate_delegated(kind, tree, schema)
             if active_role is not None:
                 active_used = True
             found = True
