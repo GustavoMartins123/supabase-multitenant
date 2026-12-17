@@ -9,6 +9,7 @@ Architecture, lifecycle flows, and cache behavior are not repeated here. When di
 - [Project lifecycle](architecture/project-lifecycle.md)
 - [OpenResty/Lua](architecture/openresty-lua.md)
 - [Multi-tenant Realtime](09-multi-tenant-realtime-authentication.md)
+- [Tenant SQL, DDL, and RLS contract](architecture/tenant-sql-and-rls-contract.md)
 
 ## Before changing anything
 
@@ -353,6 +354,19 @@ Guides:
 
 - [Postgres-Meta hardening](10-postgres-meta-hardening.md)
 - [Secret and connection rotation](11-project-secret-and-connection-rotation.md)
+
+## 13. SQL Editor returns `42501` (`must be owner of table ...`) or HTTP `400` on Storage, Auth, or Realtime DDL
+
+Studio SQL runs as the isolated per-tenant role `tenant_meta_<uuid32>`, which has zero superuser rights and zero role memberships. Allowed DDL on `storage.objects`, `storage.buckets`, `auth.users`, `auth.identities`, and `realtime.messages` is delegated by the Projects API AST rewriter into HMAC-signed calls to `studio_storage_guard.execute_policy(...)`.
+
+Common causes:
+
+- **Delegated DDL wrapped in `DO $$ ... EXECUTE ... $$`:** Dynamic SQL inside `DO` blocks bypasses the top-level AST rewriter and runs directly as `tenant_meta_<uuid32>`, failing with `ERROR: 42501: must be owner of table messages` (or `objects` / `users`) at `inline_code_block ... at EXECUTE`. Move the statement to **top-level SQL** (use native idempotent forms such as `ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;` and `DROP POLICY IF EXISTS ...; CREATE POLICY ...;`).
+- **Missing explicit `TO` role or invalid helper in a policy:** Delegated policies on `storage.objects`, `storage.buckets`, and `realtime.messages` must explicitly target `anon`, `authenticated`, or `service_role` (never `PUBLIC`), and `realtime.topic()` / `auth.*()` must be called with zero arguments.
+- **`SET ROLE supabase_realtime_admin` or forbidden DDL:** `SET ROLE supabase_realtime_admin` is never allowed; `DISABLE`/`FORCE` RLS, triggers/indexes on `realtime.*`, RLS policies on `auth.*`, and `CREATE/DROP INDEX CONCURRENTLY` on Storage/Auth are rejected with HTTP `400`.
+- **Trigger on `storage.*` or `auth.*` without `SECURITY DEFINER`:** The trigger function must live in `public` (or a user schema), be `SECURITY DEFINER`, and be owned by `tenant_meta_<uuid32>`.
+
+Full contract, per-schema matrix, WRONG vs RIGHT examples, and error table: [Tenant SQL, DDL, and RLS contract](architecture/tenant-sql-and-rls-contract.md).
 
 ## Useful commands
 

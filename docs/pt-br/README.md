@@ -18,6 +18,7 @@ O estado arquitetural atual assume **host-agent no lugar de acesso Docker pela A
 8. [Arquitetura OpenResty/Lua](architecture/openresty-lua.md)
 9. [Supabase Analytics por projeto](architecture/supabase-analytics.md)
 10. [Autenticação multi-tenant no Realtime](09-autenticacao-multi-tenant-realtime.md)
+11. [Contrato de SQL, DDL e RLS por tenant](architecture/tenant-sql-and-rls-contract.md)
 
 ## Instalação e configuração
 
@@ -33,6 +34,8 @@ O estado arquitetural atual assume **host-agent no lugar de acesso Docker pela A
 - [Política de disclosure do repositório](../../SECURITY.md)
 - [Gerenciamento de usuários no Authelia](07-gerenciamento-usuarios-authelia.md)
 - [Hardening do Postgres-Meta global](10-hardening-postgres-meta.md)
+- [Contrato de SQL, DDL e RLS por tenant](architecture/tenant-sql-and-rls-contract.md)
+- [Administração SQL por tenant (EN)](../architecture/tenant-sql-administration.md)
 - [Rotação de segredos e conexões do Postgres-Meta](11-rotacao-cripto-conexoes.md)
 - [Operação de chaves de API opacas](12-chaves-api-opacas.md)
 - [Spec de múltiplas chaves opacas](specs/opaque-api-keys.md)
@@ -63,6 +66,8 @@ O estado arquitetural atual assume **host-agent no lugar de acesso Docker pela A
 | Logflare, Vector, fontes e acesso aos logs | `architecture/supabase-analytics.md` |
 | JWT, UUID do tenant e replication slots | `09-autenticacao-multi-tenant-realtime.md` |
 | fallback seguro do Postgres-Meta | `10-hardening-postgres-meta.md` |
+| roles SQL por tenant, delegação de DDL/RLS e matriz por schema | `architecture/tenant-sql-and-rls-contract.md` |
+| derivação de credenciais SQL por tenant e testes de isolamento | `../architecture/tenant-sql-administration.md` |
 | envelope encryption e rotação | `11-rotacao-cripto-conexoes.md` |
 | chaves públicas opacas, slots, expiração opcional, migração e incidentes | `12-chaves-api-opacas.md` |
 | numeração de release, rollout, portão de saúde e rollback | `operations/upgrades.md` |
