@@ -455,6 +455,12 @@ BEGIN
     END IF;
     -- Ensure the canonical least-privilege Realtime owner role exists so lazy
     -- realtime.messages creation works without ever granting a superuser role.
+    -- Upstream supabase/realtime (v2.190+) creates supabase_realtime_admin with
+    -- NOINHERIT and grants anon/authenticated/service_role WITH INHERIT FALSE;
+    -- accept ONLY those non-inherited API role memberships and grant
+    -- supabase_realtime_admin to helper_role WITH INHERIT TRUE, SET FALSE so
+    -- helper_role inherits realtime.messages ownership without ever inheriting
+    -- or being able to SET ROLE into anon/authenticated/service_role.
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='supabase_realtime_admin') THEN
         BEGIN
             CREATE ROLE supabase_realtime_admin WITH NOINHERIT NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
@@ -465,16 +471,21 @@ BEGIN
     IF EXISTS (
         SELECT 1 FROM pg_roles
         WHERE rolname='supabase_realtime_admin'
-          AND (rolsuper OR rolcanlogin OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+          AND (rolsuper OR rolinherit OR rolcanlogin OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
     ) OR EXISTS (
         SELECT 1
         FROM pg_catalog.pg_auth_members m
         JOIN pg_catalog.pg_roles member ON member.oid=m.member
+        JOIN pg_catalog.pg_roles granted ON granted.oid=m.roleid
         WHERE member.rolname='supabase_realtime_admin'
+          AND NOT (
+              granted.rolname IN ('anon','authenticated','service_role')
+              AND NOT m.inherit_option
+          )
     ) THEN
         RAISE EXCEPTION 'Role supabase_realtime_admin has unexpected privileged attributes or memberships';
     END IF;
-    EXECUTE format('GRANT supabase_realtime_admin TO %I',helper_role);
+    EXECUTE format('GRANT supabase_realtime_admin TO %I WITH INHERIT TRUE, SET FALSE',helper_role);
     IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname='realtime') THEN
         GRANT USAGE ON SCHEMA realtime TO supabase_realtime_admin;
     END IF;
