@@ -91,7 +91,7 @@ class RealtimeMessagesRlsSqlAndProvisioningContractsTests(unittest.TestCase):
             "CREATE ROLE supabase_realtime_admin WITH NOINHERIT NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;",
             sql,
         )
-        self.assertIn("GRANT supabase_realtime_admin TO %I", sql)
+        self.assertIn("GRANT supabase_realtime_admin TO %I WITH INHERIT TRUE, SET FALSE", sql)
         self.assertIn("WHERE nspname IN ('public','auth','storage','realtime','extensions')", sql)
         self.assertIn("EXECUTE 'ALTER TABLE realtime.messages OWNER TO supabase_realtime_admin';", sql)
         self.assertIn("ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY\\s*$", sql)
@@ -99,6 +99,9 @@ class RealtimeMessagesRlsSqlAndProvisioningContractsTests(unittest.TestCase):
         self.assertIn("OR (cn.nspname='realtime' AND c.relname='messages')", sql)
         self.assertIn("AND pol.polname=obj_name::name", sql)
         self.assertIn("WHERE member.rolname='supabase_realtime_admin'", sql)
+        self.assertIn("granted.rolname IN ('anon','authenticated','service_role')", sql)
+        self.assertIn("AND NOT m.inherit_option", sql)
+        self.assertIn("rolsuper OR rolinherit OR rolcanlogin", sql)
         self.assertIn("EXCEPTION WHEN duplicate_object OR unique_violation THEN", sql)
         self.assertNotIn("GRANT supabase_admin TO", sql)
         self.assertNotIn("GRANT postgres TO", sql)
