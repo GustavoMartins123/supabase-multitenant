@@ -101,13 +101,12 @@ mutations require `Content-Length` and `application/json`, and
 
 An exclusive internal Docker network connects PostgreSQL, Analytics, Vector, and
 the server's Python API. Studio remains outside this network: its backend calls
-the local Nginx, which forwards to the remote Python API, and only the API
+the local Nginx, which forwards to the Python API, and only the API
 accesses Logflare. Project containers remain outside the internal network.
 
 Vector does not mount the Docker socket or query the Docker API. Services use
 the `fluentd` logging driver with an asynchronous connection; the daemon sends
-events to Vector's `fluent` source. The default bind is `127.0.0.1:24224` on
-the server node.
+events to Vector's `fluent` source. The default bind is `127.0.0.1:24224` on the host.
 
 Sources remain global and use the names expected by Logflare. For Auth,
 PostgREST, and Nginx, Vector extracts the ref from the container suffix. For
@@ -193,8 +192,7 @@ not be retained, remove them manually with a prior backup.
 
 ## Limitations and production
 
-- The Fluent port must remain limited to the host or administrative network. In
-  split-node mode, publish it only between nodes and apply a firewall.
+- The Fluent port must remain bound to the host loopback (`127.0.0.1:24224`).
 - The minimal backend uses the same observed PostgreSQL cluster. If the
   database fails, Analytics also fails; for critical production, use a
   separate PostgreSQL instance.

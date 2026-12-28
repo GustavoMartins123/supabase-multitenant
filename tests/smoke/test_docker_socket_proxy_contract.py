@@ -30,12 +30,6 @@ class DockerSocketRemovalContractTest(unittest.TestCase):
         self.api_compose = (ROOT / "servidor/docker-compose-api.yml").read_text(
             encoding="utf-8"
         )
-        self.single_node = (
-            ROOT / "servidor/docker-compose.single-node.yml"
-        ).read_text(encoding="utf-8")
-        self.split_node = (
-            ROOT / "servidor/docker-compose.split-node.yml"
-        ).read_text(encoding="utf-8")
         self.traefik_compose = (
             ROOT / "servidor/traefik/docker-compose.yml"
         ).read_text(encoding="utf-8")
@@ -77,12 +71,13 @@ class DockerSocketRemovalContractTest(unittest.TestCase):
         self.assertNotIn("DOCKER_HOST", projects_api)
         self.assertIn("HOST_AGENT_HMAC_SECRET", projects_api)
 
-    def test_topology_overrides_have_no_lifecycle_proxy(self) -> None:
-        for compose in (self.single_node, self.split_node):
-            self.assertNotIn("lifecycle-docker-proxy", compose)
-            self.assertNotIn("lifecycle-docker-api", compose)
-            self.assertNotIn("/var/run/docker.sock", compose)
-            self.assertNotIn("DOCKER_HOST", compose)
+    def test_api_compose_has_no_lifecycle_proxy_or_topology_overlays(self) -> None:
+        self.assertFalse((ROOT / "servidor/docker-compose.single-node.yml").exists())
+        self.assertFalse((ROOT / "servidor/docker-compose.split-node.yml").exists())
+        self.assertNotIn("lifecycle-docker-proxy", self.api_compose)
+        self.assertNotIn("lifecycle-docker-api", self.api_compose)
+        self.assertNotIn("/var/run/docker.sock", self.api_compose)
+        self.assertNotIn("DOCKER_HOST", self.api_compose)
 
     def test_api_image_has_no_docker_cli_or_scripts(self) -> None:
         dockerfile = (ROOT / "servidor/api-internal/Dockerfile").read_text(
@@ -91,14 +86,25 @@ class DockerSocketRemovalContractTest(unittest.TestCase):
         self.assertNotIn("docker-ce-cli", dockerfile)
         self.assertNotIn("generateProject", dockerfile)
 
-    def test_startup_profiles_separate_server_and_studio_nodes(self) -> None:
+    def test_start_and_stop_run_single_machine_without_profiles(self) -> None:
         start = (ROOT / "start.sh").read_text(encoding="utf-8")
         stop = (ROOT / "stop_containers.sh").read_text(encoding="utf-8")
-        for profile in ("single-node", "split-node-server", "split-node-studio"):
-            self.assertIn(profile, start)
-            self.assertIn(profile, stop)
-        self.assertIn('API_OVERRIDE="docker-compose.${SERVER_TOPOLOGY}.yml"', start)
-        self.assertIn('if [ "$DEPLOYMENT_PROFILE" = "single-node" ]', start)
+        for forbidden in (
+            "DEPLOYMENT_PROFILE",
+            "SERVER_TOPOLOGY",
+            "API_OVERRIDE",
+            "single-node",
+            "split-node",
+            "split-node-server",
+            "split-node-studio",
+        ):
+            self.assertNotIn(forbidden, start)
+            self.assertNotIn(forbidden, stop)
+        self.assertIn("docker compose -f docker-compose-api.yml -f \"$CAPACITY_API\" --env-file .env", start)
+        self.assertIn("docker compose -f docker-compose-api.yml --env-file .env", stop)
+        for target in ("servidor", "api", "studio", "traefik"):
+            self.assertIn(f'platform_render_compose_override "$ROOT_DIR/servidor/.env" {target}', start)
+        self.assertIn("\nstart_studio\n", start)
 
     def test_server_start_requires_and_reloads_operational_host_agent(self) -> None:
         start = (ROOT / "start.sh").read_text(encoding="utf-8")

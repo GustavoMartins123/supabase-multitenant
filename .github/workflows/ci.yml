@@ -165,10 +165,11 @@ jobs:
           python-version: "3.12"
       - name: Security test dependencies
         run: python -m pip install -r servidor/api-internal/requirements.txt -r servidor/host-agent/requirements.txt redis==5.2.1
-      - name: Build production OpenResty image and obtain disposable PostgreSQL
+      - name: Build production OpenResty image and obtain disposable PostgreSQL and Redis
         run: |
           docker build -t studio-security-ci:local -f studio/Dockerfile studio
           docker pull postgres:17
+          docker pull redis:8.8.6-alpine3.23
       - name: Build production push worker image
         run: docker build -t push-worker-ci:local -f servidor/api-internal/Dockerfile servidor
       - name: Required push delivery checks (no skips)
@@ -218,7 +219,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        topology: [physical, single, split]
+        topology: [physical, single]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

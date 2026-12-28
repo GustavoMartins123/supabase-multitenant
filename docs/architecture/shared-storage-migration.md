@@ -39,8 +39,7 @@ bash servidor/generateProject/migrate_shared_storage.sh
 The tool:
 
 1. verifies that no lifecycle is active;
-2. records from Compose labels whether the Projects API uses `single-node` or
-   `split-node`, then stops Projects API and host-agent, preventing new intents;
+2. stops Projects API and host-agent, preventing new intents;
 3. completes only canonical global keys in `servidor/.env`;
 4. creates `.storage.env` with mode 0600 and random keys if it does not exist;
 5. creates `_supabase_storage`, reconciles the internal DB/Supavisor networks,
@@ -61,8 +60,9 @@ The tool:
 16. archives the old directory in the internal report and only then removes the
     project-directory copy;
 17. converts format-1 backups to format-2 namespace archives;
-18. after all projects and backups, rebuilds the Projects API with the same
-    topology override detected before stopping and restarts the host-agent.
+18. after all projects and backups, rebuilds the Projects API using
+    `docker compose -f docker-compose-api.yml --env-file .env` and restarts the
+    host-agent.
 
 Each project has a state file. The source copy is not deleted until the new
 tenant passes complete validation.
@@ -91,10 +91,8 @@ previous state inside the tool before being attempted again. Ambiguous state —
 for example, two physical namespaces or an existing tenant without state — is
 blocked for inspection; a side is never chosen automatically.
 
-The `projects-api.compose-override` marker accepts only the
-`docker-compose.single-node.yml` and `docker-compose.split-node.yml`
-overrides. A missing or tampered marker, or ambiguous topology, interrupts the
-resume; the tool does not choose a default profile.
+Projects API is rebuilt directly from `docker-compose-api.yml` without
+topology override files.
 
 If any project remains partial, Projects API and host-agent stay stopped. This
 is intentional: new code and old stacks cannot operate at the same time. Fix

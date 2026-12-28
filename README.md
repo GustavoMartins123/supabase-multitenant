@@ -90,10 +90,7 @@ flowchart LR
 
 The Projects API does **not** access the Docker socket. Physical lifecycle operations are stored as HMAC-signed intents in PostgreSQL. A host-level systemd service, `host-agent`, leases and revalidates those intents and executes only a closed set of Docker/lifecycle commands.
 
-The platform supports two deployment layouts:
-
-- **Single machine:** Studio, Traefik, API, PostgreSQL, host-agent and project services run on the same host. The host-agent still runs outside containers.
-- **Two machines:** Studio, Authelia and OpenResty run on a local administrative machine, while Traefik, the API, host-agent and project services run on the main server.
+Studio, Traefik, the API, PostgreSQL, host-agent and project services run on the same host. The host-agent still runs outside containers as a systemd service.
 
 Applications access the project routes through Traefik. The Studio gateway is an administrative interface and does not need to be exposed as part of the public data path.
 
@@ -166,7 +163,7 @@ python3 -c 'import sys; assert sys.version_info >= (3, 10), "Python 3.10 or newe
 python3 -m venv --help >/dev/null
 ```
 
-In a two-machine deployment, Python must be installed on both the main server and the administrative Studio machine. The main server uses it for the host-agent and project lifecycle; the Studio machine uses it to render the Authelia runtime configuration and certificates.
+Python is used on the host for the host-agent, project lifecycle, and rendering the Authelia runtime configuration and certificates.
 
 ---
 
@@ -182,37 +179,28 @@ cd supabase-multitenant
 ### 2. Run the Setup Script
 
 ```bash
-bash setup.sh single-node
+bash setup.sh
 ```
 
-For a one-machine installation, `single-node` makes the detected local IP the address of both the main server and Studio, without an interactive topology prompt.
+`bash setup.sh` auto-detects the local IP and configures both the main server and Studio on this machine, without an interactive topology prompt.
 
-With Docker Desktop and WSL, specify the Windows address published by Docker: `bash setup.sh single-node <windows-ip>`. Setup issues Studio and Traefik certificates using the same private CA and enables HTTPS. Trust `studio/authelia/ssl/ca.pem` on the browser machine; do not bypass certificate verification.
+With Docker Desktop and WSL, specify the Windows address published by Docker: `bash setup.sh <windows-ip>`. Setup issues Studio and Traefik certificates using the same private CA and enables HTTPS. Trust `studio/authelia/ssl/ca.pem` on the browser machine; do not bypass certificate verification.
 
 For a literal IP endpoint, Traefik serves the explicitly configured IP certificate even when the client sends no DNS SNI. DNS deployments retain strict SNI. Missing certificates abort configuration; clients must verify both the private CA and the destination's certificate identity.
 
 The administrative gateway still connects directly to that IP. Because OpenResty's hostname verifier uses DNS certificate identities, setup also issues the backend identity `supabase-backend.internal` and configures `STUDIO_BACKEND_TLS_NAME` for both Lua HTTPS calls and Nginx proxies. This is the required TLS peer name, not a DNS alias, alternate route or failover target. The private CA and hostname verification remain mandatory. Studio startup rebuilds its images from the current checkout rather than reusing stale local gateway code.
 
-For a fresh Docker Desktop/WSL installation, use `SETUP_DOCKER_DESKTOP_WSL_HOST=<windows-wsl-interface-ip> bash setup.sh single-node <windows-ip>`. This selects a Linux Docker volume for PostgreSQL and publishes its port only on the private WSL interface for the host-agent. Do not use the Wi-Fi/LAN address for this variable. Existing databases require an explicit backup/restore into the new volume before selecting this profile; setup does not migrate data.
+For a fresh Docker Desktop/WSL installation, use `SETUP_DOCKER_DESKTOP_WSL_HOST=<windows-wsl-interface-ip> bash setup.sh <windows-ip>`. This selects a Linux Docker volume for PostgreSQL and publishes its port only on the private WSL interface for the host-agent. Do not use the Wi-Fi/LAN address for this variable. Existing databases require an explicit backup/restore into the new volume before using this mode; setup does not migrate data.
 
-This profile uses `servidor/host-agent/.docker` for both startup and unattended host-agent builds, without modifying the operator's Docker credentials. The generated configuration pulls public images anonymously. For private registries, authenticate explicitly with `docker --config servidor/host-agent/.docker login <registry>`; the Windows credential helper is not used by the Linux service.
+This mode uses `servidor/host-agent/.docker` for both startup and unattended host-agent builds, without modifying the operator's Docker credentials. The generated configuration pulls public images anonymously. For private registries, authenticate explicitly with `docker --config servidor/host-agent/.docker login <registry>`; the Windows credential helper is not used by the Linux service.
 
-Writable Traefik configuration and Authelia's directory/SQLite state also live in Linux Docker volumes in this profile. `studio/authelia` supplies setup configuration and certificates, not the live administrative database. Initialization seeds a new volume once, preserves existing volume state and refuses automatic migration of an existing host SQLite database. Studio SQL snippets are stored by the Projects API in the control-plane PostgreSQL database, scoped to each user and project; their UUIDs stay unchanged when renamed or moved. Back up these volumes and the control-plane database before any reset; never use `down -v` to restart.
+Writable Traefik configuration and Authelia's directory/SQLite state also live in Linux Docker volumes in this mode. `studio/authelia` supplies setup configuration and certificates, not the live administrative database. Initialization seeds a new volume once, preserves existing volume state and refuses automatic migration of an existing host SQLite database. Studio SQL snippets are stored by the Projects API in the control-plane PostgreSQL database, scoped to each user and project; their UUIDs stay unchanged when renamed or moved. Back up these volumes and the control-plane database before any reset; never use `down -v` to restart.
 
-For two machines, use `bash setup.sh split-node <server-ip-or-domain>`. Running `bash setup.sh` without a profile keeps the legacy interactive flow.
-
-The script also detects the IP of the current machine, used by the local Studio, Authelia, the self-signed certificate and internal integrations.
-
-After the setup, install the **host-agent** on the main server. It is the systemd service that executes the physical project lifecycle (Docker and scripts) — the Projects API only writes signed intents to the database and does not touch Docker:
+After the setup, install the **host-agent** on the host. It is the systemd service that executes the physical project lifecycle (Docker and scripts) — the Projects API only writes signed intents to the database and does not touch Docker:
 
 ```bash
 sudo bash servidor/host-agent/install.sh
 ```
-
-In interactive mode:
-
-- Enter the local machine IP to prepare a single-machine installation.
-- Enter another server IP or domain to prepare the two-machine layout.
 
 The setup generates the server and Studio environment files, including the separate Analytics credentials in `servidor/.analytics.env` and `studio/.analytics.env`. Storage infrastructure secrets are kept separately in `servidor/.storage.env`.
 
@@ -221,10 +209,10 @@ The setup generates the server and Studio environment files, including the separ
 #### Automated start — recommended
 
 ```bash
-bash start.sh single-node
+bash start.sh
 ```
 
-`single-node` is the default explicit profile. For two machines, run `bash start.sh split-node-server` on the main server and `bash start.sh split-node-studio` on the administrative Studio machine.
+To stop the platform, run `bash stop_containers.sh`.
 
 The script starts the shared services and Projects API, waits for PostgreSQL and Supavisor, starts Traefik and existing projects, and finally starts Studio.
 
@@ -242,7 +230,7 @@ Start the shared services and Projects API:
 cd servidor
 
 docker compose -f docker-compose.yml --env-file .env up --build -d
-docker compose -f docker-compose-api.yml -f docker-compose.single-node.yml --env-file .env up --build -d
+docker compose -f docker-compose-api.yml --env-file .env up --build -d
 ```
 
 The second command runs the one-shot `control-plane-migrations` service first. It applies the versioned schema migrations, provisions the restricted database identities and populates existing public publishable material; `key-authorizer`, `client-configuration` and `projects-api` start only after it succeeds. See [Control-plane migrations](docs/architecture/control-plane-migrations.md).

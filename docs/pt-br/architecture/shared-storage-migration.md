@@ -40,8 +40,7 @@ bash servidor/generateProject/migrate_shared_storage.sh
 A ferramenta:
 
 1. verifica que não há lifecycle ativo;
-2. registra pelos labels do Compose se a Projects API usa `single-node` ou
-   `split-node`, e então para Projects API e host-agent, impedindo novas intenções;
+2. para Projects API e host-agent, impedindo novas intenções;
 3. completa somente as chaves globais canônicas em `servidor/.env`;
 4. cria `.storage.env` 0600 com chaves aleatórias se ainda não existir;
 5. cria `_supabase_storage`, reconcilia as redes internas de DB/Supavisor e
@@ -62,8 +61,9 @@ A ferramenta:
 16. arquiva o diretório antigo no relatório interno e só então remove a cópia
     do diretório do projeto;
 17. converte backups formato 1 para archives de namespace formato 2;
-18. depois de todos os projetos e backups, reconstrói a Projects API com o
-    mesmo override de topologia detectado antes da parada e religa o host-agent.
+18. depois de todos os projetos e backups, reconstrói a Projects API com
+    `docker compose -f docker-compose-api.yml --env-file .env` e religa o
+    host-agent.
 
 Cada projeto tem um arquivo de estado. A cópia de origem não é apagada antes de
 o tenant novo passar por validação completa.
@@ -92,10 +92,8 @@ seu estado anterior dentro da ferramenta antes de ser tentado novamente. Estado
 ambíguo — por exemplo, dois namespaces físicos ou tenant existente sem estado —
 é bloqueado para inspeção; nunca é escolhido um lado automaticamente.
 
-O marcador `projects-api.compose-override` aceita somente os overrides
-`docker-compose.single-node.yml` e `docker-compose.split-node.yml`. Marcador
-ausente, adulterado ou topologia ambígua interrompe a retomada; a ferramenta não
-escolhe um perfil padrão.
+A Projects API é reconstruída diretamente a partir de `docker-compose-api.yml`,
+sem arquivos de override de topologia.
 
 Se qualquer projeto ficar parcial, Projects API e host-agent permanecem parados.
 Isso é intencional: código novo e stacks antigas não podem operar ao mesmo tempo.

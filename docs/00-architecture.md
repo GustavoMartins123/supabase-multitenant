@@ -466,19 +466,9 @@ The API may restart while a command continues on the host-agent. Recovery reconn
 
 Details: [Project lifecycle](architecture/project-lifecycle.md) and [Host-agent](architecture/host-agent.md).
 
-## Topologies
+## Deployment layout
 
-Operational profiles are explicit:
-
-- `./start.sh single-node` starts the server and Studio on the same host;
-- `./start.sh split-node-server` starts the main server;
-- `./start.sh split-node-studio` starts Studio, OpenResty, Authelia, and session Redis on the administrative node.
-
-The same profiles are accepted by `stop_containers.sh`. In split-node mode, all Studio calls to the Projects API use `SERVER_DOMAIN`.
-
-### One machine
-
-All components run on the same host, with tenant traffic isolated away from the shared platform network (`rede-supabase`):
+`bash setup.sh` configures the server and Studio directly on the current host, `bash start.sh` starts both on that host, and `bash stop_containers.sh` stops them. All components run on the same host, with tenant traffic isolated away from the shared platform network (`rede-supabase`):
 
 | Network | Attached services | Type |
 | --- | --- | --- |
@@ -493,13 +483,7 @@ All components run on the same host, with tenant traffic isolated away from the 
 
 Project Nginx containers join `supabase-project-gateways` (with `traefik.docker.network=supabase-project-gateways`) instead of `rede-supabase` and reach Supavisor by DNS name (`supabase-pooler`). Storage uses separate internal control and data-plane networks, and Analytics uses its own internal network. Existing projects can be synchronized to the current templates and network topology with `tools/sync_existing_projects_security.py`.
 
-The host-agent remains outside the containers as a systemd service, even in the single-node topology.
-
-### Two machines
-
-The local machine runs Studio, OpenResty, Authelia, and session Redis. The main server runs the data plane, Projects API, and host-agent.
-
-The topology must not be represented by different permanent branches. The distinction belongs in address, certificate, and route configuration.
+The host-agent remains outside the containers as a systemd service.
 
 ## Related documents
 

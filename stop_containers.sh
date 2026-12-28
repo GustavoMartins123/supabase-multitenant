@@ -2,7 +2,27 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEPLOYMENT_PROFILE="${1:-${DEPLOYMENT_PROFILE:-single-node}}"
+
+print_stop_usage() {
+    cat <<'EOF'
+Uso:
+  bash stop_containers.sh
+  bash stop_containers.sh -h | --help
+
+Para todos os servicos da plataforma nesta maquina.
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    print_stop_usage
+    exit 0
+fi
+
+if [[ $# -gt 0 ]]; then
+    echo "Erro: argumento nao suportado: $1" >&2
+    print_stop_usage >&2
+    exit 1
+fi
 
 run_systemctl() {
     if [ "$(id -u)" -eq 0 ]; then
@@ -17,24 +37,7 @@ stop_studio() {
     docker compose down
 }
 
-case "$DEPLOYMENT_PROFILE" in
-    single-node)
-        SERVER_TOPOLOGY=single-node
-        stop_studio
-        ;;
-    split-node-server)
-        SERVER_TOPOLOGY=split-node
-        ;;
-    split-node-studio)
-        stop_studio
-        exit 0
-        ;;
-    *)
-        echo "Perfil invalido: $DEPLOYMENT_PROFILE" >&2
-        echo "Use single-node, split-node-server ou split-node-studio." >&2
-        exit 1
-        ;;
-esac
+stop_studio
 
 if [ -f /etc/systemd/system/supabase-host-agent.service ]; then
     echo "Parando host-agent..."
@@ -43,8 +46,7 @@ if [ -f /etc/systemd/system/supabase-host-agent.service ]; then
 fi
 
 cd "$ROOT_DIR/servidor"
-API_OVERRIDE="docker-compose.${SERVER_TOPOLOGY}.yml"
-API_COMPOSE=(docker compose -f docker-compose-api.yml -f "$API_OVERRIDE" --env-file .env)
+API_COMPOSE=(docker compose -f docker-compose-api.yml --env-file .env)
 
 echo "Parando projetos Supabase..."
 shopt -s nullglob
@@ -66,4 +68,4 @@ echo "Parando Projects API e servicos compartilhados..."
 "${API_COMPOSE[@]}" down
 docker compose -f docker-compose.yml --env-file .env down
 
-echo "Perfil $DEPLOYMENT_PROFILE parado com sucesso."
+echo "Plataforma parada com sucesso."

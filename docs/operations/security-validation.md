@@ -119,7 +119,7 @@ project. Missing/invalid canonical gateway tokens fail before physical creation.
 
 This is the **privileged script boundary**, not an authorized browser/API/agent
 lifecycle. Delete does not exercise database/control-plane/Storage cleanup.
-It does not simulate split-node transport or prove the Studio permission matrix.
+It does not prove the Studio permission matrix.
 Local passes and a configured CI job do not prove a remote CI execution.
 
 ## Full browser/API/agent acceptance
@@ -133,11 +133,9 @@ errors; the runner does not select alternate images or pull implicitly.
 ```bash
 python tools/run_p1_end_to_end_tests.py --executor-image codex-p1-executor:local \
   --topology single --result .tmp-appdata/p1-e2e-single.json
-python tools/run_p1_end_to_end_tests.py --executor-image codex-p1-executor:local \
-  --topology split --result .tmp-appdata/p1-e2e-split.json
 ```
 
-Both entries are mandatory CI tests without optional skips. The isolated stack
+This entry is a mandatory CI test without optional skips. The isolated stack
 uses real Authelia logins, Redis sessions, cookies, Chromium certificate trust, production Lua,
 Traefik file renderer and gateway plugin, API/authorizer, signed host-agent,
 REST/GraphQL, Storage, pgvector and Edge Runtime. No mutation or authorization
@@ -162,9 +160,10 @@ callbacks reject the wrong CA. A queued command is denied after actor revocation
 or callback TLS failure, before physical mutation. Mount/environment inventory
 checks API/Functions isolation, with read-only minimal Functions projections.
 
-**Topology limits:** split is two disjoint Docker networks joined only by an
-HTTPS link, on one Docker engine, not two physical machines or a WAN benchmark.
-Production Compose overlays are checked; fixture service wiring is derived from
+**Historical topology limits:** the pre-simplification `split` benchmark row
+below used two disjoint Docker networks joined only by an HTTPS link, on one
+Docker engine, not two physical machines or a WAN benchmark.
+Production Compose configuration is checked; fixture service wiring is derived from
 production and instrumented for disposal. The test-only unauthenticated
 `/session-test` page is only a browser origin, never a protected API replacement.
 GeoIP, analytics/logging collection and optional services are not acceptance
@@ -176,7 +175,7 @@ are also separate release requirements.
 
 ## Reproducible container measurements
 
-Add `--benchmark` to either full acceptance command. Measurements start only
+Add `--benchmark` to the full acceptance command. Measurements start only
 **after all validations pass**, against the surviving real tenant. Five workloads
 (REST, GraphQL, Storage bucket listing, vector index listing and project listing)
 run in the authenticated Chromium session. Each has 10 warmups, then three rounds
@@ -188,7 +187,7 @@ Warmup failures, timeouts, missing stats and HTTP errors are explicit failures,
 not dropped samples, retries or cached authorization substitutes.
 
 This small synthetic workload measures local overhead, not production capacity
-or physical split-node latency. Different concurrency levels are not a before/
+or multi-host network latency. Different concurrency levels are not a before/
 after optimization comparison. Raw JSON/log evidence remains local in ignored
 `.tmp-appdata`; logs may contain synthetic signed URLs and must not be published.
 No installation, host certificate trust, real account or preexisting container
@@ -239,8 +238,9 @@ Redis access is denied, its port is unpublished and its only network is the
 private session network. Configuration and cutover are documented in
 [OpenResty/Lua architecture](../architecture/openresty-lua.md#browser-sessions).
 
-Local Linux Docker validation on 2026-10-03 passed all 15 acceptance categories
-in each topology, followed sequentially by the bounded HTTP benchmark:
+Historical local Linux Docker validation on 2026-10-03 (before topology
+simplification) passed all 15 acceptance categories in each run, followed
+sequentially by the bounded HTTP benchmark:
 
 | Topology | Measured requests | HTTP errors | p50 at concurrency 1, across workloads | Throughput at concurrency 8, across workloads |
 | --- | ---: | ---: | --- | --- |
@@ -256,8 +256,8 @@ validation attempts failed because the fixture expected the wrong outage status
 and then the wrong JSON spelling; those assertions were corrected to match the
 canonical denial, without weakening it or adding retries.
 
-Browser/API/agent acceptance passed for these local disposable container topologies.
-Split still means disjoint networks on one engine, not a verified physical WAN.
+Browser/API/agent acceptance passed for these historical local disposable container runs.
+The historical `split` row used disjoint networks on one engine, not a verified physical WAN.
 No remote CI run, universal cross-tenant coverage for every optional service,
 production deployment or availability guarantee is claimed. Raw evidence remains
 private in ignored `.tmp-appdata` files.

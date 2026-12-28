@@ -2,9 +2,29 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+print_start_usage() {
+    cat <<'EOF'
+Uso:
+  bash start.sh
+  bash start.sh -h | --help
+
+Inicia todos os servicos da plataforma nesta maquina.
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    print_start_usage
+    exit 0
+fi
+
+if [[ $# -gt 0 ]]; then
+    echo "Erro: argumento nao suportado: $1" >&2
+    print_start_usage >&2
+    exit 1
+fi
+
 python3 "$ROOT_DIR/servidor/generateProject/configure_mailer_runtime.py"
-DEPLOYMENT_PROFILE="${1:-${DEPLOYMENT_PROFILE:-single-node}}"
-export DEPLOYMENT_PROFILE
 HOST_AGENT_UNIT="/etc/systemd/system/supabase-host-agent.service"
 HOST_AGENT_DIR="$ROOT_DIR/servidor/host-agent"
 HOST_AGENT_PYTHON="$HOST_AGENT_DIR/.venv/bin/python"
@@ -38,16 +58,6 @@ require_host_agent_installation() {
 
 start_studio() {
     echo "Iniciando Studio, Authelia e OpenResty..."
-    local studio_env="$ROOT_DIR/studio/.env"
-    if [ ! -f "$studio_env" ] && [ -f "$ROOT_DIR/servidor/.env" ]; then
-        studio_env="$ROOT_DIR/servidor/.env"
-    fi
-    if [ "${DEPLOYMENT_PROFILE:-single-node}" = "split-node-studio" ]; then
-        # shellcheck disable=SC1091
-        source "$ROOT_DIR/servidor/generateProject/lib/platform_capacity.sh"
-        platform_render_compose_override "$studio_env" studio "$ROOT_DIR/studio/docker-compose.capacity.yml" \
-            || die "falha ao gerar os limites do compose do Studio."
-    fi
     cd "$ROOT_DIR/studio"
     STUDIO_COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.capacity.yml)
     if [ -n "$(sed -n 's/^DOCKER_DESKTOP_WSL_HOST=//p' "$ROOT_DIR/servidor/.env")" ]; then
@@ -61,24 +71,6 @@ start_studio() {
         || die "falha ao iniciar o Studio com as imagens obtidas."
     echo "Studio iniciado."
 }
-
-case "$DEPLOYMENT_PROFILE" in
-    single-node)
-        SERVER_TOPOLOGY=single-node
-        ;;
-    split-node-server)
-        SERVER_TOPOLOGY=split-node
-        ;;
-    split-node-studio)
-        start_studio
-        exit 0
-        ;;
-    *)
-        echo "Perfil invalido: $DEPLOYMENT_PROFILE" >&2
-        echo "Use single-node, split-node-server ou split-node-studio." >&2
-        exit 1
-        ;;
-esac
 
 require_host_agent_installation
 agent_docker_config="$(sed -n 's/^HOST_AGENT_DOCKER_CONFIG=//p' "$ROOT_DIR/servidor/.env")"
@@ -115,27 +107,23 @@ if [ "$(id -u)" != "$storage_uid" ]; then
 fi
 chmod 2775 "$ROOT_DIR/servidor/volumes/storage" "$ROOT_DIR/servidor/volumes/storage/objects"
 cd "$ROOT_DIR/servidor"
-API_OVERRIDE="docker-compose.${SERVER_TOPOLOGY}.yml"
-API_COMPOSE=(docker compose -f docker-compose-api.yml -f "$API_OVERRIDE" \
-    -f "$ROOT_DIR/servidor/docker-compose-api.capacity.yml" --env-file .env)
+CAPACITY_SERVIDOR="$ROOT_DIR/servidor/docker-compose.capacity.yml"
+CAPACITY_API="$ROOT_DIR/servidor/docker-compose-api.capacity.yml"
+CAPACITY_STUDIO="$ROOT_DIR/studio/docker-compose.capacity.yml"
+CAPACITY_TRAEFIK="$ROOT_DIR/servidor/traefik/docker-compose.capacity.yml"
+API_COMPOSE=(docker compose -f docker-compose-api.yml -f "$CAPACITY_API" --env-file .env)
 
 echo "Derivando capacidade da plataforma para este host..."
 source "$ROOT_DIR/servidor/generateProject/lib/platform_capacity.sh"
 platform_render_postgres_conf "$ROOT_DIR/servidor/.env" \
     "$ROOT_DIR/servidor/volumes/db/platform-capacity.conf" \
     || die "nao foi possivel derivar a capacidade; rode 'bash servidor/generateProject/lib/platform_capacity.sh --report servidor/.env' para ver o erro."
-CAPACITY_SERVIDOR="$ROOT_DIR/servidor/docker-compose.capacity.yml"
-CAPACITY_API="$ROOT_DIR/servidor/docker-compose-api.capacity.yml"
-CAPACITY_STUDIO="$ROOT_DIR/studio/docker-compose.capacity.yml"
-CAPACITY_TRAEFIK="$ROOT_DIR/servidor/traefik/docker-compose.capacity.yml"
 platform_render_compose_override "$ROOT_DIR/servidor/.env" servidor "$CAPACITY_SERVIDOR" \
     || die "falha ao gerar os limites do compose principal."
 platform_render_compose_override "$ROOT_DIR/servidor/.env" api "$CAPACITY_API" \
     || die "falha ao gerar os limites do compose da API."
-if [ "$DEPLOYMENT_PROFILE" = "single-node" ]; then
-    platform_render_compose_override "$ROOT_DIR/servidor/.env" studio "$CAPACITY_STUDIO" \
-        || die "falha ao gerar os limites do compose do Studio."
-fi
+platform_render_compose_override "$ROOT_DIR/servidor/.env" studio "$CAPACITY_STUDIO" \
+    || die "falha ao gerar os limites do compose do Studio."
 platform_render_compose_override "$ROOT_DIR/servidor/.env" traefik "$CAPACITY_TRAEFIK" \
     || die "falha ao gerar os limites do compose do Traefik."
 platform_compute_capacity "$ROOT_DIR/servidor/.env" >/dev/null
@@ -239,13 +227,11 @@ if ! start_all_projects "$ROOT_DIR/servidor/projects" "$ROOT_DIR/servidor/.env";
     BOOT_PROJECT_FAILURES=1
 fi
 
-if [ "$DEPLOYMENT_PROFILE" = "single-node" ]; then
-    start_studio
-fi
+start_studio
 
 if [ "$BOOT_PROJECT_FAILURES" -ne 0 ]; then
-    echo "Perfil $DEPLOYMENT_PROFILE iniciado com falhas em projetos (ver AVISO acima)." >&2
+    echo "Plataforma iniciada com falhas em projetos (ver AVISO acima)." >&2
     exit 1
 fi
 
-echo "Perfil $DEPLOYMENT_PROFILE iniciado com sucesso."
+echo "Plataforma iniciada com sucesso."

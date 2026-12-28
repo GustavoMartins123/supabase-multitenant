@@ -16,7 +16,7 @@ mode. The external authorizer still requires canonical checksummed opaque creden
 
 The gateway accepts this key only for REST, GraphQL, and Storage, translating it to
 the project's current service role. Lua does not cache authorization across requests.
-The same HTTP(S) path passes through server Traefik on one or two machines; no Studio
+The HTTP(S) path passes through server Traefik; no Studio
 access to the server's Docker network is required. Existing HMAC-authenticated Auth
 and SQL administration retain their server-side human authorization gates.
 

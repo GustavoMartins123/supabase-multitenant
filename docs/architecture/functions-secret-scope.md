@@ -49,7 +49,7 @@ Delete never republishes; rename never preserves an old slug alias. Recreating
 a deleted slug publishes the new canonical identity only after create succeeds.
 Already-running requests are not retroactively cancelled.
 
-`start.sh` runs `sync` in both server topologies before starting the stack. Sync
+`start.sh` runs `sync` before starting the stack. Sync
 removes stale outputs before parsing and refuses existing projects with an
 unfinished lifecycle marker. It never quietly recreates credentials after an
 incomplete operation. Reinstall the host-agent to align ownership when upgrading;
@@ -95,5 +95,5 @@ The supervisor is still a trusted shared component: compromise of its own
 process can read the three projected credentials for all tenants. This is
 least-privilege projection, not per-tenant supervisor/process isolation. These
 tests do not claim full physical database lifecycle or Authelia/Traefik/Storage
-end-to-end validation in either topology; that integration acceptance remains
+end-to-end validation; that integration acceptance remains
 separate.

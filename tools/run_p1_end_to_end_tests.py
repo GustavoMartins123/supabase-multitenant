@@ -1,7 +1,6 @@
 """Isolated real Studio/Authelia/Traefik/API/agent lifecycle and permission drill.
 
-Split topology is simulated using disjoint Studio/server Docker networks and a
-dedicated HTTPS link, not two physical machines. No installation path is accepted.
+No installation path is accepted.
 """
 from __future__ import annotations
 
@@ -15,7 +14,7 @@ from run_studio_session_tests import run
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--executor-image', required=True)
-    parser.add_argument('--topology', required=True, choices=('single', 'split'))
+    parser.add_argument('--topology', default='single', choices=('single',))
     parser.add_argument('--benchmark', action='store_true', help='Measure only after every validation passes')
     parser.add_argument('--result', type=Path, required=True, help='Local result JSON, contains no credentials')
     args = parser.parse_args()

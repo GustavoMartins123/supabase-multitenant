@@ -298,8 +298,7 @@ class AntiOomComposeContractTest(unittest.TestCase):
                 "PLATFORM_WORK_MEM_NODES=2\n"
                 "PLATFORM_HOST_DISK=500g\n"
                 "PLATFORM_PROJECT_REFERENCE_MEMORY=1g\n"
-                "PLATFORM_PROJECT_REFERENCE_CPUS=2.00\n"
-                "DEPLOYMENT_PROFILE=single-node\n",
+                "PLATFORM_PROJECT_REFERENCE_CPUS=2.00\n",
                 encoding="utf-8",
                 newline="\n",
             )

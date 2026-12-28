@@ -30,14 +30,13 @@ that fresh proof rather than stored groups. Project membership remains a
 current control-plane check. This prevents queued work from relying on a revoked
 account. Already running operations are not retroactively cancelled.
 
-## Deployment, including split-node
+## Deployment
 
 - Run `tools/configure_studio_runtime.py --studio-origin https://host:port --force`
   on upgrade. It creates `.studio-directory-sequence` only when absent and sets
   `STUDIO_CACHE_INVALIDATION_URL` in the server env when that file is available.
-- In split-node, explicitly copy that URL into the server configuration: both
-  the API container and host-agent must reach the externally visible Studio
-  endpoint. DNS `nginx` inside Docker is not a host-agent callback address.
+- Ensure both the API container and host-agent can reach the configured Studio
+  endpoint URL. DNS `nginx` inside Docker is not a host-agent callback address.
 - Distribute Studio's public CA to `servidor/certs/ca.pem`. The API uses its
   mounted CA path; the host-agent uses the host's `certs/ca.pem`. No private CA
   key is needed. Restart API and host-agent after configuration changes.
@@ -55,7 +54,7 @@ headers and retry timer in Docker OpenResty (ID export is mocked).
 removal, snapshot ordering and queued-agent revocation in real PostgreSQL. With
 `STUDIO_DIRECTORY_TEST_URL`, it additionally uses real OpenResty snapshots to
 revoke an active global admin through the real API. These boundary tests do not
-claim a complete real Authelia/Traefik split-node installation test.
+claim a complete real Authelia/Traefik installation test.
 
 `tools/run_auth_security_tests.py` creates the mandatory disposable PostgreSQL
 and OpenResty harnesses, rejecting any skipped test. CI runs it in the

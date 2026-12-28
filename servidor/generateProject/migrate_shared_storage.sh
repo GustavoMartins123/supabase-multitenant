@@ -45,7 +45,6 @@ SUMMARY="$RUN_DIR/summary.tsv"
 [[ -f "$SUMMARY" ]] || printf 'scope\tid\tstatus\tdetail\n' > "$SUMMARY"
 
 PROJECTS_API_MARKER="$RUN_DIR/projects-api.was-running"
-PROJECTS_API_OVERRIDE_MARKER="$RUN_DIR/projects-api.compose-override"
 HOST_AGENT_MARKER="$RUN_DIR/host-agent.was-active"
 PROJECTS_API_WAS_RUNNING=0
 HOST_AGENT_WAS_ACTIVE=0
@@ -97,38 +96,6 @@ restart_projects_api_without_rebuild() {
   PROJECTS_API_WAS_RUNNING=0
 }
 
-capture_projects_api_override() {
-  local config_files override="" has_single=0 has_split=0
-  config_files="$(docker inspect -f \
-    '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' \
-    projects-api)" || die "nao foi possivel identificar a topologia da Projects API"
-  [[ "$config_files" == *"docker-compose.single-node.yml"* ]] && has_single=1
-  [[ "$config_files" == *"docker-compose.split-node.yml"* ]] && has_split=1
-  if [[ "$has_single" -eq 1 && "$has_split" -eq 0 ]]; then
-    override="docker-compose.single-node.yml"
-  elif [[ "$has_single" -eq 0 && "$has_split" -eq 1 ]]; then
-    override="docker-compose.split-node.yml"
-  else
-    die "topologia da Projects API ausente ou ambigua nos labels do Compose"
-  fi
-  printf '%s\n' "$override" > "$PROJECTS_API_OVERRIDE_MARKER"
-}
-
-read_projects_api_override() {
-  local -a lines=()
-  [[ -f "$PROJECTS_API_OVERRIDE_MARKER" ]] \
-    || die "marcador de topologia da Projects API ausente"
-  mapfile -t lines < "$PROJECTS_API_OVERRIDE_MARKER"
-  [[ "${#lines[@]}" -eq 1 ]] \
-    || die "marcador de topologia da Projects API invalido"
-  case "${lines[0]}" in
-    docker-compose.single-node.yml|docker-compose.split-node.yml)
-      printf '%s' "${lines[0]}"
-      ;;
-    *) die "override da Projects API nao suportado" ;;
-  esac
-}
-
 quiesce_lifecycle() {
   local counts jobs commands
   counts="$(active_lifecycle_counts)"
@@ -137,7 +104,6 @@ quiesce_lifecycle() {
     || die "existem jobs lifecycle ativos (jobs=$jobs commands=$commands); aguarde e execute novamente"
 
   if [[ "$(docker inspect -f '{{.State.Running}}' projects-api 2>/dev/null || true)" == "true" ]]; then
-    capture_projects_api_override
     PROJECTS_API_WAS_RUNNING=1
     : > "$PROJECTS_API_MARKER"
     docker stop --time 30 projects-api >/dev/null
@@ -162,11 +128,10 @@ quiesce_lifecycle() {
 }
 
 resume_lifecycle_after_success() {
-  local status="" api_override
+  local status=""
   if [[ "$PROJECTS_API_WAS_RUNNING" -eq 1 ]]; then
-    api_override="$(read_projects_api_override)"
     (cd "$SERVER_ROOT" && docker compose \
-      -f docker-compose-api.yml -f "$api_override" \
+      -f docker-compose-api.yml \
       --env-file .env up --build -d projects-api)
     for _ in $(seq 1 60); do
       status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' \

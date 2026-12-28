@@ -3,7 +3,7 @@
 Compara o que os `.env.example` declaram com o que o codigo realmente
 consome (Python, Compose, Lua), valida higiene de valores (placeholders
 restantes, espacos, subnet/gateway, labels do Traefik) e, opcionalmente,
-roda `docker compose config -q` nos dois perfis de topologia.
+roda `docker compose config -q` nos arquivos Compose da plataforma.
 
 Uso:
     python3 tools/check-env-contract.py [--compose] [--env-file DIR]
@@ -51,8 +51,6 @@ PYTHON_SCAN_DIRS = [
 COMPOSE_FILES = [
     "servidor/docker-compose.yml",
     "servidor/docker-compose-api.yml",
-    "servidor/docker-compose.single-node.yml",
-    "servidor/docker-compose.split-node.yml",
     "servidor/traefik/docker-compose.yml",
     "studio/docker-compose.yml",
 ]
@@ -443,20 +441,7 @@ def check_compose_profiles(report: Report) -> None:
         return
     combos = [
         (["servidor/docker-compose.yml"], "servidor/.env.example"),
-        (
-            [
-                "servidor/docker-compose-api.yml",
-                "servidor/docker-compose.single-node.yml",
-            ],
-            "servidor/.env.example",
-        ),
-        (
-            [
-                "servidor/docker-compose-api.yml",
-                "servidor/docker-compose.split-node.yml",
-            ],
-            "servidor/.env.example",
-        ),
+        (["servidor/docker-compose-api.yml"], "servidor/.env.example"),
         (["servidor/traefik/docker-compose.yml"], "servidor/.env.example"),
         (["studio/docker-compose.yml"], "studio/.env.example"),
     ]

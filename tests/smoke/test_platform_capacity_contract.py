@@ -701,19 +701,18 @@ class CpuContract(unittest.TestCase):
             self.assertGreater(shares[critical], shares["analytics"], critical)
             self.assertGreater(shares[critical], shares["vector"], critical)
 
-        single = compute(
-            BASE_ENV.replace("PLATFORM_POSTGRES_SHARE_PERCENT=50\n", "")
-            + "DEPLOYMENT_PROFILE=single-node\n"
+        values = compute(BASE_ENV.replace("PLATFORM_POSTGRES_SHARE_PERCENT=50\n", ""))
+        db_shares = int(values["PLATFORM_CAP_POSTGRES_CPU_SHARES"])
+        self.assertGreater(db_shares, max(shares.values()))
+        self.assertNotIn("PLATFORM_CAP_PROFILE", values)
+        self.assertNotIn("PLATFORM_CAP_DEPLOYMENT_PROFILE", values)
+        higher_pg = compute(
+            BASE_ENV.replace(
+                "PLATFORM_POSTGRES_SHARE_PERCENT=50\n",
+                "PLATFORM_POSTGRES_SHARE_PERCENT=75\n",
+            )
         )
-        split = compute(
-            BASE_ENV.replace("PLATFORM_POSTGRES_SHARE_PERCENT=50\n", "")
-            + "DEPLOYMENT_PROFILE=split-node-server\n"
-        )
-        db_single = int(single["PLATFORM_CAP_POSTGRES_CPU_SHARES"])
-        db_split = int(split["PLATFORM_CAP_POSTGRES_CPU_SHARES"])
-        self.assertGreater(db_single, max(shares.values()))
-        self.assertGreater(db_split, db_single)
-        self.assertNotIn("PLATFORM_CAP_PROFILE", single)
+        self.assertGreater(int(higher_pg["PLATFORM_CAP_POSTGRES_CPU_SHARES"]), db_shares)
 
 
 class DiskContract(unittest.TestCase):
@@ -886,7 +885,7 @@ class SharedLimitsReapplicationContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = pathlib.Path(tmp) / 'docker-arguments'
             script = f'''source "{HELPER}"
-platform_compute_capacity() {{ PLATFORM_CAP_PROJECTS=0; PLATFORM_CAP_RESERVE_PERCENT=20; PLATFORM_CAP_HOST_CPUS=4; PLATFORM_CAP_ALLOCATABLE_MIB=0; PLATFORM_CAP_DEPLOYMENT_PROFILE=single-node; }}
+platform_compute_capacity() {{ PLATFORM_CAP_PROJECTS=0; PLATFORM_CAP_RESERVE_PERCENT=20; PLATFORM_CAP_HOST_CPUS=4; PLATFORM_CAP_ALLOCATABLE_MIB=0; }}
 platform_service_limit_mib() {{ printf 384; }}
 PLATFORM_SHARED_BASELINE_MIB=("authelia:192")
 docker() {{
@@ -919,83 +918,96 @@ platform_apply_shared_limits unused.env
                 self.assertNotIn('Aviso: limites da camada compartilhada nao foram reaplicados', script.read_text(encoding='utf-8'))
 
 
-class DeploymentProfileContract(unittest.TestCase):
-    def test_split_node_server_excludes_studio_and_scales_postgres_higher(self) -> None:
-        base_auto = BASE_ENV.replace("PLATFORM_POSTGRES_SHARE_PERCENT=50\n", "")
-        single = compute(base_auto + "DEPLOYMENT_PROFILE=single-node\n")
-        split = compute(base_auto + "DEPLOYMENT_PROFILE=split-node-server\n")
-        self.assertGreater(
-            int(single["PLATFORM_CAP_SHARED_TOTAL_MIB"]),
-            int(split["PLATFORM_CAP_SHARED_TOTAL_MIB"]),
-        )
-        self.assertGreater(
-            int(split["PLATFORM_CAP_POSTGRES_MIB"]),
-            int(single["PLATFORM_CAP_POSTGRES_MIB"]),
-        )
-        self.assertGreater(
-            int(split["PLATFORM_CAP_SHARED_BUFFERS_MIB"]),
-            int(single["PLATFORM_CAP_SHARED_BUFFERS_MIB"]),
-        )
-        host = int(single["PLATFORM_CAP_HOST_MIB"])
-        self.assertEqual(int(single["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"]), host * 55 // 100)
-        self.assertEqual(int(split["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"]), host * 72 // 100)
-        self.assertGreater(
-            int(split["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"]),
-            int(split["PLATFORM_CAP_SHARED_BUFFERS_MIB"]) * 2,
-        )
+class SingleHostCapacityContract(unittest.TestCase):
+    def test_capacity_helper_has_no_topology_profile_branching(self) -> None:
+        source = HELPER.read_text(encoding="utf-8")
+        for token in (
+            "DEPLOYMENT_PROFILE",
+            "PLATFORM_CAP_DEPLOYMENT_PROFILE",
+            "split-node-server",
+            "split-node-studio",
+            "split-node",
+            "single-node",
+            "platform_service_in_profile",
+            "platform_validate_profile",
+            "platform_resolve_profile",
+            "PLATFORM_STUDIO_SERVICES",
+        ):
+            with self.subTest(token=token):
+                self.assertNotIn(token, source)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            root_env = pathlib.Path(tmp) / ".env"
-            root_env.write_text(base_auto + "DEPLOYMENT_PROFILE=split-node-server\n", encoding="utf-8")
-            result = subprocess.run(
-                [
-                    shutil.which("bash") or "bash",
-                    "-c",
-                    f'source "{HELPER}"; platform_render_compose_override "{root_env}" studio "{tmp}/studio.yml"',
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(result.returncode, 0)
-
-    def test_split_node_studio_sizes_only_studio_services_locally(self) -> None:
+    def test_single_host_always_sizes_all_services_and_renders_all_targets(self) -> None:
         import yaml
 
-        studio_env = "PLATFORM_HOST_MEMORY=8g\nPLATFORM_HOST_CPUS=4\nPLATFORM_RESERVE_PERCENT=25\nDEPLOYMENT_PROFILE=split-node-studio\n"
-        values = compute(studio_env)
-        self.assertEqual(int(values["PLATFORM_CAP_POSTGRES_MIB"]), 0)
-        self.assertEqual(values["PLATFORM_CAP_BINDING"], "studio")
+        base_auto = BASE_ENV.replace("PLATFORM_POSTGRES_SHARE_PERCENT=50\n", "")
+        values = compute(base_auto)
+        host = int(values["PLATFORM_CAP_HOST_MIB"])
+        self.assertNotIn("PLATFORM_CAP_DEPLOYMENT_PROFILE", values)
+        self.assertEqual(int(values["PLATFORM_CAP_POSTGRES_SHARE_PERCENT"]), 60)
+        self.assertGreater(int(values["PLATFORM_CAP_POSTGRES_MIB"]), 0)
+        self.assertEqual(int(values["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"]), host * 55 // 100)
+        self.assertGreater(
+            int(values["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"]),
+            int(values["PLATFORM_CAP_SHARED_BUFFERS_MIB"]) * 2,
+        )
+        baseline_total = int(
+            run_helper(
+                "PLATFORM_SERVICE_CONTAINER=(); "
+                f"platform_shared_baseline_total 20 {values['PLATFORM_CAP_HOST_CPUS']}"
+            )
+        )
+        self.assertGreaterEqual(int(values["PLATFORM_CAP_SHARED_TOTAL_MIB"]), baseline_total)
+
+        ignored_profile = compute(base_auto + "DEPLOYMENT_PROFILE=split-node-studio\n")
+        self.assertEqual(ignored_profile["PLATFORM_CAP_POSTGRES_MIB"], values["PLATFORM_CAP_POSTGRES_MIB"])
+        self.assertEqual(
+            ignored_profile["PLATFORM_CAP_SHARED_TOTAL_MIB"],
+            values["PLATFORM_CAP_SHARED_TOTAL_MIB"],
+        )
+        self.assertEqual(
+            ignored_profile["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"],
+            values["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"],
+        )
+
         with tempfile.TemporaryDirectory() as tmp:
             root_env = pathlib.Path(tmp) / ".env"
-            root_env.write_text(studio_env, encoding="utf-8")
-            out = pathlib.Path(tmp) / "studio.yml"
-            run_helper(f'platform_render_compose_override "{root_env}" studio "{out}"')
-            services = set((yaml.safe_load(out.read_text(encoding="utf-8"))["services"]).keys())
+            root_env.write_text(base_auto, encoding="utf-8")
+            rendered = {}
+            for target in ("servidor", "api", "studio", "traefik"):
+                out = pathlib.Path(tmp) / f"{target}.yml"
+                run_helper(f'platform_render_compose_override "{root_env}" {target} "{out}"')
+                text = out.read_text(encoding="utf-8")
+                self.assertNotIn("Perfil:", text)
+                rendered[target] = set(yaml.safe_load(text)["services"].keys())
+            self.assertIn("db", rendered["servidor"])
             self.assertEqual(
-                services,
+                rendered["studio"],
                 {"studio", "nginx", "authelia", "redis-sessions", "studio-assistant"},
             )
-            for forbidden in ("servidor", "api", "traefik"):
-                res = subprocess.run(
-                    [
-                        shutil.which("bash") or "bash",
-                        "-c",
-                        f'source "{HELPER}"; platform_render_compose_override "{root_env}" {forbidden} "{tmp}/{forbidden}.yml"',
-                    ],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertNotEqual(res.returncode, 0)
-            pg_res = subprocess.run(
+            self.assertTrue(rendered["api"])
+            self.assertTrue(rendered["traefik"])
+
+            unknown = subprocess.run(
                 [
                     shutil.which("bash") or "bash",
                     "-c",
-                    f'source "{HELPER}"; platform_render_postgres_conf "{root_env}" "{tmp}/pg.conf"',
+                    f'source "{HELPER}"; platform_render_compose_override "{root_env}" unknown "{tmp}/unknown.yml"',
                 ],
                 capture_output=True,
                 text=True,
             )
-            self.assertNotEqual(pg_res.returncode, 0)
+            self.assertNotEqual(unknown.returncode, 0)
+
+            pg_conf = pathlib.Path(tmp) / "pg.conf"
+            run_helper(f'platform_render_postgres_conf "{root_env}" "{pg_conf}"')
+            self.assertNotIn("Perfil:", pg_conf.read_text(encoding="utf-8"))
+
+            report = run_helper(f'platform_capacity_report "{root_env}"')
+            self.assertIn("CAPACIDADE DA PLATAFORMA", report)
+            self.assertNotIn("single-node", report)
+            self.assertNotIn("split-node", report)
+            self.assertNotIn("CAPACIDADE DA PLATAFORMA (", report)
+            self.assertIn("Postgres derivado", report)
 
     def test_postgres_budget_does_not_shrink_with_reference_project_memory(self) -> None:
         env_1g = BASE_ENV
@@ -1019,7 +1031,7 @@ class DeploymentProfileContract(unittest.TestCase):
             root_env = pathlib.Path(tmp) / ".env"
             root_env.write_text(env_16g, encoding="utf-8")
             rendered = {}
-            for target in ("servidor", "api", "traefik"):
+            for target in ("servidor", "api", "studio", "traefik"):
                 out = pathlib.Path(tmp) / f"{target}.yml"
                 run_helper(f'platform_render_compose_override "{root_env}" {target} "{out}"')
                 rendered.update(yaml.safe_load(out.read_text(encoding="utf-8"))["services"])

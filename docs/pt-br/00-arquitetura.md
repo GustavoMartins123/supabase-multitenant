@@ -446,19 +446,9 @@ A API pode reiniciar enquanto um comando continua no host-agent. O recovery reli
 
 Detalhes: [Lifecycle dos projetos](architecture/project-lifecycle.md) e [Host-agent](architecture/host-agent.md).
 
-## Topologias
+## Implantação na máquina local
 
-Os perfis operacionais são explícitos:
-
-- `./start.sh single-node` inicia servidor e Studio no mesmo host;
-- `./start.sh split-node-server` inicia o servidor principal;
-- `./start.sh split-node-studio` inicia Studio, OpenResty e Authelia no node administrativo.
-
-Os mesmos perfis são aceitos por `stop_containers.sh`. No split-node, todas as chamadas do Studio para a Projects API usam `SERVER_DOMAIN`.
-
-### Uma máquina
-
-Todos os componentes rodam no mesmo host, com o tráfego de inquilinos isolado fora da rede compartilhada da plataforma (`rede-supabase`):
+`bash setup.sh` configura o servidor e o Studio diretamente no host atual, `bash start.sh` inicia ambos nesse host e `bash stop_containers.sh` encerra os serviços. Todos os componentes rodam no mesmo host, com o tráfego de inquilinos isolado fora da rede compartilhada da plataforma (`rede-supabase`):
 
 | Rede | Serviços conectados | Tipo |
 | --- | --- | --- |
@@ -473,13 +463,7 @@ Todos os componentes rodam no mesmo host, com o tráfego de inquilinos isolado f
 
 Os gateways Nginx de projeto entram em `supabase-project-gateways` (com label `traefik.docker.network=supabase-project-gateways`) em vez de `rede-supabase` e alcançam o Supavisor por DNS (`supabase-pooler`). Storage usa redes internas separadas de controle e data plane, e Analytics usa sua própria rede interna. Projetos existentes podem ser sincronizados para os templates e topologia de rede atuais com `tools/sync_existing_projects_security.py`.
 
-O host-agent continua fora dos containers, como serviço systemd, mesmo na topologia single-node.
-
-### Duas máquinas
-
-A máquina local executa Studio, OpenResty e Authelia. O servidor principal executa o data plane, a Projects API e o host-agent.
-
-A topologia não deve ser representada por branches permanentes diferentes. A distinção fica na configuração dos endereços, certificados e rotas.
+O host-agent continua fora dos containers, como serviço systemd.
 
 ## Documentos relacionados
 

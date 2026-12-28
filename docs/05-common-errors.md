@@ -401,7 +401,7 @@ docker inspect <container> --format '{{json .NetworkSettings.Networks}}'
 Include:
 
 - version/commit used;
-- one- or two-machine topology;
+- host OS, Docker/Compose, and Python versions;
 - operation performed;
 - anonymized `project_ref`, when necessary;
 - job stage and error code;

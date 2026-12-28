@@ -5,7 +5,7 @@ Por padrão, a plataforma utiliza uma arquitetura descentralizada para o envio d
 > [!NOTE]
 > A infraestrutura base do **Gateway (Nginx + Lua)** para push já vem pronta, mas o fluxo atual nao depende apenas do `firebase.json`.
 > A rota `/api/internal/push` e protegida por assinatura HMAC backend-to-backend e foi desenhada para uso exclusivo do `push-worker`.
-> Se o worker estiver em outra maquina, ele deve chamar o Nginx do Studio em `https://<IP_DO_STUDIO>:9091/api/internal/push`.
+> O worker chama o Nginx do Studio em `https://<IP_DO_STUDIO>:9091/api/internal/push`.
 > A porta `9091` e a origem publica unica do Studio; o Authelia fica acessivel pela mesma origem em `/auth`.
 
 Os passos a seguir configuram as credenciais do Google e preparam o banco de dados dos projetos para se integrarem a esse fluxo.
@@ -19,7 +19,7 @@ Antes de prosseguir, certifique-se de que:
 - **Worker habilitado**: por padrão, o serviço `push-worker` vem comentado em `servidor/docker-compose-api.yml`. Prepare primeiro o banco com o setup completo (projeto novo) ou a migração (projeto existente); depois habilite o serviço e valide o fluxo.
 - **Segredo compartilhado interno**: `INTERNAL_HMAC_SECRET` deve estar configurado com o mesmo valor em `studio/.env` e `servidor/.env`. O `setup.sh` gera esse valor automaticamente.
 - **URL correta do gateway**: `PUSH_API_URL` deve apontar para `https://<IP_DO_STUDIO>:9091/api/internal/push`.
-- **TLS confiável entre as máquinas**: a validação TLS é obrigatória; o certificado do Studio precisa ser confiável no servidor Python. O `setup.sh` copia `studio/authelia/ssl/ca.pem` para `servidor/certs/ca.pem`, que e montado no container como `/docker/push-certs/ca.pem`.
+- **TLS confiável**: a validação TLS é obrigatória; o certificado do Studio precisa ser confiável para o worker Python. O `setup.sh` copia `studio/authelia/ssl/ca.pem` para `servidor/certs/ca.pem`, que e montado no container como `/docker/push-certs/ca.pem`.
 
 ---
 
@@ -58,7 +58,7 @@ PUSH_CA_FILE=/docker/push-certs/ca.pem
 
 Notas importantes:
 
-- `INTERNAL_HMAC_SECRET` precisa ser o mesmo nas duas maquinas. O worker usa esse segredo para assinar cada chamada e o Lua valida a assinatura.
+- `INTERNAL_HMAC_SECRET` precisa ser o mesmo em `studio/.env` e `servidor/.env`. O worker usa esse segredo para assinar cada chamada e o Lua valida a assinatura.
 - `INTERNAL_HMAC_MAX_SKEW_SECONDS` define a janela maxima, em segundos, aceita pelo Nginx entre o timestamp assinado e o relogio local. O padrao e `60`.
 - `PUSH_API_URL` deve apontar para o IP ou dominio usado no certificado do Studio.
 - Se o certificado do Studio for autoassinado, ele precisa conter SAN compativel com o host usado em `PUSH_API_URL`.
@@ -290,5 +290,5 @@ Se o log mostrar `401` ou `403` para `/api/internal/push`, valide:
 
 - se o `INTERNAL_HMAC_SECRET` do worker e o mesmo do `studio/.env`
 - se o worker esta fazendo `POST`
-- se o relogio das duas maquinas esta sincronizado, pois a assinatura usa timestamp curto
+- se o relogio do host esta sincronizado com os containers, pois a assinatura usa timestamp curto
 - se o Nginx do Studio foi recriado depois da atualizacao do `.env`

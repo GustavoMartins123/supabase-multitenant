@@ -26,7 +26,7 @@ The checksum prevents retroactive editing. Changing an already-applied file make
 The command runs inside the Projects API image with the administrative DSN:
 
 ```bash
-docker compose -f docker-compose-api.yml -f docker-compose.single-node.yml \
+docker compose -f docker-compose-api.yml \
   --env-file .env run --rm control-plane-migrations
 ```
 

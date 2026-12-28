@@ -215,7 +215,7 @@ class EnvComposeEnvSynthesisTest(unittest.TestCase):
         with mock.patch.object(tool.shutil, "which", return_value="docker"), mock.patch.object(tool.subprocess, "run", side_effect=check):
             tool.check_compose_profiles(report)
         self.assertEqual(report.errors, [])
-        self.assertEqual(len(seen), 5)
+        self.assertEqual(len(seen), 4)
 
     def test_requested_compose_validation_fails_without_docker(self) -> None:
         tool = load_tool()
@@ -243,15 +243,17 @@ class EnvComposeEnvSynthesisTest(unittest.TestCase):
                 values["SERVICE_KEY_CACHE_TTL_SECONDS"], "60"
             )
 
-    def test_both_topology_overlays_are_covered(self) -> None:
+    def test_all_compose_files_are_covered(self) -> None:
         import inspect
 
         tool = load_tool()
         source = inspect.getsource(tool.check_compose_profiles)
-        self.assertIn("docker-compose.single-node.yml", source)
-        self.assertIn("docker-compose.split-node.yml", source)
+        self.assertIn("servidor/docker-compose.yml", source)
+        self.assertIn("servidor/docker-compose-api.yml", source)
         self.assertIn("traefik/docker-compose.yml", source)
         self.assertIn("studio/docker-compose.yml", source)
+        self.assertNotIn("docker-compose.single-node.yml", source)
+        self.assertNotIn("docker-compose.split-node.yml", source)
 
 
 if __name__ == "__main__":

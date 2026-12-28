@@ -21,6 +21,8 @@ from p1_lifecycle import environment, run, sql
 
 
 def validate(root: Path, suffix: str, topology: str, values: dict[str, str], benchmark: bool) -> None:
+    if topology != 'single':
+        raise ValueError(f'Unsupported topology: {topology!r}; only single-host is supported')
     server = root / 'servidor'
     labels = {'codex.p1.run': suffix}
     for image in ('studio-nginx:latest', 'authelia/authelia:4.39.28', 'redis:8.8.6-alpine3.23', 'codex-p1-browser:local',
@@ -28,15 +30,11 @@ def validate(root: Path, suffix: str, topology: str, values: dict[str, str], ben
                   'servidor-projects-api:latest', 'supabase/postgres-meta:v1.1.1'):
         assert run('docker', 'image', 'inspect', image, '--format', '{{.Os}}') == 'linux', image
     wire = 'p1-https-link-' + suffix
-    front = 'rede-supabase' if topology == 'single' else 'p1-studio-node-' + suffix
+    front = 'rede-supabase'
     run('docker', 'network', 'create', '--label', 'codex.p1.run=' + suffix,
         '--subnet', '172.52.0.0/24', wire)
-    if topology == 'split':
-        run('docker', 'network', 'create', '--label', 'codex.p1.run=' + suffix, front)
     executor = 'p1-lifecycle-executor-' + suffix
     run('docker', 'network', 'connect', wire, executor)
-    if topology == 'split':
-        run('docker', 'network', 'connect', front, executor)
 
     run('python', str(root / 'tools/configure_studio_runtime.py'), '--studio-origin', 'https://studio.p1.test', '--force')
     config = root / 'studio/authelia'
@@ -185,11 +183,10 @@ def validate(root: Path, suffix: str, topology: str, values: dict[str, str], ben
     run('docker', 'network', 'connect', '--alias', 'server.p1.test', wire, traefik)
     run('docker', 'network', 'connect', 'supabase-project-gateways', traefik)
 
-    # Derive the real API service and explicitly select the canonical topology.
+    # Derive the real API service and verify its canonical networks directly.
     model = yaml.safe_load((server / 'p1-compose.yml').read_text(encoding='utf-8'))
     api = yaml.safe_load((server / 'docker-compose-api.yml').read_text(encoding='utf-8'))['services']['projects-api']
-    overlay = yaml.safe_load((server / f'docker-compose.{"single-node" if topology == "single" else "split-node"}.yml').read_text(encoding='utf-8'))
-    assert overlay['services']['projects-api']['networks'] == ['rede-supabase', 'analytics-internal']
+    assert api['networks'] == ['rede-supabase', 'analytics-internal', 'functions-gateways', 'control-plane-redis']
     api.pop('build')
     api.update(image='servidor-projects-api:latest', labels=labels, logging={'driver': 'json-file'}, restart='no',
                networks=['rede-supabase', 'p1-link', 'control-plane-redis'])
@@ -273,7 +270,7 @@ def validate(root: Path, suffix: str, topology: str, values: dict[str, str], ben
             assert time.monotonic() < deadline, ('job timeout', record)
             time.sleep(1)
 
-    print('REAL END-TO-END TOPOLOGY:', topology, flush=True)
+    print('REAL END-TO-END TOPOLOGY: single', flush=True)
     alpha, beta = 'e2e_a_' + suffix, 'e2e_b_' + suffix
 
     def ref_of(name: str) -> str:
@@ -498,9 +495,6 @@ if(!response.ok){console.error(response.status+': '+await response.text());proce
     assert all(m['RW'] is False for m in edge_inventory['Mounts'] if m['Destination'] != '/etc/hosts')
     assert edge_inventory['HostConfig']['ReadonlyRootfs'] and edge_inventory['HostConfig']['CapDrop'] == ['ALL']
     assert not any(e.startswith(('POSTGRES_PASSWORD=', 'JWT_SECRET=', 'SUPABASE_SERVICE_ROLE_KEY=')) for e in edge_inventory['Config']['Env'])
-    if topology == 'split':
-        nginx_inventory = json.loads(run('docker', 'inspect', nginx))[0]
-        assert set(nginx_inventory['NetworkSettings']['Networks']) == {front, wire}
     print('PASS actual API/Functions mount and environment isolation', flush=True)
 
     # API outage must deny even with a warm administrative credential and real cookie.
@@ -577,7 +571,7 @@ asyncio.run(main())'''
     print('PASS Redis outage fail-closed, persistent session restart and no unauthenticated Redis access', flush=True)
     access_log = run('docker', 'logs', traefik)
     assert 'projects-api@file' in access_log and 'project-' + beta + '@file' in access_log
-    result = {'topology': topology, 'validated': ['real-session', 'tls-ca', 'role-matrix', 'immediate-revocation',
+    result = {'topology': 'single', 'validated': ['real-session', 'tls-ca', 'role-matrix', 'immediate-revocation',
               'rest-graphql-storage-vectors', 'api-agent-lifecycle', 'queued-agent-revocation', 'callback-wrong-ca',
               'full-delete', 'api-outage', 'mount-isolation', 'external-opaque-tenant-isolation',
               'replication-slot-scope', 'redis-session-persistence', 'redis-outage-fail-closed'], 'benchmark': None}

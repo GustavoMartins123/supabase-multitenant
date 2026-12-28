@@ -1,6 +1,0 @@
-# Perfil split-node (lado servidor): Studio roda em outra maquina.
-services:
-  projects-api:
-    networks:
-      - rede-supabase
-      - analytics-internal

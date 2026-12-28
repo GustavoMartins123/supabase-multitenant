@@ -1,6 +1,0 @@
-# Perfil single-node: servidor principal e Studio na mesma maquina.
-services:
-  projects-api:
-    networks:
-      - rede-supabase
-      - analytics-internal

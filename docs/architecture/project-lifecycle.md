@@ -133,7 +133,7 @@ python3 tools/migrate_project_public_refs.py --root "$SERVER_ROOT" --apply
 
 An Auth URL derived from a previous technical name is accepted for this offline migration only when a successful rename in the durable catalog proves that name belongs to the same project. This does not create an alias or retain the old route.
 
-Transfer the private catalog to the Studio host when using two machines. Migrate the mounted snippets directory explicitly while its `nginx` container is stopped:
+Migrate the mounted snippets directory explicitly while its `nginx` container is stopped:
 
 ```bash
 python3 tools/migrate_snippet_namespaces.py --snippets-dir "$SNIPPETS_DIR" --catalog project-reference-catalog.json

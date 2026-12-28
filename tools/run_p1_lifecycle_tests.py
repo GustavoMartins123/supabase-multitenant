@@ -37,7 +37,6 @@ def archive(extra_sources: tuple[str, ...] = ()) -> bytes:
                'servidor/postgres-meta/', 'servidor/api-internal/app/',
                'servidor/auth_template/', 'servidor/host-agent/hostagent/', 'servidor/traffic-redis/')
     exact = {'servidor/.env.example', 'servidor/docker-compose.yml', 'servidor/docker-compose-api.yml',
-             'servidor/docker-compose.single-node.yml', 'servidor/docker-compose.split-node.yml',
              'servidor/key-authorizer/app.py', 'servidor/key-authorizer/admission.py'}
     paths = [p for p in run('git', '-C', str(ROOT), 'ls-files', '--cached', '--others', '--exclude-standard').splitlines()
              if (p in exact or p.startswith(allowed)) and (ROOT / p).is_file()]

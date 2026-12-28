@@ -99,12 +99,12 @@ fronteira.
 
 Uma rede Docker interna dedicada conecta PostgreSQL, Analytics, Vector e a API
 Python do servidor. O Studio permanece fora dessa rede: seu backend chama o
-Nginx local, que encaminha para a API Python remota, e somente a API acessa o
+Nginx local, que encaminha para a API Python, e somente a API acessa o
 Logflare. Os containers de projeto permanecem fora da rede interna.
 
 O Vector nao monta o Docker socket nem consulta a API Docker. Os servicos usam
 o logging driver `fluentd` com conexao assincrona; o daemon envia os eventos ao
-source `fluent` do Vector. O bind padrao e `127.0.0.1:24224` no node servidor.
+source `fluent` do Vector. O bind padrao e `127.0.0.1:24224` no host.
 
 As fontes continuam globais e usam os nomes esperados pelo Logflare. Para Auth,
 PostgREST e Nginx, o Vector extrai o ref do sufixo do container. Para o Storage
@@ -191,8 +191,7 @@ backup previo.
 
 ## Limitacoes e producao
 
-- A porta Fluent deve permanecer limitada ao host ou a rede administrativa. No
-  split-node, publique-a somente entre os nodes e aplique firewall.
+- A porta Fluent deve permanecer vinculada ao loopback do host (`127.0.0.1:24224`).
 - O backend minimo usa o mesmo cluster PostgreSQL observado. Se o banco falhar,
   o Analytics tambem falha; para producao critica, use um PostgreSQL separado.
 - Retencao e limites de disco do Logflare precisam ser definidos conforme a

@@ -26,7 +26,7 @@ O checksum é a trava contra edição retroativa. Alterar um arquivo já aplicad
 O comando roda dentro da imagem da Projects API, com o DSN administrativo:
 
 ```bash
-docker compose -f docker-compose-api.yml -f docker-compose.single-node.yml \
+docker compose -f docker-compose-api.yml \
   --env-file .env run --rm control-plane-migrations
 ```
 

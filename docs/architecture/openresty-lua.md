@@ -81,8 +81,8 @@ list are rejected with HTTP 400.
 
 Human authentication has one carrier: the Authelia browser cookie. OpenResty
 does not forward caller Basic/Bearer credentials to the verification endpoint.
-Sessions live exclusively in `redis-sessions` on the Studio node, including in
-split-node deployments; the server node does not need access to Redis.
+Sessions live exclusively in `redis-sessions`; the main server services do not
+need access to Redis.
 
 Redis has no published port and shares only the internal `auth-sessions`
 network with Authelia. Its dedicated generated `REDIS_SESSION_PASSWORD` secret

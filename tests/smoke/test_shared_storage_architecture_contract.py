@@ -396,16 +396,18 @@ class SharedStorageMigrationContractTest(unittest.TestCase):
             self.assertIn(contract, migration)
         self.assertIn("Projects API e host-agent permanecem parados", migration)
 
-    def test_migration_restores_the_detected_api_topology(self) -> None:
+    def test_migration_restarts_projects_api_with_single_compose(self) -> None:
         migration = read(SCRIPTS / "migrate_shared_storage.sh")
-        for contract in (
-            "com.docker.compose.project.config_files",
+        self.assertIn("-f docker-compose-api.yml", migration)
+        self.assertIn("--env-file .env up --build -d projects-api", migration)
+        for forbidden in (
             "docker-compose.single-node.yml",
             "docker-compose.split-node.yml",
-            'api_override="$(read_projects_api_override)"',
-            '-f docker-compose-api.yml -f "$api_override"',
+            "PROJECTS_API_OVERRIDE_MARKER",
+            "capture_projects_api_override",
+            "read_projects_api_override",
         ):
-            self.assertIn(contract, migration)
+            self.assertNotIn(forbidden, migration)
 
     def test_runtime_renderer_rejects_obsolete_storage_keys(self) -> None:
         renderer = read(SCRIPTS / "render_project_env.py")
