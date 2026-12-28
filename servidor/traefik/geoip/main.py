@@ -63,22 +63,34 @@ def _open_snapshot(source: Path):
         return maxminddb.open_database(str(source), maxminddb.MODE_MEMORY)
 
 
-def _reload_database() -> None:
+def _file_signature(path: Path) -> tuple[int, int, int] | None:
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+def _reload_database(*, only_if_changed: bool = False) -> None:
     global _state
     with _reload_lock:
+        current_reader, current_generation = _state
+        generation = _file_signature(DATABASE)
+        if generation is None:
+            _state = (None, None)
+            return
+        if generation == current_generation and (only_if_changed or current_reader is not None):
+            return
         try:
-            stat = DATABASE.stat()
-            generation = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-            current_reader, current_generation = _state
-            if current_reader is not None and generation == current_generation:
-                return
             opened = _open_snapshot(DATABASE)
             if opened.metadata().database_type not in _VALID_TYPES:
                 opened.close()
                 raise ValueError('Invalid country database')
             _state = (opened, generation)
-        except (OSError, ValueError, maxminddb.errors.InvalidDatabaseError):
+        except OSError:
             _state = (None, None)
+        except (ValueError, maxminddb.errors.InvalidDatabaseError):
+            _state = (None, generation)
 
 
 def _open_inotify_fd(directory: Path) -> int | None:
@@ -175,7 +187,15 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 def lookup(ip=None):
-    reader, _ = _state
+    reader, generation = _state
+    current = _file_signature(DATABASE)
+    if current is None:
+        if reader is not None or generation is not None:
+            _reload_database(only_if_changed=True)
+        raise HTTPException(503, 'Country database unavailable')
+    if current != generation:
+        _reload_database(only_if_changed=True)
+        reader, _ = _state
     if reader is None:
         raise HTTPException(503, 'Country database unavailable')
     try:

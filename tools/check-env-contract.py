@@ -84,6 +84,7 @@ KNOWN_OPTIONAL = {
     "STUDIO_DIRECTORY_TEST_URL": "OpenResty sintetico do runner de seguranca, nunca runtime",
     "ANALYTICS_INTERNAL_URL": "default em runtime_config.py",
     "DB_DSN": "computado no environment do Compose",
+    "DB_POOL_TOTAL_MAX": "orcamento opcional de conexoes asyncpg por container (padrao 32 em key-authorizer e 10 em client-configuration)",
     "LEGACY_FERNET_SECRET": "migracao opt-in (migrate_project_secrets.py)",
     "META_ADMIN_DSN": "computado no environment do Compose",
     "PG_META_ALLOWED_HOSTS": "default em runtime_config.py + Compose",
@@ -93,6 +94,7 @@ KNOWN_OPTIONAL = {
     "REALTIME_INTERNAL_URL": "default em runtime_config.py",
     "STUDIO_CACHE_INVALIDATION_URL": "default em runtime_config.py",
     "SUPAVISOR_INTERNAL_URL": "default em runtime_config.py",
+    "UVICORN_WORKERS": "override opcional de workers Uvicorn por container (padrao automatico por CPU e pool em start.py)",
     "DOCKER_HOST": "endpoint do daemon Docker descartavel do harness run_isolated_lifecycle_tests.py, nunca runtime",
 }
 

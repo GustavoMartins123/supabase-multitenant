@@ -1,10 +1,12 @@
 """Fail-closed data-plane opaque identity and project/slot admission."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
 import re
+import socket
 import time
 import urllib.parse
 
@@ -109,6 +111,75 @@ def _candidate_key(
 
 
 
+def _create_redis_client(host: str, port: int, password: str) -> Redis:
+    from redis.asyncio import ConnectionPool
+    from redis.asyncio.connection import Connection as RedisConnection
+
+    class _PreResolvedRedisConnection(RedisConnection):
+        """Resolve DNS via loop.getaddrinfo to prevent uvloop create_connection gaierror leaks on cancellation."""
+
+        async def _connect(self):
+            loop = asyncio.get_running_loop()
+            async with asyncio.timeout(self.socket_connect_timeout):
+                infos = await loop.getaddrinfo(
+                    self.host,
+                    self.port,
+                    type=socket.SOCK_STREAM,
+                    proto=socket.IPPROTO_TCP,
+                )
+                if not infos:
+                    raise OSError(f'Unable to resolve {self.host}:{self.port}')
+                last_error: OSError | None = None
+                for family, socktype, proto, _, sockaddr in infos:
+                    sock = None
+                    try:
+                        sock = socket.socket(family, socktype, proto)
+                        sock.setblocking(False)
+                        await loop.sock_connect(sock, sockaddr)
+                    except OSError as exc:
+                        if sock is not None:
+                            sock.close()
+                        last_error = exc
+                        continue
+                    except BaseException:
+                        if sock is not None:
+                            sock.close()
+                        raise
+                    try:
+                        reader, writer = await asyncio.open_connection(sock=sock)
+                    except BaseException:
+                        sock.close()
+                        raise
+                    break
+                else:
+                    raise last_error or OSError(f'Unable to connect to {self.host}:{self.port}')
+            self._reader = reader
+            self._writer = writer
+            sock = writer.transport.get_extra_info('socket')
+            if sock:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                try:
+                    if self.socket_keepalive:
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                        for opt, val in self.socket_keepalive_options.items():
+                            sock.setsockopt(socket.SOL_TCP, opt, val)
+                except (OSError, TypeError):
+                    writer.close()
+                    raise
+
+    pool = ConnectionPool(
+        connection_class=_PreResolvedRedisConnection,
+        host=host,
+        port=port,
+        password=password,
+        decode_responses=True,
+        socket_timeout=2,
+        socket_connect_timeout=2,
+        retry_on_timeout=False,
+    )
+    return Redis.from_pool(pool)
+
+
 @app.on_event('startup')
 async def startup():
     global _pool, _engine
@@ -119,8 +190,7 @@ async def startup():
     pool_max = max(1, total_pool_max // workers)
     pool_min = min(2, pool_max)
     _pool = await asyncpg.create_pool(DB_DSN, min_size=pool_min, max_size=pool_max, command_timeout=3)
-    redis = Redis(host='traffic-redis', port=6379, password=os.environ['ACCESS_RATE_REDIS_PASSWORD'],
-        decode_responses=True, socket_timeout=2, socket_connect_timeout=2, retry_on_timeout=False)
+    redis = _create_redis_client('traffic-redis', 6379, os.environ['ACCESS_RATE_REDIS_PASSWORD'])
     _engine = AdmissionEngine(_pool, redis, os.environ['ACCESS_ADMIN_CIDRS'])
     await _engine.startup()
 
