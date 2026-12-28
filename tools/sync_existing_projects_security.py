@@ -60,6 +60,16 @@ SEC11_NGINX_ENV: tuple[tuple[str, str], ...] = REQUIRED_NGINX_ENV + (
 )
 RETIRED_SEC11_NGINX_ENV: tuple[str, ...] = ("POSTGRES_POOLER",)
 
+GOTRUE_DB_POOL_ENV_DEFAULTS: tuple[tuple[str, str], ...] = (
+    ("GOTRUE_DB_MAX_POOL_SIZE", "10"),
+    ("GOTRUE_DB_MAX_IDLE_POOL_SIZE", "2"),
+    ("GOTRUE_DB_CONN_MAX_IDLE_TIME", "0s"),
+    ("GOTRUE_DB_CONN_MAX_LIFETIME", "0s"),
+)
+GOTRUE_DB_POOL_COMPOSE_ENV: tuple[tuple[str, str], ...] = tuple(
+    (key, f"${{{key}:-{default}}}") for key, default in GOTRUE_DB_POOL_ENV_DEFAULTS
+)
+
 CANONICAL_PROJECT_NETWORKS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("project-gateways", ("    external: true", "    name: supabase-project-gateways")),
     ("storage-gateways", ("    external: true", "    name: supabase-storage-gateways")),
@@ -892,10 +902,10 @@ def _ensure_top_level_networks(
 def _upsert_env_text(env_text: str, updates: dict[str, str]) -> str:
     lines = env_text.splitlines(keepends=True)
     for key, val in updates.items():
-        pat = re.compile(rf"^[ \t]*{re.escape(key)}=")
+        pat = re.compile(rf"^[ \t]*(?:export[ \t]+)?{re.escape(key)}=")
         replaced = False
-        for i, line in enumerate(lines):
-            if pat.match(line):
+        for i in range(len(lines) - 1, -1, -1):
+            if pat.match(lines[i]):
                 lines[i] = f"{key}={val}\n"
                 replaced = True
                 break
@@ -917,7 +927,7 @@ def render_project_compose(
     segregate_networks: bool = False,
     migrate_db_credentials: bool = False,
 ) -> str:
-    """Surgically apply SEC-11 and T5 hardening while preserving per-project customizations."""
+    """Surgically apply SEC-11, T5, and GoTrue DB pool hardening while preserving per-project customizations."""
     del template_text, server_env, proj_env, proj_env_readable
     if not PROJECT_SLUG_RE.fullmatch(slug):
         raise ValueError(f"Invalid project slug: {slug}")
@@ -928,6 +938,7 @@ def render_project_compose(
 
     nginx_env = SEC11_NGINX_ENV if segregate_networks else REQUIRED_NGINX_ENV
     lines = _ensure_service_env_vars(lines, "nginx", nginx_env)
+    lines = _ensure_service_env_vars(lines, "auth", GOTRUE_DB_POOL_COMPOSE_ENV)
 
     if migrate_db_credentials:
         lines = _rewrite_service_db_credentials(
@@ -1396,6 +1407,18 @@ def plan_template_delta(
     return "merge", merged, f"customized; merged template delta since {commit[:10]}"
 
 
+def _render_compose_template(template_text: str, slug: str, proj_env: dict[str, str]) -> str:
+    rendered = template_text.replace("{{project_id}}", slug)
+    if "{{project_public_ref}}" in rendered:
+        public_ref = proj_env.get("PROJECT_PUBLIC_REF", "").strip()
+        if not public_ref:
+            raise RuntimeError(
+                f"Cannot render docker-compose.yml for {slug}: missing PROJECT_PUBLIC_REF"
+            )
+        rendered = rendered.replace("{{project_public_ref}}", public_ref)
+    return rendered
+
+
 def _render_dockerfile(text: str, slug: str, proj_dir: Path) -> str:
     rendered = text.replace("{{project_id}}", slug)
     if not (proj_dir / "nginx" / "public").is_dir():
@@ -1506,6 +1529,11 @@ def sync_projects(
         env_updates: dict[str, str] = {}
         env_missing_data_error: str | None = None
         db_credentials_to_provision: tuple[str, str, str] | None = None
+        if proj_readable:
+            for key, default_val in GOTRUE_DB_POOL_ENV_DEFAULTS:
+                if not proj_env.get(key, "").strip():
+                    env_updates[key] = default_val
+                    proj_env[key] = default_val
         if segregate_networks and proj_readable:
             subnet_allocator = _load_subnet_allocator(templates_dir)
             subnet = proj_env.get("PROJECT_INTERNAL_SUBNET", "").strip()
@@ -1572,18 +1600,28 @@ def sync_projects(
 
         existing_compose_text = existing_compose_bytes.decode("utf-8")
         compose_status, compose_base, compose_note = "preserved", existing_compose_text, ""
+        compose_missing_data_error: str | None = None
         if full:
-            compose_origins = [
-                (commit, text.replace("{{project_id}}", slug))
-                for commit, text in history.get("dockercomposetemplate", [])
-            ]
-            compose_status, merged, compose_note = plan_template_delta(
-                existing_compose_text,
-                compose_template_text.replace("{{project_id}}", slug),
-                compose_origins,
-            )
-            if merged is not None and compose_status in {"update", "merge"}:
-                compose_base = merged
+            compose_origins: list[tuple[str, str]] = []
+            for commit, text in history.get("dockercomposetemplate", []):
+                try:
+                    compose_origins.append((commit, _render_compose_template(text, slug, proj_env)))
+                except RuntimeError:
+                    continue
+            try:
+                rendered_compose_template = _render_compose_template(
+                    compose_template_text, slug, proj_env
+                )
+            except RuntimeError as exc:
+                compose_missing_data_error = str(exc)
+            else:
+                compose_status, merged, compose_note = plan_template_delta(
+                    existing_compose_text,
+                    rendered_compose_template,
+                    compose_origins,
+                )
+                if merged is not None and compose_status in {"update", "merge"}:
+                    compose_base = merged
 
         desired_compose_text = render_project_compose(
             compose_template_text,
@@ -1629,7 +1667,19 @@ def sync_projects(
                     "",
                 )
             )
-        if desired_compose_bytes != existing_compose_bytes or compose_blocked:
+        if compose_missing_data_error is not None:
+            rows.append(
+                (
+                    compose_path,
+                    "docker-compose.yml",
+                    "missing-data",
+                    existing_compose_bytes,
+                    existing_compose_bytes,
+                    compose_path.stat().st_mode & 0o777,
+                    compose_missing_data_error,
+                )
+            )
+        elif desired_compose_bytes != existing_compose_bytes or compose_blocked:
             plus, minus = _diff_counts(existing_compose_text, desired_compose_text)
             if compose_status in {"unchanged", "preserved"}:
                 compose_status = "edited"

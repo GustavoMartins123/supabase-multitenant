@@ -709,14 +709,14 @@ stream {
     }
 
     server {
-        listen 5432;
+        listen 5432 so_keepalive=on;
         allow ${PROJECT_INTERNAL_SUBNET};
         deny all;
         proxy_pass $stream_pooler_session_upstream;
     }
 
     server {
-        listen 6543;
+        listen 6543 so_keepalive=on;
         allow ${PROJECT_INTERNAL_SUBNET};
         deny all;
         proxy_pass $stream_pooler_transaction_upstream;
