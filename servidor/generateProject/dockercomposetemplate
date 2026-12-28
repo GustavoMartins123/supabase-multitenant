@@ -184,13 +184,14 @@ services:
     #   analytics:
     #     condition: service_healthy
     environment:
-      PGRST_DB_URI: postgres://${POSTGREST_DB_USER}.{{project_id}}:${POSTGREST_DB_PASSWORD:?defina POSTGREST_DB_PASSWORD no .env do projeto}@supabase-nginx-{{project_id}}:${POOLER_PROXY_PORT_SESSION}/${POSTGRES_DATABASE}
+      # Route PostgREST through Supavisor transaction pooling; disable prepared statements for safe multiplexing.
+      PGRST_DB_URI: postgres://${POSTGREST_DB_USER}.{{project_id}}:${POSTGREST_DB_PASSWORD:?defina POSTGREST_DB_PASSWORD no .env do projeto}@supabase-nginx-{{project_id}}:${POOLER_PROXY_PORT_TRANSACTION:-6543}/${POSTGRES_DATABASE}
       PGRST_DB_SCHEMA_CACHE_DURATION: ${PGRST_DB_SCHEMA_CACHE_DURATION}
       PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS}
       PGRST_DB_ANON_ROLE: ${PGRST_DB_ANON_ROLE}
       PGRST_JWT_SECRET: ${JWT_SECRET_PROJETO}
       PGRST_DB_USE_LEGACY_GUCS: ${PGRST_DB_USE_LEGACY_GUCS}
-      PGRST_DB_PREPARED_STATEMENTS: ${PGRST_DB_PREPARED_STATEMENTS}
+      PGRST_DB_PREPARED_STATEMENTS: "false"
       PGRST_APP_SETTINGS_JWT_SECRET: ${JWT_SECRET_PROJETO}
       PGRST_APP_SETTINGS_JWT_EXP: ${JWT_EXPIRY}
       PGRST_DB_MAX_ROWS: ${PGRST_DB_MAX_ROWS}

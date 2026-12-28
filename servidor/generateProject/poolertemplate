@@ -24,8 +24,8 @@ tenants = [
     "db_database" => System.get_env("POSTGRES_DATABASE"),
     "require_user" => false,
     "auth_query" => "SELECT * FROM pgbouncer.get_auth($1)",
-    "default_max_clients" => System.get_env("POOLER_MAX_CLIENT_CONN") || "100",
-    "default_pool_size" => System.get_env("POOLER_DEFAULT_POOL_SIZE") || "20",
+    "default_max_clients" => System.get_env("POOLER_TENANT_MAX_CLIENT_CONN") || "200",
+    "default_pool_size" => System.get_env("POOLER_DEFAULT_POOL_SIZE") || "15",
     "default_parameter_status" => %{"server_version" => version},
     "ssl_config" => %{
       "ssl" => false
@@ -35,7 +35,7 @@ tenants = [
         "db_user" => "pgbouncer",
         "db_password" => System.get_env("POSTGRES_PASSWORD") || raise("POSTGRES_PASSWORD não definido"),
         "mode_type" => System.get_env("POOLER_POOL_MODE") || "transaction",
-        "pool_size" => System.get_env("POOLER_DEFAULT_POOL_SIZE") || "20",
+        "pool_size" => System.get_env("POOLER_DEFAULT_POOL_SIZE") || "15",
         "is_manager" => true
       }
     ]

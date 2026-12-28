@@ -170,6 +170,10 @@ class GoTrueDbPoolAndKeepaliveTemplateTests(unittest.TestCase):
         auth_block = _service_block(compose, "auth")
         for key, default_val in EXPECTED_GOTRUE_DEFAULTS.items():
             self.assertIn(f"      {key}: ${{{key}:-{default_val}}}", auth_block)
+        self.assertIn("@supabase-nginx-{{project_id}}:${POOLER_PROXY_PORT_SESSION}/${POSTGRES_DATABASE}", auth_block)
+        rest_block = _service_block(compose, "rest")
+        self.assertIn("@supabase-nginx-{{project_id}}:${POOLER_PROXY_PORT_TRANSACTION:-6543}/${POSTGRES_DATABASE}", rest_block)
+        self.assertIn('      PGRST_DB_PREPARED_STATEMENTS: "false"', rest_block)
 
     def test_envtemplate_and_env_renderers_emit_and_preserve_gotrue_db_pool_vars(self) -> None:
         env_tpl = (GENERATE / ".envtemplate").read_text(encoding="utf-8")

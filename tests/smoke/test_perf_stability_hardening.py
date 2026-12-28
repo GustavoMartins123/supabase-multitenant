@@ -30,7 +30,7 @@ from app.tenant_pools import TenantPoolManager  # noqa: E402
 
 
 class MultitenantPerfHardeningTests(unittest.IsolatedAsyncioTestCase):
-    def test_perf01_option_a_session_mode_and_supavisor_pool_size(self) -> None:
+    def test_perf01_transaction_mode_for_rest_and_supavisor_pool_size(self) -> None:
         env_example = (SERVER / ".env.example").read_text(encoding="utf-8")
         project_compose = (SERVER / "generateProject/dockercomposetemplate").read_text(encoding="utf-8")
         project_nginx = (SERVER / "generateProject/nginxtemplate").read_text(encoding="utf-8")
@@ -38,9 +38,14 @@ class MultitenantPerfHardeningTests(unittest.IsolatedAsyncioTestCase):
         dup = (SERVER / "generateProject/lib/duplicate_project_impl.sh").read_text(encoding="utf-8")
 
         self.assertIn("POOLER_DEFAULT_POOL_SIZE=15", env_example)
-        # Option A: PostgREST stays on Session Mode (:5432 via nginx stream proxy)
+        self.assertIn("POOLER_TENANT_MAX_CLIENT_CONN=200", env_example)
+        # GoTrue stays on Session Mode (:5432); PostgREST uses Transaction Mode (:6543) without prepared statements.
         self.assertIn("POOLER_PROXY_PORT_SESSION: ${POOLER_PROXY_PORT_SESSION}", project_compose)
+        self.assertIn("@supabase-nginx-{{project_id}}:${POOLER_PROXY_PORT_SESSION}/${POSTGRES_DATABASE}", project_compose)
+        self.assertIn("@supabase-nginx-{{project_id}}:${POOLER_PROXY_PORT_TRANSACTION:-6543}/${POSTGRES_DATABASE}", project_compose)
+        self.assertIn('PGRST_DB_PREPARED_STATEMENTS: "false"', project_compose)
         self.assertIn("supabase-pooler:${POOLER_PROXY_PORT_SESSION}", project_nginx)
+        self.assertIn("supabase-pooler:${POOLER_PROXY_PORT_TRANSACTION}", project_nginx)
         self.assertIn("POOLER_DEFAULT_POOL_SIZE:-15", gen)
         self.assertIn("POOLER_DEFAULT_POOL_SIZE:-15", dup)
 

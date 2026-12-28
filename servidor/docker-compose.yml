@@ -102,9 +102,9 @@ services:
       - -c
       - superuser_reserved_connections=5
       - -c
-      - wal_buffers=128MB
+      - wal_buffers=-1
       - -c
-      - temp_buffers=64MB
+      - temp_buffers=8MB
       - -c
       - max_stack_depth=7MB
       - -c
@@ -118,7 +118,7 @@ services:
       - -c
       - wal_level=logical
       - -c
-      - default_statistics_target=500
+      - default_statistics_target=100
       - -c
       - random_page_cost=1.1
       - -c
@@ -156,9 +156,7 @@ services:
       - -c
       - autovacuum_analyze_scale_factor=0.05
       - -c
-      - archive_mode=on
-      - -c
-      - archive_timeout=3600
+      - archive_mode=${POSTGRES_ARCHIVE_MODE:-off}
       - -c
       - wal_keep_size=1GB
       - -c

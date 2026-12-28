@@ -60,9 +60,10 @@ class F02SharedPasswordScope(unittest.TestCase):
             template,
         )
         self.assertIn(
-            "${POSTGREST_DB_USER}.{{project_id}}:${POSTGREST_DB_PASSWORD:?defina POSTGREST_DB_PASSWORD no .env do projeto}@supabase-nginx-{{project_id}}:${POOLER_PROXY_PORT_SESSION}",
+            "${POSTGREST_DB_USER}.{{project_id}}:${POSTGREST_DB_PASSWORD:?defina POSTGREST_DB_PASSWORD no .env do projeto}@supabase-nginx-{{project_id}}:${POOLER_PROXY_PORT_TRANSACTION:-6543}",
             template,
         )
+        self.assertIn('PGRST_DB_PREPARED_STATEMENTS: "false"', template)
         self.assertNotIn("POSTGRES_PASSWORD", template)
         self.assertIn('default "supabase-pooler:${POOLER_PROXY_PORT_SESSION}";', nginx)
         self.assertIn('default "supabase-pooler:${POOLER_PROXY_PORT_TRANSACTION}";', nginx)

@@ -164,6 +164,24 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
   ALTER ROLE supabase_storage_admin IN DATABASE :"target_db" SET search_path = storage, public;
 EOSQL
 
+echo "Configurando timeouts diferenciados para roles publicas..."
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-'EOSQL'
+  DO $role_timeouts$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+      ALTER ROLE anon SET statement_timeout = '8s';
+      ALTER ROLE anon SET idle_in_transaction_session_timeout = '15s';
+      ALTER ROLE anon SET lock_timeout = '5s';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+      ALTER ROLE authenticated SET statement_timeout = '30s';
+      ALTER ROLE authenticated SET idle_in_transaction_session_timeout = '30s';
+      ALTER ROLE authenticated SET lock_timeout = '10s';
+    END IF;
+  END
+  $role_timeouts$;
+EOSQL
+
 echo "Transformando _supabase_template em um template de fato..."
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
   ALTER DATABASE _supabase_template WITH is_template = true;

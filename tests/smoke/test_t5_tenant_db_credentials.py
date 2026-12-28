@@ -76,7 +76,7 @@ class T5TemplateAndLifecycleContractTest(unittest.TestCase):
         self.assertIn(
             "PGRST_DB_URI: postgres://${POSTGREST_DB_USER}.{{project_id}}:"
             "${POSTGREST_DB_PASSWORD:?defina POSTGREST_DB_PASSWORD no .env do projeto}"
-            "@supabase-nginx-{{project_id}}:${POOLER_PROXY_PORT_SESSION}/${POSTGRES_DATABASE}",
+            "@supabase-nginx-{{project_id}}:${POOLER_PROXY_PORT_TRANSACTION:-6543}/${POSTGRES_DATABASE}",
             compose,
         )
 
