@@ -1099,6 +1099,41 @@ class PolicyDatabaseTests(unittest.IsolatedAsyncioTestCase):
             await self.owner.execute("ALTER TABLE realtime.messages OWNER TO supabase_realtime_admin")
             await self.admin.execute(f'DROP ROLE IF EXISTS "{rogue_role}"')
 
+        # Upstream supabase/realtime (v2.190+) grants anon/authenticated/service_role
+        # to supabase_realtime_admin WITH INHERIT FALSE. Provisioning must accept those
+        # exact non-inherited grants while preventing helper_role from inheriting or
+        # SET ROLE'ing into service_role, and still fail closed on INHERIT TRUE or any
+        # other membership.
+        helper_role = self.role.replace("tenant_meta_", "tenant_storage_policy_")
+        await self.admin.execute(
+            "GRANT anon, authenticated, service_role TO supabase_realtime_admin WITH INHERIT FALSE"
+        )
+        try:
+            await self.provision()
+            self.assertFalse(
+                await self.admin.fetchval(
+                    "SELECT pg_has_role($1, 'service_role', 'USAGE')", helper_role
+                )
+            )
+            self.assertFalse(
+                await self.admin.fetchval(
+                    "SELECT pg_has_role($1, 'supabase_realtime_admin', 'SET')", helper_role
+                )
+            )
+            await self.admin.execute("REVOKE service_role FROM supabase_realtime_admin")
+            await self.admin.execute(
+                "GRANT service_role TO supabase_realtime_admin WITH INHERIT TRUE"
+            )
+            with self.assertRaisesRegex(
+                asyncpg.RaiseError,
+                "Role supabase_realtime_admin has unexpected privileged attributes or memberships",
+            ):
+                await self.provision()
+        finally:
+            await self.admin.execute(
+                "REVOKE anon, authenticated, service_role FROM supabase_realtime_admin"
+            )
+
         # Unexpected parent membership granted to supabase_realtime_admin must fail closed.
         parent_probe = "parent_rt_" + uuid.uuid4().hex[:8]
         await self.admin.execute(f'CREATE ROLE "{parent_probe}" NOLOGIN')
