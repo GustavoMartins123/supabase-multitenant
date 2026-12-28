@@ -136,11 +136,7 @@ PLATFORM_SHARED_CPU_FLOOR_CENTI=(
     "deny-service:5"
 )
 
-PLATFORM_POSTGRES_CPU_FLOOR_CENTI=(
-    "small:545"
-    "medium:890"
-    "large:1035"
-)
+PLATFORM_POSTGRES_CPU_FLOOR_CENTI=890
 
 PLATFORM_SHARED_PIDS_BASELINE=(
     "analytics:92"
@@ -327,11 +323,7 @@ platform_shared_cpu_total_centi() {
 }
 
 platform_postgres_cpu_floor_centi() {
-    local profile="$1" entry
-    for entry in "${PLATFORM_POSTGRES_CPU_FLOOR_CENTI[@]}"; do
-        [ "${entry%%:*}" = "$profile" ] && { printf '%s' "${entry#*:}"; return 0; }
-    done
-    platform_capacity_error "perfil sem piso de CPU do Postgres: $profile"
+    printf '%s' "$PLATFORM_POSTGRES_CPU_FLOOR_CENTI"
 }
 
 platform_service_pids() {
@@ -499,7 +491,7 @@ platform_compute_capacity() {
     local root_env="$1"
     [ -f "$root_env" ] || { platform_capacity_error ".env raiz ausente: $root_env"; return 1; }
 
-    local reserve host_declared cpus_declared postgres_share work_mem_nodes profile
+    local reserve host_declared cpus_declared postgres_share work_mem_nodes
     reserve="$(platform_env_value PLATFORM_RESERVE_PERCENT "$root_env")"
     reserve="${reserve:-25}"
     host_declared="$(platform_env_value PLATFORM_HOST_MEMORY "$root_env")"
@@ -518,9 +510,6 @@ platform_compute_capacity() {
     disk_declared="$(platform_env_value PLATFORM_HOST_DISK "$root_env")"
     disk_declared="${disk_declared:-auto}"
     disk_path="$(dirname "$root_env")"
-    profile="$(platform_env_value PLATFORM_CAPACITY_PROFILE "$root_env")"
-    profile="${profile:-$(platform_env_value PROJECT_RESOURCE_PROFILE "$root_env")}"
-    profile="${profile:-medium}"
 
     reserve="$(platform_env_int "$reserve" 25 10 60)"
 
@@ -537,19 +526,15 @@ platform_compute_capacity() {
     PLATFORM_CAP_RESERVED_MIB=$(( PLATFORM_CAP_HOST_MIB * reserve / 100 ))
     PLATFORM_CAP_ALLOCATABLE_MIB=$(( PLATFORM_CAP_HOST_MIB - PLATFORM_CAP_RESERVED_MIB ))
 
-    local upper profile_mem
-    upper="$(printf '%s' "$profile" | tr '[:lower:]' '[:upper:]')"
-    profile_mem="$(platform_env_value "PROJECT_RES_${upper}_MEMORY" "$root_env")"
-    [ -n "$profile_mem" ] \
-        || { platform_capacity_error "PROJECT_RES_${upper}_MEMORY ausente no .env raiz"; return 1; }
-    local profile_mib
-    case "${profile_mem,,}" in
-        *g) profile_mib=$(( ${profile_mem%[gG]} * 1024 )) ;;
-        *m) profile_mib=${profile_mem%[mM]} ;;
-        *) platform_capacity_error "PROJECT_RES_${upper}_MEMORY invalido: $profile_mem"; return 1 ;;
+    local project_ref_mem project_mib
+    project_ref_mem="$(platform_env_value PLATFORM_PROJECT_REFERENCE_MEMORY "$root_env")"
+    project_ref_mem="${project_ref_mem:-1g}"
+    case "${project_ref_mem,,}" in
+        *g) project_mib=$(( ${project_ref_mem%[gG]} * 1024 )) ;;
+        *m) project_mib=${project_ref_mem%[mM]} ;;
+        *) platform_capacity_error "PLATFORM_PROJECT_REFERENCE_MEMORY invalido: $project_ref_mem"; return 1 ;;
     esac
-    PLATFORM_CAP_PROFILE="$profile"
-    PLATFORM_CAP_PROJECT_MIB="$profile_mib"
+    PLATFORM_CAP_PROJECT_MIB="$project_mib"
 
     local shared_base shared_increment
     shared_base="$(platform_shared_baseline_total "$reserve" "$PLATFORM_CAP_HOST_CPUS")"
@@ -574,14 +559,14 @@ platform_compute_capacity() {
             shared_total=$(( PLATFORM_CAP_ALLOCATABLE_MIB * 60 / 100 ))
             budget_for_rest=$(( PLATFORM_CAP_ALLOCATABLE_MIB - shared_total ))
             postgres_budget=$(( budget_for_rest * postgres_share / 100 ))
-            capacity_by_memory=$(( (budget_for_rest - postgres_budget) / profile_mib ))
+            capacity_by_memory=$(( (budget_for_rest - postgres_budget) / project_mib ))
             [ "$capacity_by_memory" -lt 0 ] && capacity_by_memory=0
             projects="$capacity_by_memory"
             [ "$projects" -lt 1 ] && projects=1
             break
         fi
         postgres_budget=$(( budget_for_rest * postgres_share / 100 ))
-        capacity_by_memory=$(( (budget_for_rest - postgres_budget) / profile_mib ))
+        capacity_by_memory=$(( (budget_for_rest - postgres_budget) / project_mib ))
         [ "$capacity_by_memory" -lt 0 ] && capacity_by_memory=0
         projects="$capacity_by_memory"
         [ "$projects" -eq "$previous" ] && break
@@ -672,7 +657,7 @@ platform_compute_capacity() {
     shared_cpu_centi="$(platform_shared_cpu_total_centi "$shared_cpu_budget_centi")" \
         || return 1
     postgres_cpu_centi=$(( allocatable_centi * postgres_share / 100 ))
-    PLATFORM_CAP_POSTGRES_CPU_FLOOR_CENTI="$(platform_postgres_cpu_floor_centi "$profile")" \
+    PLATFORM_CAP_POSTGRES_CPU_FLOOR_CENTI="$(platform_postgres_cpu_floor_centi)" \
         || return 1
     [ "$postgres_cpu_centi" -lt "$PLATFORM_CAP_POSTGRES_CPU_FLOOR_CENTI" ] \
         && postgres_cpu_centi="$PLATFORM_CAP_POSTGRES_CPU_FLOOR_CENTI"
@@ -680,9 +665,10 @@ platform_compute_capacity() {
     PLATFORM_CAP_SHARED_CPU_CENTI="$shared_cpu_centi"
     PLATFORM_CAP_POSTGRES_CPU_CENTI="$postgres_cpu_centi"
 
-    local profile_cpus profile_cpu_centi
-    profile_cpus="$(platform_env_value "PROJECT_RES_${upper}_CPUS" "$root_env")"
-    profile_cpu_centi=$(( ${profile_cpus%%.*} * 100 + 10#$(printf '%s' "${profile_cpus#*.}" | cut -c1-2) ))
+    local project_ref_cpus project_cpu_centi_ref
+    project_ref_cpus="$(platform_env_value PLATFORM_PROJECT_REFERENCE_CPUS "$root_env")"
+    project_ref_cpus="${project_ref_cpus:-2.00}"
+    project_cpu_centi_ref=$(( ${project_ref_cpus%%.*} * 100 + 10#$(printf '%s' "${project_ref_cpus#*.}" | cut -c1-2) ))
 
     project_cpu_centi=$(( allocatable_centi - shared_cpu_centi - postgres_cpu_centi ))
     [ "$project_cpu_centi" -lt 0 ] && project_cpu_centi=0
@@ -693,7 +679,7 @@ platform_compute_capacity() {
     cpu_max_oversubscribe="$(platform_env_int "$cpu_max_oversubscribe" 100 100 1000000)"
     PLATFORM_CAP_CPU_OVERSUBSCRIBE_MAX="$cpu_max_oversubscribe"
 
-    local implied_over=$(( PLATFORM_CAP_PROJECTS * profile_cpu_centi * 100 \
+    local implied_over=$(( PLATFORM_CAP_PROJECTS * project_cpu_centi_ref * 100 \
         / (project_cpu_centi > 0 ? project_cpu_centi : 1) ))
     [ "$implied_over" -lt 100 ] && implied_over=100
     PLATFORM_CAP_CPU_OVERSUBSCRIBE="$implied_over"
@@ -702,7 +688,7 @@ platform_compute_capacity() {
     else
         PLATFORM_CAP_CPU_FIT="sobrecomprometido (informativo)"
     fi
-    PLATFORM_CAP_BY_CPU=$(( project_cpu_centi * cpu_max_oversubscribe / 100 / profile_cpu_centi ))
+    PLATFORM_CAP_BY_CPU=$(( project_cpu_centi * cpu_max_oversubscribe / 100 / project_cpu_centi_ref ))
 
     PLATFORM_CAP_DISK_MIB="$(platform_detect_disk_mib "$disk_declared" "$disk_path" 2>/dev/null)" || true
     case "$PLATFORM_CAP_DISK_MIB" in
@@ -894,8 +880,8 @@ platform_capacity_report() {
     printf '  Reparticao do alocavel\n'
     printf '    camada compartilhada         %18s\n' "$(platform_format_mib "$PLATFORM_CAP_SHARED_TOTAL_MIB")"
     printf '    Postgres                     %18s\n' "$(platform_format_mib "$PLATFORM_CAP_POSTGRES_MIB")"
-    printf '    projetos (%2d x perfil %-6s) %18s\n\n' \
-        "$PLATFORM_CAP_PROJECTS" "$PLATFORM_CAP_PROFILE" \
+    printf '    projetos (%2d ref %-6s)     %18s\n\n' \
+        "$PLATFORM_CAP_PROJECTS" "$(platform_format_mib "$PLATFORM_CAP_PROJECT_MIB")" \
         "$(platform_format_mib "$(( PLATFORM_CAP_PROJECTS * PLATFORM_CAP_PROJECT_MIB ))")"
 
     printf '  Postgres derivado\n'

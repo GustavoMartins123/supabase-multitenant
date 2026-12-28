@@ -49,28 +49,9 @@ class KeyGenerationContractTest(unittest.TestCase):
         )
         compose = (GENERATE / "dockercomposetemplate").read_text(encoding="utf-8")
         references = set(re.findall(r"\$\{([A-Z][A-Z0-9_]*)", compose))
-        # Limites de recursos nao vivem em template: sao gravados no .env do
-        # projeto pelo helper lib/resource_profiles.sh (fail-closed ':?' no
-        # compose). Contrato dedicado em test_project_resource_limits_contract.py.
-        helper_managed = {
-            "PROJECT_MEM_LIMIT",
-            "PROJECT_CPUS",
-            "PROJECT_PIDS_LIMIT",
-        } | {"PROJECT_REST_GHC_MAX_HEAP"} | {
-            f"PROJECT_{service}_{suffix}"
-            for service in ("NGINX", "AUTH", "REST")
-            for suffix in ("MEM_LIMIT", "CPUS", "PIDS_LIMIT")
-        }
-        self.assertIn("PROJECT_RESOURCE_PROFILE", root_env)
-        self.assertFalse(
-            helper_managed & (root_env | project_env),
-            "limites resolvidos nao devem ter default em template raiz/projeto",
-        )
-        # A chave do mailer e derivada do segredo do host e gravada no .env do
-        # projeto por configure_mailer_templates.py (e pelo host agent).
         runtime_managed = {"MAILER_TEMPLATE_KEY"}
         self.assertEqual(
-            sorted(references - root_env - project_env - helper_managed - runtime_managed),
+            sorted(references - root_env - project_env - runtime_managed),
             [],
         )
 

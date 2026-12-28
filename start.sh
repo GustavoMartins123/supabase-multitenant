@@ -75,10 +75,6 @@ if [ -n "$agent_docker_config" ]; then
     [ -f "$agent_docker_config/config.json" ] || die "configuracao Docker do host-agent ausente."
     export DOCKER_CONFIG="$agent_docker_config"
 fi
-python3 "$ROOT_DIR/tools/configure_api_resource_profiles.py" \
-    --source "$ROOT_DIR/servidor/.env" \
-    --output "$ROOT_DIR/servidor/.resource-profiles.env" \
-    || die "falha ao gerar configuracao delimitada de perfis da Projects API."
 
 python3 "$ROOT_DIR/servidor/generateProject/functions_config.py" \
     --root "$ROOT_DIR/servidor" sync \
@@ -133,7 +129,7 @@ platform_compute_capacity "$ROOT_DIR/servidor/.env" >/dev/null
 if [ -n "${PLATFORM_CAP_DEGRADED:-}" ]; then
     echo "  AVISO: capacidade degradada - ${PLATFORM_CAP_DEGRADED}"
 fi
-echo "  referencia desta maquina: $PLATFORM_CAP_PROJECTS projetos no perfil $PLATFORM_CAP_PROFILE (apenas informativo; perfis sao tetos por projeto, nao reservas)"
+echo "  referencia desta maquina: $PLATFORM_CAP_PROJECTS projetos (apenas informativo)"
 
 SERVER_COMPOSE=(docker compose -f docker-compose.yml -f "$CAPACITY_SERVIDOR")
 desktop_wsl_host="$(sed -n 's/^DOCKER_DESKTOP_WSL_HOST=//p' .env)"

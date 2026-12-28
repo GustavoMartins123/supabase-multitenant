@@ -1,9 +1,9 @@
 """E2E opt-in da plataforma em instalacao descartavel dedicada.
 
 Cobre a matriz prioritaria da revisao arquitetural que os contratos estaticos
-nao conseguem: ciclo de vida real (create com perfil de recursos), isolamento
-fail-closed do gateway sem credencial e comportamento com o key-authorizer
-fora do ar. Requer acesso ao host da instalacao (docker) e as variaveis:
+nao conseguem: ciclo de vida real (create), isolamento fail-closed do gateway
+sem credencial e comportamento com o key-authorizer fora do ar. Requer acesso
+ao host da instalacao (docker) e as variaveis:
 
     RUN_PLATFORM_E2E=1
     SMOKE_API_URL=https://<ip>:9091        (gateway do Studio)
@@ -15,26 +15,11 @@ fora do ar. Requer acesso ao host da instalacao (docker) e as variaveis:
 from __future__ import annotations
 
 import os
-import pathlib
 import subprocess
 import time
 import unittest
 
 from tests.smoke.common import env_flag, request, wait_for_job
-
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-PROJECTS_DIR = ROOT / "servidor" / "projects"
-
-
-def _project_env(project: str) -> dict[str, str]:
-    values: dict[str, str] = {}
-    for line in (
-        (PROJECTS_DIR / project / ".env").read_text(encoding="utf-8").splitlines()
-    ):
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            values[key] = value
-    return values
 
 
 @unittest.skipUnless(
@@ -62,29 +47,20 @@ class PlatformLifecycleE2E(unittest.TestCase):
             except Exception:
                 pass
 
-    def _create(self, name: str, profile: str) -> None:
+    def _create(self, name: str) -> None:
         status, payload = request(
             "POST",
             f"{self.api_url}/api/projects",
-            payload={"name": name, "resource_profile": profile},
+            payload={"name": name},
         )
         self.assertIn(status, {200, 202}, payload)
         wait_for_job(self.api_url, payload["job_id"])
         self.projects.append(name)
 
-    def test_01_create_applies_resource_profile_to_project_env(self) -> None:
-        expected = {
-            "small": ("256m", "1.85", "128"),
-            "medium": ("1g", "2.00", "384"),
-        }
-        for index, (profile, (mem, cpus, pids)) in enumerate(expected.items()):
-            with self.subTest(profile=profile):
-                name = f"e2e{index}{self.suffix}"
-                self._create(name, profile)
-                env = _project_env(name)
-                self.assertEqual(env.get("PROJECT_MEM_LIMIT"), mem)
-                self.assertEqual(env.get("PROJECT_CPUS"), cpus)
-                self.assertEqual(env.get("PROJECT_PIDS_LIMIT"), pids)
+    def test_01_create_project(self) -> None:
+        name = f"e2e0{self.suffix}"
+        self._create(name)
+        self.assertIn(name, self.projects)
 
     def test_02_gateway_fails_closed_without_any_credential(self) -> None:
         target = self.projects[0]

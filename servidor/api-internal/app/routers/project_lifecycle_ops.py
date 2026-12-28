@@ -40,8 +40,6 @@ from app.project_settings import (
     _normalize_settings_updates,
     _read_env_whitelisted,
     _write_env_whitelisted,
-    resolve_resource_limits,
-    split_resource_directives,
 )
 from app.schemas import RecreateServices, UpdateSettings
 from app.validation import validate_project_ref
@@ -455,31 +453,9 @@ async def update_project_settings(
     if not env_path.exists():
         raise HTTPException(404, f"Arquivo .env não encontrado para o projeto '{project_ref}'")
 
-    had_profile_directive = "PROJECT_RESOURCE_PROFILE" in updates
-    updates, resolved_limits = split_resource_directives(
-        updates, current_env=_read_env_whitelisted(env_path)
-    )
-    if had_profile_directive:
-        resolved_limits = {
-            **resolve_resource_limits(updates["PROJECT_RESOURCE_PROFILE"]),
-            **resolved_limits,
-        }
-
     await configure_project(project_ref, functions_updates, request, pool)
-    if updates or resolved_limits:
-        _write_env_whitelisted(env_path, {**updates, **resolved_limits})
-
-    final_profile = (
-        resolved_limits.get("PROJECT_RESOURCE_PROFILE")
-        or updates.get("PROJECT_RESOURCE_PROFILE")
-        or project_row.get("resource_profile")
-    )
-    if final_profile and final_profile != project_row.get("resource_profile"):
-        await pool.execute(
-            "UPDATE projects SET resource_profile = $1 WHERE id = $2",
-            final_profile,
-            project_row["id"],
-        )
+    if updates:
+        _write_env_whitelisted(env_path, updates)
 
     affected = (_get_affected_services(list(updates.keys())) if updates else
                 _read_project_pending_settings(project_name).get("affected_services", []))

@@ -257,12 +257,6 @@ services:
       - ./.functions-runtime:/docker/.functions-runtime:rw
       - ./.functions-locks:/docker/.functions-locks:rw
       - ./.functions-tenants:/docker/.functions-tenants:ro
-      - type: bind
-        source: ./.resource-profiles.env
-        target: /docker/resource-profiles.env
-        read_only: true
-        bind:
-          create_host_path: false
   postgres-meta-global:
     container_name: postgres-meta-global
     image: servidor-postgres-meta:local

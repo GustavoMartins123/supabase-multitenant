@@ -98,8 +98,6 @@ def main() -> None:
     os.chown(server / 'volumes/storage/objects', 1000, 1000)
     (server / 'volumes/db/platform-capacity.conf').write_text('# disposable test\n')
     os.chmod(server / '.functions-tenants', 0o700)
-    run('python', str(root / 'tools/configure_api_resource_profiles.py'), '--source', str(env_file),
-        '--output', str(server / '.resource-profiles.env'))
     run('python', str(server / 'generateProject/functions_config.py'), '--root', str(server), 'init')
     services = ('db', 'realtime', 'supavisor', 'functions', 'storage', 'imgproxy', 'storage-data-plane', 'storage-vector-proxy')
     model = yaml.safe_load((server / 'docker-compose.yml').read_text())

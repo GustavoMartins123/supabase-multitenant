@@ -106,45 +106,6 @@ class EnvSettingField extends StatelessWidget {
             ),
           ),
         );
-      case EnvFieldType.select:
-        final options = kEnvSelectOptions[meta.key] ?? const {};
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            SizedBox(
-              width: 220,
-              child: DropdownButtonFormField<String>(
-                initialValue: options.containsKey(current) ? current : null,
-                isDense: true,
-                isExpanded: true,
-                dropdownColor: SupabaseColors.bg300,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: SupabaseColors.textPrimary,
-                ),
-                icon: const Icon(
-                  Icons.expand_more,
-                  size: 18,
-                  color: SupabaseColors.textMuted,
-                ),
-                decoration: _fieldDecoration(error),
-                items: options.entries
-                    .map((entry) => DropdownMenuItem(
-                          value: entry.key,
-                          child: Text(
-                            entry.value,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ))
-                    .toList(),
-                onChanged:
-                    enabled ? (v) => onChanged(v ?? '') : null,
-              ),
-            ),
-            if (error != null) _buildFieldError(error!),
-          ],
-        );
       case EnvFieldType.number:
         final isFileSize = meta.key == 'FILE_SIZE_LIMIT';
         final bytes = int.tryParse(current) ?? 0;
@@ -194,12 +155,7 @@ class EnvSettingField extends StatelessWidget {
         );
       case EnvFieldType.text:
         final formatters = <TextInputFormatter>[
-          if (meta.key == 'PROJECT_MEM_LIMIT')
-            FilteringTextInputFormatter.allow(RegExp(r'[0-9mMgG]'))
-          else if (meta.key == 'PROJECT_CPUS')
-            FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
-          else
-            FilteringTextInputFormatter.allow(RegExp(r'[a-z0-9_,]')),
+          FilteringTextInputFormatter.allow(RegExp(r'[a-z0-9_,]')),
         ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.end,

@@ -14,31 +14,25 @@ class NewProject {
   /// Returns a new [NewProject] instance.
   NewProject({
     required this.name,
-    this.resourceProfile = const NewProjectResourceProfileEnum._('medium'),
   });
 
   String name;
 
-  NewProjectResourceProfileEnum resourceProfile;
-
   @override
   bool operator ==(Object other) => identical(this, other) || other is NewProject &&
-    other.name == name &&
-    other.resourceProfile == resourceProfile;
+    other.name == name;
 
   @override
   int get hashCode =>
     // ignore: unnecessary_parenthesis
-    (name.hashCode) +
-    (resourceProfile.hashCode);
+    (name.hashCode);
 
   @override
-  String toString() => 'NewProject[name=$name, resourceProfile=$resourceProfile]';
+  String toString() => 'NewProject[name=$name]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
       json[r'name'] = this.name;
-      json[r'resource_profile'] = this.resourceProfile;
     return json;
   }
 
@@ -58,7 +52,6 @@ class NewProject {
 
       return NewProject(
         name: mapValueOfType<String>(json, r'name')!,
-        resourceProfile: json[r'resource_profile'] == null ? const NewProjectResourceProfileEnum._('medium') : (NewProjectResourceProfileEnum.fromJson(json[r'resource_profile']) ?? (throw const FormatException('Invalid NewProjectResourceProfileEnum'))),
       );
     }
     return null;
@@ -108,85 +101,6 @@ class NewProject {
   static const requiredKeys = <String>{
     'name',
   };
-}
-
-
-class NewProjectResourceProfileEnum {
-  /// Instantiate a new enum with the provided [value].
-  const NewProjectResourceProfileEnum._(this.value);
-
-  /// The underlying value of this enum member.
-  final String value;
-
-  @override
-  String toString() => value;
-
-  String toJson() => value;
-
-  static const small = NewProjectResourceProfileEnum._(r'small');
-  static const medium = NewProjectResourceProfileEnum._(r'medium');
-  static const large = NewProjectResourceProfileEnum._(r'large');
-  static const custom = NewProjectResourceProfileEnum._(r'custom');
-
-  /// List of all possible values in this [enum][NewProjectResourceProfileEnum].
-  static const values = <NewProjectResourceProfileEnum>[
-    small,
-    medium,
-    large,
-    custom,
-  ];
-
-  static NewProjectResourceProfileEnum? fromJson(dynamic value) => NewProjectResourceProfileEnumTypeTransformer().decode(value);
-
-  static List<NewProjectResourceProfileEnum> listFromJson(dynamic json, {bool growable = false,}) {
-    final result = <NewProjectResourceProfileEnum>[];
-    if (json is List && json.isNotEmpty) {
-      for (final row in json) {
-        final value = NewProjectResourceProfileEnum.fromJson(row);
-        if (value != null) {
-          result.add(value);
-        }
-      }
-    }
-    return result.toList(growable: growable);
-  }
-}
-
-/// Transformation class that can [encode] an instance of [NewProjectResourceProfileEnum] to String,
-/// and [decode] dynamic data back to [NewProjectResourceProfileEnum].
-class NewProjectResourceProfileEnumTypeTransformer {
-  factory NewProjectResourceProfileEnumTypeTransformer() => _instance ??= const NewProjectResourceProfileEnumTypeTransformer._();
-
-  const NewProjectResourceProfileEnumTypeTransformer._();
-
-  String encode(NewProjectResourceProfileEnum data) => data.value;
-
-  /// Decodes a [dynamic value][data] to a NewProjectResourceProfileEnum.
-  ///
-  /// If [allowNull] is true and the [dynamic value][data] cannot be decoded successfully,
-  /// then null is returned. However, if [allowNull] is false and the [dynamic value][data]
-  /// cannot be decoded successfully, then an [UnimplementedError] is thrown.
-  ///
-  /// The [allowNull] is very handy when an API changes and a new enum value is added or removed,
-  /// and users are still using an old app with the old code.
-  NewProjectResourceProfileEnum? decode(dynamic data, {bool allowNull = true}) {
-    if (data != null) {
-      switch (data) {
-        case r'small': return NewProjectResourceProfileEnum.small;
-        case r'medium': return NewProjectResourceProfileEnum.medium;
-        case r'large': return NewProjectResourceProfileEnum.large;
-        case r'custom': return NewProjectResourceProfileEnum.custom;
-        default:
-          if (!allowNull) {
-            throw ArgumentError('Unknown enum value to decode: $data');
-          }
-      }
-    }
-    return null;
-  }
-
-  /// Singleton [NewProjectResourceProfileEnumTypeTransformer] instance.
-  static NewProjectResourceProfileEnumTypeTransformer? _instance;
 }
 
 

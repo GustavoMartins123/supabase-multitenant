@@ -1760,23 +1760,6 @@
             "pattern": "^[a-z]{20}$",
             "title": "Original Public Ref",
             "type": "string"
-          },
-          "resource_profile": {
-            "anyOf": [
-              {
-                "enum": [
-                  "small",
-                  "medium",
-                  "large",
-                  "custom"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resource Profile"
           }
         },
         "required": [
@@ -2880,17 +2863,6 @@
         "properties": {
           "name": {
             "title": "Name",
-            "type": "string"
-          },
-          "resource_profile": {
-            "default": "medium",
-            "enum": [
-              "small",
-              "medium",
-              "large",
-              "custom"
-            ],
-            "title": "Resource Profile",
             "type": "string"
           }
         },

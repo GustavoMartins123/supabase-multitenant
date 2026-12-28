@@ -287,13 +287,12 @@ async def create_project(
             try:
                 await conn.execute(
                     """
-                    INSERT INTO projects(id, tenant_uuid, name, display_name, owner_id, resource_profile, public_ref)
-                    VALUES($1, $1, $2, $2, $3, $4, $5)
+                    INSERT INTO projects(id, tenant_uuid, name, display_name, owner_id, public_ref)
+                    VALUES($1, $1, $2, $2, $3, $4)
                     """,
                     project_id,
                     name,
                     auth_user["db_user_id"],
-                    body.resource_profile,
                     public_ref,
                 )
                 await conn.execute(
@@ -385,16 +384,15 @@ async def duplicate_project(
             try:
                 await conn.execute(
                     """
-                    INSERT INTO projects(id, tenant_uuid, name, display_name, owner_id,
-                                         resource_profile, public_ref)
-                    SELECT $1, $1, $2, $2, $3, resource_profile, $5
-                    FROM projects WHERE id = $4
+                    INSERT INTO projects(id, tenant_uuid, name, display_name, owner_id, public_ref)
+                    SELECT $1, $1, $2, $2, $3, $4
+                    FROM projects WHERE id = $5
                     """,
                     project_id,
                     new_name,
                     auth_user["db_user_id"],
-                    project_row["id"],
                     public_ref,
+                    project_row["id"],
                 )
 
                 await copy_project_access_policy(conn, project_row["id"], project_id, auth_user["db_user_id"])

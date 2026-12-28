@@ -281,7 +281,7 @@ def validate(root: Path, suffix: str, topology: str, values: dict[str, str], ben
     expect('anonymous', 'GET', '/api/projects', 401)
     basic = base64.b64encode(('p1_owner:' + credentials['owner']['password']).encode()).decode()
     expect('anonymous', 'GET', '/api/projects', 401, headers={'Authorization': 'Basic ' + basic})
-    job('owner', 'POST', '/api/projects', {'name': alpha, 'resource_profile': 'small'})
+    job('owner', 'POST', '/api/projects', {'name': alpha})
     print('PASS real browser -> Lua -> Traefik -> API -> signed host-agent create', flush=True)
     def projection(ref):
         env = environment(server / 'projects' / ref / '.env')
@@ -486,7 +486,7 @@ if(!response.ok){console.error(response.status+': '+await response.text());proce
     print('PASS API + signed agent duplicate / rename / JWT renewal / backup / restore', flush=True)
 
     api_inventory = json.loads(run('docker', 'inspect', 'projects-api'))[0]
-    assert {m['Destination'] for m in api_inventory['Mounts']} == {'/docker/projects', '/docker/push-certs', '/docker/resource-profiles.env', '/docker/app',
+    assert {m['Destination'] for m in api_inventory['Mounts']} == {'/docker/projects', '/docker/push-certs', '/docker/app',
         '/docker/.functions-studio', '/docker/.functions-runtime', '/docker/.functions-locks', '/docker/.functions-tenants',
         '/run/secrets/mailer/ADMIN_KEY', '/run/secrets/mailer/PUBLISH_KEY'}
     assert not any(e.startswith(('POSTGRES_PASSWORD=', 'SERVER_ADMIN_API_KEYS=', 'API_GATEWAY_TOKEN_PROJETO=')) for e in api_inventory['Config']['Env'])

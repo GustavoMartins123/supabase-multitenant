@@ -885,9 +885,6 @@ async def handle_create_project(ctx: CommandContext, project: str, args: dict[st
     gateway_token = args.get("gateway_token")
     if gateway_token:
         env["API_GATEWAY_TOKEN_PROJETO"] = str(gateway_token)
-    resource_profile = args.get("resource_profile")
-    if resource_profile:
-        env["PROJECT_RESOURCE_PROFILE_OVERRIDE"] = str(resource_profile)
     outcome, process = await _run_lifecycle_script(
         ctx,
         "generate_project.sh",
@@ -938,9 +935,6 @@ async def handle_duplicate_project(ctx: CommandContext, project: str, args: dict
     gateway_token = args.get("gateway_token")
     if gateway_token:
         env["API_GATEWAY_TOKEN_PROJETO"] = str(gateway_token)
-    resource_profile = args.get("resource_profile")
-    if resource_profile:
-        env["PROJECT_RESOURCE_PROFILE_OVERRIDE"] = str(resource_profile)
     outcome, _ = await _run_lifecycle_script(
         ctx,
         "duplicate_project.sh",

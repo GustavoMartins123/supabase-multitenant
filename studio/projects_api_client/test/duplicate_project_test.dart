@@ -31,11 +31,6 @@ void main() {
       // TODO
     });
 
-    // String resourceProfile
-    test('to test the property `resourceProfile`', () async {
-      // TODO
-    });
-
 
   });
 

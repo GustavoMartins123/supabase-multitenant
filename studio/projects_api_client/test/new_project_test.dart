@@ -21,11 +21,6 @@ void main() {
       // TODO
     });
 
-    // String resourceProfile (default value: 'medium')
-    test('to test the property `resourceProfile`', () async {
-      // TODO
-    });
-
 
   });
 

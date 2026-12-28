@@ -26,10 +26,8 @@ BASE_ENV = (
     "PLATFORM_WORK_MEM_NODES=2\n"
     "PLATFORM_HOST_DISK=500g\n"
     "PLATFORM_CPU_OVERSUBSCRIBE_MAX=300\n"
-    "PROJECT_RESOURCE_PROFILE=medium\n"
-    "PROJECT_RES_MEDIUM_MEMORY=1g\n"
-    "PROJECT_RES_MEDIUM_CPUS=2.00\n"
-    "PROJECT_RES_MEDIUM_PIDS=384\n"
+    "PLATFORM_PROJECT_REFERENCE_MEMORY=1g\n"
+    "PLATFORM_PROJECT_REFERENCE_CPUS=2.00\n"
 )
 
 
@@ -222,10 +220,8 @@ class DerivationContract(unittest.TestCase):
             "PLATFORM_HOST_CPUS=32\n"
             "PLATFORM_HOST_DISK=500g\n"
             "PLATFORM_CPU_OVERSUBSCRIBE_MAX=300\n"
-            "PROJECT_RESOURCE_PROFILE=small\n"
-            "PROJECT_RES_SMALL_MEMORY=256m\n"
-            "PROJECT_RES_SMALL_CPUS=1.85\n"
-            "PROJECT_RES_SMALL_PIDS=128\n"
+            "PLATFORM_PROJECT_REFERENCE_MEMORY=256m\n"
+            "PLATFORM_PROJECT_REFERENCE_CPUS=1.85\n"
         )
 
     def test_modest_host_fits_at_least_one_project(self) -> None:
@@ -251,10 +247,8 @@ class DerivationContract(unittest.TestCase):
             "PLATFORM_RESERVE_PERCENT=20\n"
             "PLATFORM_HOST_MEMORY=3g\n"
             "PLATFORM_HOST_CPUS=2\n"
-            "PROJECT_RESOURCE_PROFILE=large\n"
-            "PROJECT_RES_LARGE_MEMORY=4g\n"
-            "PROJECT_RES_LARGE_CPUS=3.00\n"
-            "PROJECT_RES_LARGE_PIDS=768\n"
+            "PLATFORM_PROJECT_REFERENCE_MEMORY=4g\n"
+            "PLATFORM_PROJECT_REFERENCE_CPUS=3.00\n"
         )
         values = compute(env)
         self.assertGreaterEqual(int(values["PLATFORM_CAP_PROJECTS"]), 1)
@@ -273,16 +267,17 @@ class DerivationContract(unittest.TestCase):
             int(values["PLATFORM_CAP_REPLICATION_SLOTS"]),
         )
 
-    def test_capacity_scales_with_the_project_profile(self) -> None:
+    def test_capacity_scales_with_the_reference_estimate(self) -> None:
         capable_env = BASE_ENV.replace(
             "PLATFORM_HOST_MEMORY=32g", "PLATFORM_HOST_MEMORY=64g"
         ).replace("PLATFORM_HOST_CPUS=16", "PLATFORM_HOST_CPUS=32")
         medium = compute(capable_env)
-        large_env = (
-            capable_env.replace(
-                "PROJECT_RESOURCE_PROFILE=medium", "PROJECT_RESOURCE_PROFILE=large"
-            )
-            + "PROJECT_RES_LARGE_MEMORY=4g\nPROJECT_RES_LARGE_CPUS=3.00\nPROJECT_RES_LARGE_PIDS=768\n"
+        large_env = capable_env.replace(
+            "PLATFORM_PROJECT_REFERENCE_MEMORY=1g",
+            "PLATFORM_PROJECT_REFERENCE_MEMORY=4g",
+        ).replace(
+            "PLATFORM_PROJECT_REFERENCE_CPUS=2.00",
+            "PLATFORM_PROJECT_REFERENCE_CPUS=3.00",
         )
         large = compute(large_env)
         self.assertLess(
@@ -646,10 +641,8 @@ class CpuContract(unittest.TestCase):
             "PLATFORM_POSTGRES_SHARE_PERCENT=50\n"
             "PLATFORM_WORK_MEM_NODES=2\n"
             "PLATFORM_HOST_DISK=500g\n"
-            "PROJECT_RESOURCE_PROFILE=medium\n"
-            "PROJECT_RES_MEDIUM_MEMORY=1g\n"
-            "PROJECT_RES_MEDIUM_CPUS=2.00\n"
-            "PROJECT_RES_MEDIUM_PIDS=384\n"
+            "PLATFORM_PROJECT_REFERENCE_MEMORY=1g\n"
+            "PLATFORM_PROJECT_REFERENCE_CPUS=2.00\n"
         )
         scarce = compute(scarce_env)
         self.assertGreaterEqual(int(scarce["PLATFORM_CAP_PROJECTS"]), 1)
@@ -720,10 +713,8 @@ class CpuContract(unittest.TestCase):
             "PLATFORM_HOST_CPUS=20\n"
             "PLATFORM_HOST_DISK=500g\n"
             "PLATFORM_CPU_OVERSUBSCRIBE_MAX=100\n"
-            "PROJECT_RESOURCE_PROFILE=small\n"
-            "PROJECT_RES_SMALL_MEMORY=256m\n"
-            "PROJECT_RES_SMALL_CPUS=1.85\n"
-            "PROJECT_RES_SMALL_PIDS=128\n"
+            "PLATFORM_PROJECT_REFERENCE_MEMORY=256m\n"
+            "PLATFORM_PROJECT_REFERENCE_CPUS=1.85\n"
         )
         for cores in (4, 20):
             with self.subTest(cores=cores):
@@ -767,32 +758,15 @@ class CpuContract(unittest.TestCase):
                 value = int(run_helper(f"platform_service_cpu_centi {service} 320"))
                 self.assertGreaterEqual(value, floor)
 
-    def test_postgres_cpu_floor_follows_the_project_profile(self) -> None:
-        profiles = {
-            "small": ("256m", "1.85", "128"),
-            "medium": ("1g", "2.00", "384"),
-            "large": ("4g", "3.00", "768"),
-        }
-        floors = []
-        for profile, (memory, cpus, pids) in profiles.items():
-            env = (
-                "PLATFORM_RESERVE_PERCENT=20\n"
-                "PLATFORM_HOST_MEMORY=64g\n"
-                "PLATFORM_HOST_CPUS=32\n"
-                "PLATFORM_HOST_DISK=500g\n"
-                "PLATFORM_CPU_OVERSUBSCRIBE_MAX=300\n"
-                f"PROJECT_RESOURCE_PROFILE={profile}\n"
-                f"PROJECT_RES_{profile.upper()}_MEMORY={memory}\n"
-                f"PROJECT_RES_{profile.upper()}_CPUS={cpus}\n"
-                f"PROJECT_RES_{profile.upper()}_PIDS={pids}\n"
-            )
-            values = compute(env)
-            floor = int(values["PLATFORM_CAP_POSTGRES_CPU_FLOOR_CENTI"])
-            floors.append(floor)
-            self.assertGreaterEqual(
-                int(values["PLATFORM_CAP_POSTGRES_CPU_CENTI"]), floor
-            )
-        self.assertEqual(floors, [545, 890, 1035])
+    def test_postgres_cpu_floor_is_fixed_scalar(self) -> None:
+        values = compute(BASE_ENV)
+        floor = int(values["PLATFORM_CAP_POSTGRES_CPU_FLOOR_CENTI"])
+        self.assertEqual(floor, 890)
+        self.assertGreaterEqual(
+            int(values["PLATFORM_CAP_POSTGRES_CPU_CENTI"]), floor
+        )
+        self.assertEqual(int(run_helper("platform_postgres_cpu_floor_centi")), 890)
+        self.assertNotIn("PLATFORM_CAP_PROFILE", values)
 
 
 class DiskContract(unittest.TestCase):

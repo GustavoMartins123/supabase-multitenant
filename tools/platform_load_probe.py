@@ -841,15 +841,6 @@ def service_result(
     return result, failures
 
 
-def configured_profile(root_env: dict[str, str], profile: str) -> dict:
-    prefix = f"PROJECT_RES_{profile.upper()}_"
-    return {
-        "memory": root_env.get(f"{prefix}MEMORY", ""),
-        "cpu": root_env.get(f"{prefix}CPUS", ""),
-        "pids": root_env.get(f"{prefix}PIDS", ""),
-    }
-
-
 def recommendations(services: list[dict], scope: str) -> dict:
     selected = [service for service in services if service["scope"] == scope]
     return {
@@ -1077,9 +1068,7 @@ def restart_targets(targets: dict[str, dict]) -> None:
 
 def print_report(report: dict) -> None:
     print(f"Ambiente: {report['root']}")
-    print(
-        f"Projeto: {report['project']} (configurado como {report['project_configured_profile']})"
-    )
+    print(f"Projeto: {report['project']}")
     if report["missing_services"]:
         print(f"Servicos ausentes: {', '.join(report['missing_services'])}")
     for profile in report["profiles"]:
@@ -1113,11 +1102,6 @@ def print_report(report: dict) -> None:
         print(
             f"Projeto recomendado: {project['memory_mib']} MiB, {project['cpu_cores']:.2f} CPU; "
             f"compartilhados: {shared['memory_mib']} MiB, {shared['cpu_cores']:.2f} CPU"
-        )
-        configured = profile["configured_profile"]
-        print(
-            f"Perfil atual no .env raiz: RAM={configured['memory'] or '-'}, "
-            f"CPU={configured['cpu'] or '-'}, PIDs={configured['pids'] or '-'}"
         )
         for failure in profile["failures"]:
             print(f"ALERTA: {failure}")
@@ -1182,7 +1166,6 @@ def main() -> int:
         targets, missing = build_targets(root, project)
         if args.restart:
             restart_targets(targets)
-        root_env = parse_env(root / "servidor" / ".env")
         project_env = parse_env(project_dir / ".env")
         profiles = list(LOAD_PROFILES) if args.profile == "all" else [args.profile]
         database = project_env.get("POSTGRES_DATABASE", "")
@@ -1219,7 +1202,6 @@ def main() -> int:
                     runs.append(run_result)
                     completed_runs += 1
                 result = aggregate_runs(profile, runs)
-                result["configured_profile"] = configured_profile(root_env, profile)
                 results.append(result)
         finally:
             if fixture_table:
@@ -1228,9 +1210,6 @@ def main() -> int:
             "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "root": str(root),
             "project": project,
-            "project_configured_profile": project_env.get(
-                "PROJECT_RESOURCE_PROFILE", "unknown"
-            ),
             "headroom_percent": args.headroom,
             "max_usage_percent": args.max_usage,
             "missing_services": missing,

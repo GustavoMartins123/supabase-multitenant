@@ -55,7 +55,7 @@ class RotationTest(unittest.TestCase):
             f"SITE_URL=https://api.example.test/{OLD}/verify-success.html\n"
             f"ADDITIONAL_REDIRECT_URLS=https://app.example/callback,https://api.example.test/{OLD}/verify-success.html\n"
             "S3_PROTOCOL_ACCESS_KEY_ID=keep-access\nS3_PROTOCOL_ACCESS_KEY_SECRET=keep-secret\n"
-            "PROJECT_RESOURCE_PROFILE=custom\nDISABLE_SIGNUP=true\n"
+            "DISABLE_SIGNUP=true\n"
         )
         (self.project / ".env").write_text(self.env)
         sync_project_generated_files(

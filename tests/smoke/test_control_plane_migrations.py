@@ -97,13 +97,14 @@ def _write_migrations(directory: pathlib.Path, names: dict[str, str]) -> None:
 
 
 class MigrationCatalogTest(unittest.TestCase):
-    def test_repository_catalog_is_a_contiguous_versioned_sequence(self) -> None:
+    def test_repository_catalog_is_an_ordered_unique_versioned_sequence(self) -> None:
         catalog = discover_migrations()
         self.assertGreaterEqual(len(catalog), 3)
-        self.assertEqual(
-            [migration.version for migration in catalog],
-            [f"{index:04d}" for index in range(1, len(catalog) + 1)],
-        )
+        versions = [migration.version for migration in catalog]
+        self.assertEqual(versions, sorted(versions))
+        self.assertEqual(len(versions), len(set(versions)))
+        self.assertNotIn("0005", versions)
+        self.assertNotIn("0006", versions)
         self.assertEqual(catalog[0].name, "control_plane_baseline")
         for migration in catalog:
             with self.subTest(migration=migration.label):
@@ -132,9 +133,10 @@ class MigrationCatalogTest(unittest.TestCase):
     def test_invalid_catalogs_are_rejected(self) -> None:
         cases = {
             "nome fora do padrao": {"baseline.sql": "SELECT 1;"},
-            "buraco na sequencia": {
+            "versao zero": {"0000_a.sql": "SELECT 1;"},
+            "versao duplicada": {
                 "0001_a.sql": "SELECT 1;",
-                "0003_b.sql": "SELECT 1;",
+                "0001_b.sql": "SELECT 1;",
             },
             "arquivo vazio": {"0001_a.sql": "   \n"},
         }
@@ -145,6 +147,19 @@ class MigrationCatalogTest(unittest.TestCase):
                     _write_migrations(directory, files)
                     with self.assertRaises(SchemaMigrationError):
                         discover_migrations(directory)
+
+    def test_catalog_allows_deleted_version_gaps(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            directory = pathlib.Path(raw)
+            _write_migrations(
+                directory,
+                {
+                    "0001_a.sql": "SELECT 1;",
+                    "0003_b.sql": "SELECT 1;",
+                },
+            )
+            catalog = discover_migrations(directory)
+            self.assertEqual([m.version for m in catalog], ["0001", "0003"])
 
     def test_empty_directory_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

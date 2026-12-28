@@ -60,15 +60,13 @@ class _ProjectListPageState extends ConsumerState<ProjectListPage>
         ),
       );
 
-  Future<void> _createAndWait(String name,
-      {String resourceProfile = 'medium'}) async {
+  Future<void> _createAndWait(String name) async {
     setState(() => _creating = true);
     _snack('Gerando… aguarde', SupabaseColors.info);
 
     try {
       final notifier = ref.read(projectListProvider.notifier);
-      final ok = await notifier.createProjectAndWait(name,
-          resourceProfile: resourceProfile);
+      final ok = await notifier.createProjectAndWait(name);
       if (!mounted) return;
       _snack(
         ok ? 'Projeto criado!' : 'Falhou ao criar',
@@ -305,16 +303,13 @@ class _ProjectListPageState extends ConsumerState<ProjectListPage>
                       onPressed: _creating || hasProjectCreationInFlight
                           ? null
                           : () async {
-                              final result = await showDialog<
-                                  ({String name, String resourceProfile})>(
+                              final result = await showDialog<String>(
                                 context: context,
                                 builder: (_) => const NewProjectDialog(),
                               );
                               if (!mounted) return;
-                              if (result != null &&
-                                  result.name.trim().isNotEmpty) {
-                                await _createAndWait(result.name.trim(),
-                                    resourceProfile: result.resourceProfile);
+                              if (result != null && result.trim().isNotEmpty) {
+                                await _createAndWait(result.trim());
                               }
                             },
                       icon: Icons.add,

@@ -14,16 +14,7 @@ class SettingMeta {
   });
 }
 
-enum EnvFieldType { toggle, number, text, select }
-
-const kEnvSelectOptions = <String, Map<String, String>>{
-  'PROJECT_RESOURCE_PROFILE': {
-    'small': 'Pequeno — 256 MB / 0,5 CPU / 128 PIDs no total',
-    'medium': 'Médio — 1 GB / 1,5 CPU / 384 PIDs no total',
-    'large': 'Grande — 4 GB / 3 CPUs / 768 PIDs no total',
-    'custom': 'Personalizado — capacidade própria abaixo',
-  },
-};
+enum EnvFieldType { toggle, number, text }
 
 const kEnvIntegerRanges = {
   'JWT_EXPIRY': (min: 60, max: 3153600000),
@@ -75,42 +66,6 @@ const kEnvSettings = [
         'Impede novos cadastros no projeto, mesmo com provedores habilitados',
     type: EnvFieldType.toggle,
     category: 'Autenticação',
-  ),
-  SettingMeta(
-    key: 'PROJECT_RESOURCE_PROFILE',
-    label: 'Perfil de Recursos',
-    description:
-        'Teto de CPU/memória/PIDs do projeto, rateado entre nginx, auth e rest; '
-        'aplicado ao recriar os serviços',
-    type: EnvFieldType.select,
-    category: 'Recursos',
-  ),
-  SettingMeta(
-    key: 'PROJECT_MEM_LIMIT',
-    label: 'Capacidade: Memória Total',
-    description:
-        'Ex.: 512m ou 2g. Salvar converte o projeto para o perfil '
-        'Personalizado e deriva o rateio entre os serviços',
-    type: EnvFieldType.text,
-    category: 'Recursos',
-  ),
-  SettingMeta(
-    key: 'PROJECT_CPUS',
-    label: 'Capacidade: CPUs Totais',
-    description:
-        'Ex.: 1.50 ou 3.00. Mínimo efetivo de 1.85 (pisos nginx/auth/rest); '
-        'o resto é rateado pelos mesmos pesos dos perfis',
-    type: EnvFieldType.text,
-    category: 'Recursos',
-  ),
-  SettingMeta(
-    key: 'PROJECT_PIDS_LIMIT',
-    label: 'Capacidade: PIDs por Serviço',
-    description:
-        'Teto de processos/threads aplicado a cada serviço do projeto '
-        '(mínimos garantidos por serviço)',
-    type: EnvFieldType.text,
-    category: 'Recursos',
   ),
   SettingMeta(
     key: 'ENABLE_EMAIL_SIGNUP',

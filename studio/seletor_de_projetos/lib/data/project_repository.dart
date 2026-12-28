@@ -162,22 +162,8 @@ class ProjectRepository {
     return projects;
   }
 
-  Future<Job> createProject(String name,
-      {String resourceProfile = 'medium'}) async {
-    final body = generated.NewProject(
-      name: name,
-      resourceProfile: switch (resourceProfile) {
-        'small' => generated.NewProjectResourceProfileEnum.small,
-        'medium' => generated.NewProjectResourceProfileEnum.medium,
-        'large' => generated.NewProjectResourceProfileEnum.large,
-        'custom' => generated.NewProjectResourceProfileEnum.custom,
-        _ => throw ArgumentError.value(
-            resourceProfile,
-            'resourceProfile',
-            'Use small, medium, large ou custom',
-          ),
-      },
-    );
+  Future<Job> createProject(String name) async {
+    final body = generated.NewProject(name: name);
     final response = await _client.post(
       Uri.parse('/api/projects'),
       headers: {'Content-Type': 'application/json'},
@@ -190,25 +176,12 @@ class ProjectRepository {
   Future<Job> duplicateProject(
     String originalName,
     String newName,
-    bool copyData, {
-    String? resourceProfile,
-  }) async {
+    bool copyData,
+  ) async {
     final body = generated.DuplicateProject(
       originalPublicRef: originalName,
       newName: newName,
       copyData: copyData,
-      resourceProfile: switch (resourceProfile) {
-        null => null,
-        'small' => generated.DuplicateProjectResourceProfileEnum.small,
-        'medium' => generated.DuplicateProjectResourceProfileEnum.medium,
-        'large' => generated.DuplicateProjectResourceProfileEnum.large,
-        'custom' => generated.DuplicateProjectResourceProfileEnum.custom,
-        _ => throw ArgumentError.value(
-            resourceProfile,
-            'resourceProfile',
-            'Use small, medium, large ou custom',
-          ),
-      },
     );
     final response = await _client.post(
       Uri.parse('/api/projects/duplicate'),

@@ -73,7 +73,6 @@ class _EnvSettingsSectionState extends ConsumerState<EnvSettingsSection> {
           .where((part) => part.isNotEmpty)
           .join(',');
     }
-    if (key == 'PROJECT_MEM_LIMIT') return value.trim().toLowerCase();
     return value.trim();
   }
 
@@ -120,26 +119,6 @@ class _EnvSettingsSectionState extends ConsumerState<EnvSettingsSection> {
           return 'Schema inválido: $schema.';
         }
       }
-    }
-
-    if (key == 'PROJECT_MEM_LIMIT') {
-      if (!RegExp(r'^\d+[mg]$').hasMatch(trimmed.toLowerCase())) {
-        return 'Use o formato 256m ou 1g.';
-      }
-      return null;
-    }
-    if (key == 'PROJECT_CPUS') {
-      if (!RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(trimmed)) {
-        return 'Use o formato 1.50 (máx. 2 casas).';
-      }
-      return null;
-    }
-    if (key == 'PROJECT_PIDS_LIMIT') {
-      final parsed = int.tryParse(trimmed);
-      if (parsed == null || parsed < 1) {
-        return 'Use um número inteiro maior que zero.';
-      }
-      return null;
     }
 
     return null;

@@ -225,32 +225,6 @@ Exemplos:
 
 A atualização de Storage envia `PATCH /tenants/<tenant_uuid>` e não reinicia o Storage ou imgproxy globais. A recriação do Nginx continua sendo um job idempotente quando sua configuração local muda.
 
-### Limites de recursos
-
-O perfil é o teto do **projeto inteiro**, não de cada container.
-`PROJECT_RESOURCE_PROFILE` (`small|medium|large`) nomeia um total no `.env`
-raiz. A memória é rateada em 1:2:5 para nginx:auth:rest. CPU primeiro reserva
-pisos de carga sustentada de 0,40/1,20/0,25 CPU e rateia a sobra em 1:4:1. PIDs usam
-pisos de segurança independentes de 128/256/512, em vez de dividir a referência
-total do projeto. Testes com login real por senha mostraram que `auth`, e nao
-`rest`, domina a CPU do tenant; PostgREST recebe a maior fatia de memoria.
-
-| Perfil | Total do projeto | nginx | auth | rest |
-| --- | --- | --- | --- | --- |
-| `small` | 256m / 1.85 / 128 | 32m / 0.40 / 128 | 64m / 1.20 / 256 | 160m / 0.25 / 512 |
-| `medium` | 1g / 2.00 / 384 | 128m / 0.42 / 384 | 256m / 1.30 / 384 | 640m / 0.28 / 512 |
-| `large` | 4g / 3.00 / 768 | 512m / 0.59 / 768 | 1024m / 1.96 / 768 | 2560m / 0.45 / 768 |
-
-Todo Compose de projeto renderizado fixa a fatia de cada serviço via
-interpolacao fail-closed (`${PROJECT_NGINX_MEM_LIMIT:?...}`,
-`${PROJECT_AUTH_CPUS:?...}`, ...): projeto sem limites no `.env` recusa o
-start. As fatias sao gravadas no `.env` do projeto em
-create/duplicate/rename/rotate-key. A edicao pela Projects API grava o perfil
-junto com as fatias e marca `auth/rest/nginx` como serviços afetados;
-instalacoes existentes usam `tools/migrate_project_resource_limits.py`, que
-delega ao mesmo helper. Quotas de database por tenant, statement_timeout
-default e quota de disco seguem pendentes.
-
 ## Pontos de restauração
 
 Um ponto de restauração captura **dados, não identidade**: o dump do database `_supabase_<project_ref>` (sem o schema `realtime`, que é capturado à parte como no duplicate) e o tar somente de `volumes/storage/objects/<tenant_uuid>/`. O `manifest.json` formato 2 inclui UUID, Storage tenant ID, layout, ref na época, versão do Postgres e as tabelas da publication do Realtime.

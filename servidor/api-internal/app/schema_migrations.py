@@ -126,11 +126,13 @@ def discover_migrations(
     versions = [migration.version for migration in migrations]
     if len(set(versions)) != len(versions):
         raise SchemaMigrationError("versoes de migration duplicadas")
-    expected = [f"{index:04d}" for index in range(1, len(migrations) + 1)]
-    if versions != expected:
+    if any(int(version) < 1 for version in versions):
         raise SchemaMigrationError(
-            "sequencia de migrations com buracos: "
-            f"esperado {expected[0]}..{expected[-1]}, encontrado {versions}"
+            f"versao de migration invalida (deve ser >= 0001): {versions}"
+        )
+    if versions != sorted(versions):
+        raise SchemaMigrationError(
+            f"sequencia de migrations fora de ordem: {versions}"
         )
     return tuple(migrations)
 

@@ -194,10 +194,6 @@ async def _provision_and_store_keys(job_id: str, project_name: str, user: uuid.U
             project_name=project_name,
             created_by=user,
         )
-        resource_profile = await pool.fetchval(
-            "SELECT resource_profile FROM projects WHERE id = $1",
-            project_uuid,
-        )
 
         gateway_token = secrets.token_hex(32)
         async with pool.acquire() as conn:
@@ -222,7 +218,6 @@ async def _provision_and_store_keys(job_id: str, project_name: str, user: uuid.U
                 "recover_stale": recover_stale,
                 "stale_tenant_uuids": stale_tenant_uuids,
                 "gateway_token": gateway_token,
-                "resource_profile": resource_profile,
             },
             reuse_terminal=True,
             on_progress=_job_progress_mirror(job_id, start_progress=5, end_progress=70),
@@ -431,11 +426,6 @@ async def _duplicate_and_store_keys(
             raise ProjectIdentityError("projects.id do job mudou durante duplicacao")
         public_ref = await get_provisioning_public_ref(pool, job_id)
 
-        resource_profile = await pool.fetchval(
-            "SELECT resource_profile FROM projects WHERE id = $1",
-            project_uuid,
-        )
-
         gateway_token = secrets.token_hex(32)
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -462,7 +452,6 @@ async def _duplicate_and_store_keys(
                 "tenant_uuid": str(tenant_uuid),
                 "public_ref": public_ref,
                 "gateway_token": gateway_token,
-                "resource_profile": resource_profile,
             },
             reuse_terminal=True,
             on_progress=_job_progress_mirror(job_id, start_progress=5, end_progress=70),

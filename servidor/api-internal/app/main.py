@@ -66,8 +66,6 @@ from app.project_settings import (
     _read_env_whitelisted,
     _write_env_whitelisted,
     get_project_file_size_limit,
-    resolve_resource_limits,
-    split_resource_directives,
 )
 from app.project_env_secrets import (
     PROJECTS_ROOT,

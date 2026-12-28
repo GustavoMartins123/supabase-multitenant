@@ -15,10 +15,6 @@ services:
       dockerfile: Dockerfile
     container_name: supabase-nginx-{{project_id}}
     restart: unless-stopped
-    mem_limit: ${PROJECT_NGINX_MEM_LIMIT:?defina PROJECT_NGINX_MEM_LIMIT no .env do projeto}
-    memswap_limit: ${PROJECT_NGINX_MEM_LIMIT:?defina PROJECT_NGINX_MEM_LIMIT no .env do projeto}
-    cpus: ${PROJECT_NGINX_CPUS:?defina PROJECT_NGINX_CPUS no .env do projeto}
-    pids_limit: ${PROJECT_NGINX_PIDS_LIMIT:?defina PROJECT_NGINX_PIDS_LIMIT no .env do projeto}
     logging: *vector-logging
     environment:
       FILE_SIZE_LIMIT: ${FILE_SIZE_LIMIT}
@@ -60,10 +56,6 @@ services:
     container_name: supabase-auth-{{project_id}}
     image: ${AUTH_IMAGE}
     restart: unless-stopped
-    mem_limit: ${PROJECT_AUTH_MEM_LIMIT:?defina PROJECT_AUTH_MEM_LIMIT no .env do projeto}
-    memswap_limit: ${PROJECT_AUTH_MEM_LIMIT:?defina PROJECT_AUTH_MEM_LIMIT no .env do projeto}
-    cpus: ${PROJECT_AUTH_CPUS:?defina PROJECT_AUTH_CPUS no .env do projeto}
-    pids_limit: ${PROJECT_AUTH_PIDS_LIMIT:?defina PROJECT_AUTH_PIDS_LIMIT no .env do projeto}
     logging: *vector-logging
     depends_on:
       nginx:
@@ -175,10 +167,6 @@ services:
     container_name: supabase-rest-{{project_id}}
     image: ${POSTGREST_IMAGE}
     restart: unless-stopped
-    mem_limit: ${PROJECT_REST_MEM_LIMIT:?defina PROJECT_REST_MEM_LIMIT no .env do projeto}
-    memswap_limit: ${PROJECT_REST_MEM_LIMIT:?defina PROJECT_REST_MEM_LIMIT no .env do projeto}
-    cpus: ${PROJECT_REST_CPUS:?defina PROJECT_REST_CPUS no .env do projeto}
-    pids_limit: ${PROJECT_REST_PIDS_LIMIT:?defina PROJECT_REST_PIDS_LIMIT no .env do projeto}
     logging: *vector-logging
     depends_on:
       nginx:
@@ -202,7 +190,6 @@ services:
       PGRST_APP_SETTINGS_JWT_SECRET: ${JWT_SECRET_PROJETO}
       PGRST_APP_SETTINGS_JWT_EXP: ${JWT_EXPIRY}
       PGRST_DB_MAX_ROWS: ${PGRST_DB_MAX_ROWS}
-      GHCRTS: -c -M${PROJECT_REST_GHC_MAX_HEAP:?defina PROJECT_REST_GHC_MAX_HEAP no .env do projeto}
       PGRST_DB_POOL: ${PGRST_DB_POOL}
       PGRST_DB_POOL_TIMEOUT: ${PGRST_DB_POOL_TIMEOUT}
       PGRST_DB_POOL_ACQUISITION_TIMEOUT: ${PGRST_DB_POOL_ACQUISITION_TIMEOUT}

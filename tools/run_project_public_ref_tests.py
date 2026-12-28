@@ -26,8 +26,8 @@ STUDIO_CONTRACT_TESTS = (
 )
 ISOLATED_CONTRACT_TESTS = (
     "test_client_configuration",
-    "test_resource_profile_contract", "test_key_generation_contract",
-    "test_project_resource_limits_contract", "test_reserved_route_names_contract",
+    "test_tenant_reader_and_recovery_contract", "test_key_generation_contract",
+    "test_reserved_route_names_contract",
     "test_functions_projection_contract", "test_shared_storage_architecture_contract",
     "test_project_telemetry", "test_jobs_contract",
 )

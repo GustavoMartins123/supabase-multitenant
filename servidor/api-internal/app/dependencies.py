@@ -167,7 +167,7 @@ async def get_project_row(
                automatic_key_rotation_enabled,
                automatic_key_rotation_blocked_at,
                automatic_key_rotation_last_error,
-               opaque_gateway_ready_at, resource_profile
+               opaque_gateway_ready_at
         FROM projects WHERE name = $1
         """ + (" FOR UPDATE" if for_update else ""),
         project_name,

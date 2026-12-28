@@ -84,7 +84,6 @@ class FakeConn:
                 "automatic_key_rotation_blocked_at": None,
                 "automatic_key_rotation_last_error": None,
                 "opaque_gateway_ready_at": None,
-                "resource_profile": "medium",
             }
         if "opaque_keys_prepared_at" in query:
             return dict(self.state)

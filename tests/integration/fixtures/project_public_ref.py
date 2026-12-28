@@ -125,17 +125,16 @@ async def main() -> None:
         created_id, clone_id = uuid.uuid4(), uuid.uuid4()
         await conn.execute(
             project_insert_sql("create_project"),
-            created_id, "created_project", user_id, "medium", created_ref,
+            created_id, "created_project", user_id, created_ref,
         )
         await conn.execute(
             project_insert_sql("duplicate_project"),
-            clone_id, "cloned_project", user_id, source["id"], cloned_ref,
+            clone_id, "cloned_project", user_id, cloned_ref, source["id"],
         )
         created = await resolve_public_project(conn, created_ref)
         cloned = await resolve_public_project(conn, cloned_ref)
         assert created["id"] == created_id and created["tenant_uuid"] == created_id
         assert cloned["id"] == clone_id and cloned["tenant_uuid"] == clone_id
-        assert cloned["resource_profile"] == source["resource_profile"]
         assert created["display_name"] == "created_project"
         assert cloned["display_name"] == "cloned_project"
         for invalid_name in (None, "", "   ", "a" * 81):

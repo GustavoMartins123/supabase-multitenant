@@ -2,15 +2,6 @@ import 'package:projects_api_client/api.dart';
 import 'package:test/test.dart';
 
 void main() {
-  test('resource profile default applies only to an absent field', () {
-    expect(NewProject.fromJson({'name': 'project'})!.resourceProfile,
-        NewProjectResourceProfileEnum.medium);
-    expect(
-        () => NewProject.fromJson(
-            {'name': 'project', 'resource_profile': 'unknown'}),
-        throwsFormatException);
-  });
-
   test('member role default does not replace an invalid role', () {
     expect(() => AddMember.fromJson({'user_id': 'user', 'role': 'unknown'}),
         throwsFormatException);

@@ -42,7 +42,7 @@ async def resolve_public_project(
                automatic_key_rotation_enabled,
                automatic_key_rotation_blocked_at,
                automatic_key_rotation_last_error,
-               opaque_gateway_ready_at, resource_profile
+               opaque_gateway_ready_at
         FROM projects WHERE public_ref = $1
         """ + (" FOR UPDATE" if for_update else ""),
         public_ref,

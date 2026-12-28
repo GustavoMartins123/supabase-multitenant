@@ -42,26 +42,25 @@ class ProjectListNotifier extends AsyncNotifier<List<Map<String, dynamic>>> {
     }
   }
 
-  Future<bool> createProjectAndWait(String name, {String resourceProfile = 'medium'}) async {
+  Future<bool> createProjectAndWait(String name) async {
     final rep = ref.read(projectRepositoryProvider);
     return _submitAndTrack(
       project: name,
       action: 'create',
-      submit: () => rep.createProject(name, resourceProfile: resourceProfile),
+      submit: () => rep.createProject(name),
     );
   }
 
   Future<bool> duplicateProjectAndWait(
     String originalName,
     String newName,
-    bool copyData, {
-    String resourceProfile = 'medium',
-  }) async {
+    bool copyData,
+  ) async {
     final rep = ref.read(projectRepositoryProvider);
     return _submitAndTrack(
       project: newName,
       action: 'duplicate',
-      submit: () => rep.duplicateProject(originalName, newName, copyData, resourceProfile: resourceProfile),
+      submit: () => rep.duplicateProject(originalName, newName, copyData),
     );
   }
 
