@@ -42,7 +42,7 @@ start_studio() {
     if [ ! -f "$studio_env" ] && [ -f "$ROOT_DIR/servidor/.env" ]; then
         studio_env="$ROOT_DIR/servidor/.env"
     fi
-    if [ "$DEPLOYMENT_PROFILE" = "split-node-studio" ]; then
+    if [ "${DEPLOYMENT_PROFILE:-single-node}" = "split-node-studio" ]; then
         # shellcheck disable=SC1091
         source "$ROOT_DIR/servidor/generateProject/lib/platform_capacity.sh"
         platform_render_compose_override "$studio_env" studio "$ROOT_DIR/studio/docker-compose.capacity.yml" \

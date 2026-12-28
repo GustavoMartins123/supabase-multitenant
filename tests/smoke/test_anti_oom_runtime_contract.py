@@ -58,6 +58,44 @@ def run_bash(script: str) -> str:
     return result.stdout
 
 
+def run_posix_sh(script: str) -> str:
+    if sys.platform == "win32":
+        wsl = shutil.which("wsl")
+        if not wsl:
+            raise AssertionError("wsl is required on Windows to run POSIX sh scripts")
+        cmd = [wsl, "sh", "-eu", "-c", script]
+    else:
+        sh = shutil.which("sh") or "/bin/sh"
+        cmd = [sh, "-eu", "-c", script]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise AssertionError(result.stderr.strip() or result.stdout.strip())
+    return result.stdout
+
+
+def extract_dynamic_redis_maxmemory_fn(text: str) -> str:
+    match = re.search(r"(?ms)^detect_maxmemory_mib\(\)\s*\{.*?^\}", text)
+    if match is None:
+        raise AssertionError("detect_maxmemory_mib() missing from dynamic Redis startup script")
+    return match.group(0)
+
+
+def assert_printf_binds_maxmemory_var(test: unittest.TestCase, text: str) -> None:
+    test.assertRegex(text, r'(?m)^maxmemory_mib="\$\(detect_maxmemory_mib\)"$')
+    printf_match = re.search(r"(?m)^printf\s+'([^']+)'\s+(.*?)\s*>\s*/tmp/traffic\.conf$", text)
+    test.assertIsNotNone(printf_match, "traffic.conf printf invocation missing")
+    fmt, raw_args = printf_match.groups()
+    args = re.findall(r'"[^"]+"|\S+', raw_args)
+    specs = list(re.finditer(r"%[sd]", fmt))
+    test.assertEqual(len(specs), len(args), "printf format specifiers and arguments mismatch")
+    maxmemory_match = re.search(r"maxmemory %smb\\n", fmt)
+    test.assertIsNotNone(maxmemory_match, "maxmemory %smb directive missing from traffic.conf")
+    spec_index = next(
+        idx for idx, spec in enumerate(specs) if spec.start() == maxmemory_match.start() + len("maxmemory ")
+    )
+    test.assertEqual(args[spec_index], '"$maxmemory_mib"')
+
+
 class AntiOomComposeContractTest(unittest.TestCase):
     def setUp(self) -> None:
         self.composes = {name: load_yaml(path) for name, path in COMPOSE_FILES.items()}
@@ -82,13 +120,67 @@ class AntiOomComposeContractTest(unittest.TestCase):
             ("redis-sessions", redis_sessions, ROOT / "studio/redis/start-sessions.sh"),
         ):
             with self.subTest(service=name):
-                match = re.search(r"maxmemory\s+(\d+)mb", start_script.read_text(encoding="utf-8"))
-                self.assertIsNotNone(match)
-                maxmemory_mib = int(match.group(1))
+                text = start_script.read_text(encoding="utf-8")
                 mem_mib = parse_mib(spec["mem_limit"])
                 swap_mib = parse_mib(spec["memswap_limit"])
-                self.assertGreaterEqual(mem_mib, maxmemory_mib * 2)
-                self.assertGreater(swap_mib, mem_mib)
+                self.assertGreaterEqual(swap_mib, mem_mib * 2)
+                match = re.search(r"maxmemory\s+(\d+)mb", text)
+                if match is not None:
+                    maxmemory_mib = int(match.group(1))
+                    self.assertGreater(maxmemory_mib, 0)
+                    self.assertGreaterEqual(mem_mib, maxmemory_mib * 2)
+                    continue
+
+                assert_printf_binds_maxmemory_var(self, text)
+                env_override = (spec.get("environment") or {}).get("TRAFFIC_REDIS_MAXMEMORY_MIB")
+                if env_override is not None:
+                    self.fail(f"{name} unexpectedly hardcodes TRAFFIC_REDIS_MAXMEMORY_MIB={env_override}")
+                fn_source = extract_dynamic_redis_maxmemory_fn(text)
+                for path in (
+                    "/sys/fs/cgroup/memory.max",
+                    "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+                    "/proc/meminfo",
+                ):
+                    self.assertIn(path, fn_source)
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmpdir = pathlib.Path(tmp)
+                    v2_max = tmpdir / "memory.max"
+                    v1_limit = tmpdir / "memory.limit_in_bytes"
+                    meminfo = tmpdir / "meminfo"
+                    patched_fn = (
+                        fn_source.replace("/sys/fs/cgroup/memory.max", to_posix_path(v2_max))
+                        .replace("/sys/fs/cgroup/memory/memory.limit_in_bytes", to_posix_path(v1_limit))
+                        .replace("/proc/meminfo", to_posix_path(meminfo))
+                    )
+                    host_mib = max(mem_mib * 8, 16384)
+                    meminfo.write_text(f"MemTotal: {host_mib * 1024} kB\n", encoding="utf-8")
+                    for limit_mib in sorted({256, 512, mem_mib, 1024, 4096}):
+                        v2_max.write_text(f"{limit_mib * 1048576}\n", encoding="utf-8")
+                        if v1_limit.exists():
+                            v1_limit.unlink()
+                        actual = int(
+                            run_posix_sh(f"unset TRAFFIC_REDIS_MAXMEMORY_MIB\n{patched_fn}\ndetect_maxmemory_mib").strip()
+                        )
+                        self.assertGreater(actual, 0)
+                        self.assertGreaterEqual(limit_mib, actual * 2)
+
+                    v2_max.unlink()
+                    v1_limit.write_text(f"{mem_mib * 1048576}\n", encoding="utf-8")
+                    v1_actual = int(
+                        run_posix_sh(f"unset TRAFFIC_REDIS_MAXMEMORY_MIB\n{patched_fn}\ndetect_maxmemory_mib").strip()
+                    )
+                    self.assertGreater(v1_actual, 0)
+                    self.assertGreaterEqual(mem_mib, v1_actual * 2)
+
+                    v1_limit.unlink()
+                    v2_max.write_text("max\n", encoding="utf-8")
+                    meminfo.write_text(f"MemTotal: {mem_mib * 1024} kB\n", encoding="utf-8")
+                    fallback_actual = int(
+                        run_posix_sh(f"unset TRAFFIC_REDIS_MAXMEMORY_MIB\n{patched_fn}\ndetect_maxmemory_mib").strip()
+                    )
+                    self.assertGreater(fallback_actual, 0)
+                    self.assertGreaterEqual(mem_mib, fallback_actual * 2)
 
     def test_critical_and_proxy_services_drop_tiny_base_caps(self) -> None:
         self.assertNotIn("mem_limit", self.composes["api"]["services"]["client-configuration"])

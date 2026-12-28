@@ -6,6 +6,7 @@ POSTGRES_DATABASE=_supabase_{{project_id}}
 PROJECT_ROOT="{{project_root}}"
 
 AUTH_IMAGE=supabase/gotrue:v2.199.0
+AUTH_GOMEMLIMIT=
 GOTRUE_API_HOST=0.0.0.0
 GOTRUE_API_PORT=9999
 GOTRUE_DB_DRIVER=postgres
