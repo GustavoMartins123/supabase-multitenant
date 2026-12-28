@@ -12,6 +12,7 @@ services:
   traefik-config-watcher:
     image: python:3.12.16-alpine3.25
     container_name: supabase-traefik-config-watcher
+    oom_score_adj: 0
     restart: unless-stopped
     logging: *vector-logging
     command:
@@ -54,6 +55,7 @@ services:
 
   traefik:
     image: traefik:v3.8.2
+    oom_score_adj: -500
     working_dir: /
     ports:
       - "${TRAEFIK_HTTP_PORT}:80"
@@ -80,6 +82,7 @@ services:
 
   geoip-api:
     build: ./geoip
+    oom_score_adj: 0
     volumes:
       - ./geoip:/data:ro
     networks:
@@ -90,6 +93,7 @@ services:
   deny-service:
     image: nginx/nginx-unprivileged:1.31.11-alpine3.24-slim
     container_name: traefik-deny-service
+    oom_score_adj: 0
     networks:
       - rede-supabase
     volumes:

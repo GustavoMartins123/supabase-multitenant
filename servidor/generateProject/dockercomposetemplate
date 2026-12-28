@@ -14,6 +14,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: supabase-nginx-{{project_id}}
+    oom_score_adj: 300
     restart: unless-stopped
     logging: *vector-logging
     environment:
@@ -54,6 +55,7 @@ services:
       - project-internal
   auth:
     container_name: supabase-auth-{{project_id}}
+    oom_score_adj: 300
     image: ${AUTH_IMAGE}
     restart: unless-stopped
     logging: *vector-logging
@@ -83,6 +85,7 @@ services:
       GOTRUE_API_HOST: ${GOTRUE_API_HOST}
       GOTRUE_API_PORT: ${GOTRUE_API_PORT}
       API_EXTERNAL_URL: ${API_EXTERNAL_URL}
+      GOMEMLIMIT: ${AUTH_GOMEMLIMIT:-}
 
       GOTRUE_DB_DRIVER: ${GOTRUE_DB_DRIVER}
       GOTRUE_DB_DATABASE_URL: postgres://${AUTH_DB_USER}.{{project_id}}:${AUTH_DB_PASSWORD:?defina AUTH_DB_PASSWORD no .env do projeto}@supabase-nginx-{{project_id}}:${POOLER_PROXY_PORT_SESSION}/${POSTGRES_DATABASE}
@@ -165,6 +168,7 @@ services:
 
   rest:
     container_name: supabase-rest-{{project_id}}
+    oom_score_adj: 300
     image: ${POSTGREST_IMAGE}
     restart: unless-stopped
     logging: *vector-logging
@@ -193,6 +197,7 @@ services:
       PGRST_DB_POOL: ${PGRST_DB_POOL}
       PGRST_DB_POOL_TIMEOUT: ${PGRST_DB_POOL_TIMEOUT}
       PGRST_DB_POOL_ACQUISITION_TIMEOUT: ${PGRST_DB_POOL_ACQUISITION_TIMEOUT}
+      GHCRTS: -Fd1 -A16m -c
     command:
       [
         "postgrest"

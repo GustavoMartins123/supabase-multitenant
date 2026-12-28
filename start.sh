@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 python3 "$ROOT_DIR/servidor/generateProject/configure_mailer_runtime.py"
 DEPLOYMENT_PROFILE="${1:-${DEPLOYMENT_PROFILE:-single-node}}"
+export DEPLOYMENT_PROFILE
 HOST_AGENT_UNIT="/etc/systemd/system/supabase-host-agent.service"
 HOST_AGENT_DIR="$ROOT_DIR/servidor/host-agent"
 HOST_AGENT_PYTHON="$HOST_AGENT_DIR/.venv/bin/python"
@@ -37,6 +38,16 @@ require_host_agent_installation() {
 
 start_studio() {
     echo "Iniciando Studio, Authelia e OpenResty..."
+    local studio_env="$ROOT_DIR/studio/.env"
+    if [ ! -f "$studio_env" ] && [ -f "$ROOT_DIR/servidor/.env" ]; then
+        studio_env="$ROOT_DIR/servidor/.env"
+    fi
+    if [ "$DEPLOYMENT_PROFILE" = "split-node-studio" ]; then
+        # shellcheck disable=SC1091
+        source "$ROOT_DIR/servidor/generateProject/lib/platform_capacity.sh"
+        platform_render_compose_override "$studio_env" studio "$ROOT_DIR/studio/docker-compose.capacity.yml" \
+            || die "falha ao gerar os limites do compose do Studio."
+    fi
     cd "$ROOT_DIR/studio"
     STUDIO_COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.capacity.yml)
     if [ -n "$(sed -n 's/^DOCKER_DESKTOP_WSL_HOST=//p' "$ROOT_DIR/servidor/.env")" ]; then
@@ -121,8 +132,10 @@ platform_render_compose_override "$ROOT_DIR/servidor/.env" servidor "$CAPACITY_S
     || die "falha ao gerar os limites do compose principal."
 platform_render_compose_override "$ROOT_DIR/servidor/.env" api "$CAPACITY_API" \
     || die "falha ao gerar os limites do compose da API."
-platform_render_compose_override "$ROOT_DIR/servidor/.env" studio "$CAPACITY_STUDIO" \
-    || die "falha ao gerar os limites do compose do Studio."
+if [ "$DEPLOYMENT_PROFILE" = "single-node" ]; then
+    platform_render_compose_override "$ROOT_DIR/servidor/.env" studio "$CAPACITY_STUDIO" \
+        || die "falha ao gerar os limites do compose do Studio."
+fi
 platform_render_compose_override "$ROOT_DIR/servidor/.env" traefik "$CAPACITY_TRAEFIK" \
     || die "falha ao gerar os limites do compose do Traefik."
 platform_compute_capacity "$ROOT_DIR/servidor/.env" >/dev/null

@@ -30,6 +30,7 @@ secrets:
 services:
   redis-sessions:
     image: redis:8.8.6-alpine3.23
+    oom_score_adj: -700
     entrypoint: ["sh", "/usr/local/bin/start-sessions.sh"]
     volumes:
       - redis-sessions:/data
@@ -41,8 +42,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
-    mem_limit: 384m
-    cpus: 0.5
+    mem_limit: 768m
+    memswap_limit: 1536m
     healthcheck:
       test: ["CMD", "sh", "/usr/local/bin/healthcheck.sh"]
       interval: 5s
@@ -64,6 +65,7 @@ services:
   authelia:
     image: authelia/authelia:4.39.28
     container_name: authelia
+    oom_score_adj: -500
     mem_limit: 384m
     memswap_limit: 768m
     command:
@@ -99,6 +101,7 @@ services:
       args:
         AUTHELIA_IMAGE: authelia/authelia:4.39.28
     container_name: nginx
+    oom_score_adj: -500
     ports:
       - "${STUDIO_HTTPS_PORT}:443"
     restart: unless-stopped
@@ -139,6 +142,7 @@ services:
       - /tmp:size=256m,mode=1777
   studio-assistant:
     build: ./assistant
+    oom_score_adj: 500
     restart: unless-stopped
     logging: *vector-logging
     networks: [assistant]
@@ -150,8 +154,10 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    environment:
+      MALLOC_ARENA_MAX: "2"
     mem_limit: 512m
-    cpus: 1
+    memswap_limit: 1024m
     healthcheck:
       test: ["CMD", "node", "-e", "require('https').get({hostname:'localhost',port:3443,path:'/healthz',servername:'studio-assistant',ca:require('fs').readFileSync('/tls/ca.pem')},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
       interval: 10s
@@ -159,6 +165,7 @@ services:
       retries: 3
   studio:
     container_name: supabase-studio
+    oom_score_adj: 0
     image: ghcr.io/gustavomartins123/multitenant-studio:20290c7-context-v21
     pull_policy: always
     restart: unless-stopped
@@ -185,6 +192,7 @@ services:
       LOGFLARE_PRIVATE_ACCESS_TOKEN: "internal-proxy-authenticated"
       STUDIO_ANALYTICS_HMAC_SECRET: "${STUDIO_ANALYTICS_HMAC_SECRET:?STUDIO_ANALYTICS_HMAC_SECRET is required}"
       NODE_OPTIONS: "--require=/usr/local/lib/studio-logflare-hmac.cjs"
+      MALLOC_ARENA_MAX: "2"
       NEXT_PUBLIC_ENABLE_LOGS: "true"
       ENABLED_FEATURES_LOGS_ALL: "true"
       NEXT_ANALYTICS_BACKEND_PROVIDER: postgres

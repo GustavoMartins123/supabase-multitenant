@@ -12,6 +12,7 @@ x-vector-logging: &vector-logging
 services:
   traffic-redis:
     container_name: traffic-redis
+    oom_score_adj: -700
     image: redis:8.8.6-alpine3.23
     restart: unless-stopped
     networks: [traffic-admission]
@@ -23,10 +24,8 @@ services:
       - traffic-rate-data:/data
     tmpfs: [/tmp]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 384m
-    memswap_limit: 384m
-    cpus: "0.50"
-    pids_limit: 64
+    mem_limit: 768m
+    memswap_limit: 1536m
     healthcheck:
       test: ["CMD-SHELL", "REDISCLI_AUTH=$$ACCESS_RATE_REDIS_PASSWORD redis-cli ping | grep -qx PONG"]
       interval: 5s
@@ -65,6 +64,7 @@ services:
 
   client-configuration:
     container_name: client-configuration
+    oom_score_adj: -500
     build:
       context: .
       dockerfile: ./client-configuration/Dockerfile
@@ -79,10 +79,6 @@ services:
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
-    mem_limit: 128m
-    memswap_limit: 128m
-    cpus: "0.25"
-    pids_limit: 64
     environment:
       PYTHONDONTWRITEBYTECODE: 1
       DB_DSN: postgres://client_configuration_reader:${CLIENT_CONFIGURATION_DB_PASSWORD:?defina CLIENT_CONFIGURATION_DB_PASSWORD}@supabase-db:${POSTGRES_PORT}/${POSTGRES_DB}
@@ -98,6 +94,7 @@ services:
 
   key-authorizer:
     container_name: key-authorizer
+    oom_score_adj: -500
     build:
       context: .
       dockerfile: ./key-authorizer/Dockerfile
@@ -130,15 +127,12 @@ services:
       start_period: 10s
 
   template-service:
+    oom_score_adj: 0
     build:
       context: ./template-service
     restart: unless-stopped
     networks: [rede-supabase, project-gateways]
     expose: ["18020"]
-    mem_limit: 256m
-    memswap_limit: 512m
-    cpus: 0.5
-    pids_limit: 64
     labels:
       traefik.enable: "false"
     read_only: true
@@ -168,6 +162,7 @@ services:
       start_period: 10s
 
   edge-bundler:
+    oom_score_adj: 500
     build:
       context: ./edge-bundler
     environment:
@@ -176,10 +171,6 @@ services:
     logging: *vector-logging
     networks: [rede-supabase]
     expose: ["18030"]
-    mem_limit: 512m
-    memswap_limit: 512m
-    cpus: 1.0
-    pids_limit: 128
     labels:
       traefik.enable: "false"
     read_only: true
@@ -196,6 +187,7 @@ services:
 
   projects-api:
     container_name: projects-api
+    oom_score_adj: 0
     user: ${STORAGE_RUN_AS_USER:?defina STORAGE_RUN_AS_USER}
     build: 
       context: .
@@ -259,6 +251,7 @@ services:
       - ./.functions-tenants:/docker/.functions-tenants:ro
   postgres-meta-global:
     container_name: postgres-meta-global
+    oom_score_adj: 0
     image: servidor-postgres-meta:local
     build:
       context: ./postgres-meta

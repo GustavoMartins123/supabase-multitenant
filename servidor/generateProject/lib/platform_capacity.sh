@@ -13,6 +13,8 @@ PLATFORM_LIMIT_HEADROOM_PERCENT=100
 PLATFORM_LIMIT_FLOOR_MIB=128
 PLATFORM_LIMIT_FLOOR_PIDS=128
 
+PLATFORM_CPU_SHARE_UNIT=256
+
 PLATFORM_SERVICE_CONTAINER=(
     "analytics:supabase-analytics"
     "supavisor:supabase-pooler"
@@ -29,11 +31,16 @@ PLATFORM_SERVICE_CONTAINER=(
     "key-authorizer:key-authorizer"
     "client-configuration:client-configuration"
     "storage-data-plane:shared-storage-data-plane"
+    "storage-vector-proxy:supabase-storage-vector-proxy"
     "imgproxy:supabase-imgproxy-global"
     "traefik:traefik-traefik-1"
     "geoip:traefik-geoip-api-1"
     "traefik-config:supabase-traefik-config-watcher"
     "deny-service:traefik-deny-service"
+    "template-service:servidor-template-service-1"
+    "edge-bundler:servidor-edge-bundler-1"
+    "redis-sessions:studio-redis-sessions-1"
+    "studio-assistant:studio-studio-assistant-1"
 )
 
 PLATFORM_SERVICE_COMPOSE=(
@@ -45,21 +52,28 @@ PLATFORM_SERVICE_COMPOSE=(
     "edge-functions:servidor:functions"
     "imgproxy:servidor:imgproxy"
     "storage-data-plane:servidor:storage-data-plane"
+    "storage-vector-proxy:servidor:storage-vector-proxy"
     "projects-api:api:projects-api"
     "traffic-redis:api:traffic-redis"
     "key-authorizer:api:key-authorizer"
     "client-configuration:api:client-configuration"
     "postgres-meta:api:postgres-meta-global"
+    "template-service:api:template-service"
+    "edge-bundler:api:edge-bundler"
     "studio:studio:studio"
     "studio-nginx:studio:nginx"
     "authelia:studio:authelia"
+    "redis-sessions:studio:redis-sessions"
+    "studio-assistant:studio:studio-assistant"
     "traefik:traefik:traefik"
     "geoip:traefik:geoip-api"
     "traefik-config:traefik:traefik-config-watcher"
     "deny-service:traefik:deny-service"
 )
 
-PLATFORM_CPU_SCALED_SERVICES=(realtime supavisor studio-nginx)
+PLATFORM_CPU_SCALED_SERVICES=(analytics realtime supavisor studio-nginx)
+
+PLATFORM_STUDIO_SERVICES=(studio studio-nginx authelia redis-sessions studio-assistant)
 
 PLATFORM_SHARED_BASELINE_MIB=(
     "analytics:592"
@@ -77,11 +91,16 @@ PLATFORM_SHARED_BASELINE_MIB=(
     "key-authorizer:63"
     "client-configuration:64"
     "storage-data-plane:21"
+    "storage-vector-proxy:21"
     "imgproxy:96"
     "traefik:60"
     "geoip:18"
     "traefik-config:35"
     "deny-service:13"
+    "template-service:48"
+    "edge-bundler:128"
+    "redis-sessions:384"
+    "studio-assistant:192"
 )
 
 PLATFORM_SHARED_PER_PROJECT_MIB=(
@@ -91,68 +110,53 @@ PLATFORM_SHARED_PER_PROJECT_MIB=(
 )
 
 PLATFORM_SHARED_CPU_WEIGHT=(
-    "supavisor:6"
+    "supavisor:8"
+    "traffic-redis:6"
+    "traefik:6"
+    "key-authorizer:6"
     "realtime:5"
     "storage:4"
-    "analytics:3"
-    "studio:3"
-    "studio-nginx:2"
-    "projects-api:2"
-    "postgres-meta:1"
+    "storage-data-plane:4"
+    "studio:4"
+    "studio-nginx:4"
+    "projects-api:4"
+    "client-configuration:4"
+    "redis-sessions:4"
+    "authelia:3"
+    "edge-functions:3"
+    "postgres-meta:2"
+    "storage-vector-proxy:2"
+    "template-service:2"
+    "edge-bundler:2"
     "imgproxy:2"
-    "authelia:1"
-    "traffic-redis:1"
-    "key-authorizer:1"
-    "client-configuration:1"
-    "vector:1"
-    "edge-functions:2"
-    "storage-data-plane:1"
-    "traefik:1"
+    "studio-assistant:2"
     "geoip:2"
     "traefik-config:2"
-    "deny-service:1"
+    "deny-service:2"
+    "analytics:2"
+    "vector:1"
 )
-
-PLATFORM_SHARED_CPU_FLOOR_CENTI=(
-    "analytics:45"
-    "supavisor:95"
-    "realtime:40"
-    "studio:70"
-    "storage:75"
-    "postgres-meta:60"
-    "studio-nginx:45"
-    "vector:15"
-    "projects-api:40"
-    "authelia:20"
-    "edge-functions:35"
-    "traffic-redis:50"
-    "key-authorizer:70"
-    "client-configuration:25"
-    "storage-data-plane:10"
-    "imgproxy:65"
-    "traefik:10"
-    "geoip:25"
-    "traefik-config:70"
-    "deny-service:5"
-)
-
-PLATFORM_POSTGRES_CPU_FLOOR_CENTI=890
 
 PLATFORM_SHARED_PIDS_BASELINE=(
     "analytics:92"
     "supavisor:72"
     "realtime:65"
     "edge-functions:48"
+    "edge-bundler:48"
     "storage-data-plane:28"
+    "storage-vector-proxy:24"
     "vector:29"
     "authelia:25"
     "studio:24"
+    "studio-assistant:24"
     "postgres-meta:24"
     "studio-nginx:40"
     "storage:19"
     "imgproxy:14"
     "projects-api:12"
+    "template-service:12"
     "traffic-redis:64"
+    "redis-sessions:64"
     "key-authorizer:12"
     "client-configuration:12"
     "traefik:24"
@@ -160,6 +164,60 @@ PLATFORM_SHARED_PIDS_BASELINE=(
     "traefik-config:7"
     "deny-service:21"
 )
+
+PLATFORM_PG_CONTROL_ROLES=(
+    "platform_app:20:4"
+    "key_authorizer:10:2"
+    "platform_reader:5:1"
+    "platform_meta_admin:5:1"
+    "host_agent_rw:10:0"
+    "meta_guest:5:0"
+)
+PLATFORM_PG_SYSTEM_CONNECTIONS=20
+PLATFORM_PG_POOL_PER_PROJECT=40
+PLATFORM_PG_TENANT_TOOLS_PER_PROJECT=4
+PLATFORM_PG_TENANT_TOOLS_MAX_TENANTS=16
+
+platform_validate_profile() {
+    case "$1" in
+        single-node|split-node-server|split-node-studio) return 0 ;;
+        *)
+            platform_capacity_error "DEPLOYMENT_PROFILE invalido: $1 (use single-node, split-node-server ou split-node-studio)"
+            return 1
+            ;;
+    esac
+}
+
+platform_is_studio_service() {
+    local service="$1" item
+    for item in "${PLATFORM_STUDIO_SERVICES[@]}"; do
+        [ "$item" = "$service" ] && return 0
+    done
+    return 1
+}
+
+platform_service_in_profile() {
+    local service="$1" profile="${2:-single-node}"
+    case "$profile" in
+        single-node) return 0 ;;
+        split-node-server)
+            platform_is_studio_service "$service" && return 1 || return 0
+            ;;
+        split-node-studio)
+            platform_is_studio_service "$service" && return 0 || return 1
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+platform_active_service_count() {
+    local profile="${1:-single-node}" entry service count=0
+    for entry in "${PLATFORM_SHARED_BASELINE_MIB[@]}"; do
+        service="${entry%%:*}"
+        platform_service_in_profile "$service" "$profile" && count=$(( count + 1 ))
+    done
+    printf '%s' "$count"
+}
 
 platform_container_cgroup() {
     local container="$1" id base
@@ -280,54 +338,28 @@ platform_detect_disk_mib() {
     df -Pm "$path" 2>/dev/null | awk 'NR==2 {printf "%d", $4}'
 }
 
-
-PLATFORM_PG_CONTROL_ROLES=(
-    "platform_app:20:4"
-    "key_authorizer:10:2"
-    "platform_reader:5:1"
-    "platform_meta_admin:5:1"
-    "host_agent_rw:10:0"
-    "meta_guest:5:0"
-)
-PLATFORM_PG_SYSTEM_CONNECTIONS=20
-PLATFORM_PG_POOL_PER_PROJECT=40
-PLATFORM_PG_TENANT_TOOLS_PER_PROJECT=4
-PLATFORM_PG_TENANT_TOOLS_MAX_TENANTS=16
-
-platform_service_cpu_centi() {
-    local service="$1" shared_cpu_centi="$2" entry weight=0 total=0 floor=0
+platform_service_cpu_shares() {
+    local service="$1" entry weight=0
     for entry in "${PLATFORM_SHARED_CPU_WEIGHT[@]}"; do
-        total=$(( total + ${entry#*:} ))
         [ "${entry%%:*}" = "$service" ] && weight="${entry#*:}"
     done
     [ "$weight" -gt 0 ] \
         || { platform_capacity_error "servico sem peso de CPU: $service"; return 1; }
-    for entry in "${PLATFORM_SHARED_CPU_FLOOR_CENTI[@]}"; do
-        [ "${entry%%:*}" = "$service" ] && floor="${entry#*:}"
-    done
-    [ "$floor" -gt 0 ] \
-        || { platform_capacity_error "servico sem piso de CPU: $service"; return 1; }
-    local share=$(( shared_cpu_centi * weight / total ))
-    [ "$share" -lt "$floor" ] && share="$floor"
-    printf '%s' "$share"
+    printf '%s' "$(( weight * PLATFORM_CPU_SHARE_UNIT ))"
 }
 
-platform_shared_cpu_total_centi() {
-    local budget="$1" entry service value total=0
-    for entry in "${PLATFORM_SHARED_CPU_FLOOR_CENTI[@]}"; do
-        service="${entry%%:*}"
-        value="$(platform_service_cpu_centi "$service" "$budget")" || return 1
-        total=$(( total + value ))
-    done
-    printf '%s' "$total"
-}
-
-platform_postgres_cpu_floor_centi() {
-    printf '%s' "$PLATFORM_POSTGRES_CPU_FLOOR_CENTI"
+platform_postgres_cpu_shares() {
+    local share_percent="${1:-60}"
+    case "$share_percent" in
+        ''|*[!0-9]*|0) share_percent=60 ;;
+    esac
+    local shares=$(( 1024 * share_percent / 15 ))
+    [ "$shares" -lt 2048 ] && shares=2048
+    printf '%s' "$shares"
 }
 
 platform_service_pids() {
-    local service="$1" reserve_percent="$2" entry baseline=0 container measured
+    local service="$1" _reserve_percent="$2" entry baseline=0 container measured
     for entry in "${PLATFORM_SHARED_PIDS_BASELINE[@]}"; do
         [ "${entry%%:*}" = "$service" ] && baseline="${entry#*:}"
     done
@@ -373,7 +405,7 @@ platform_control_connections() {
 }
 
 platform_env_value() {
-    sed -n "s/^$1=//p" "$2" 2>/dev/null | head -1 | tr -d '"'"'"''
+    sed -n "s/^$1=//p" "$2" 2>/dev/null | head -1 | tr -d '\r"'"'"''
 }
 
 platform_env_int() {
@@ -390,7 +422,7 @@ platform_env_int() {
 platform_size_to_mib() {
     local declared="$1" multiplier="$2" lower number whole frac
     lower="${declared,,}"
-    number="${lower%[mg]}"
+    number="${lower%[mgt]}"
     [[ "$number" =~ ^([0-9]+)(\.([0-9]{1,2}))?$ ]] || return 1
     whole="${BASH_REMATCH[1]}"
     frac="${BASH_REMATCH[3]:-0}"
@@ -427,24 +459,29 @@ platform_detect_cpus() {
 }
 
 platform_shared_baseline_total() {
-    local reserve_percent="$1" host_cpus="${2:-0}" entry total=0 value
+    local _reserve_percent="$1" host_cpus="${2:-0}" profile="${3:-single-node}"
+    local entry service total=0 value
     for entry in "${PLATFORM_SHARED_BASELINE_MIB[@]}"; do
-        value="$(platform_service_baseline_mib "${entry%%:*}" "$host_cpus")" || return 1
+        service="${entry%%:*}"
+        platform_service_in_profile "$service" "$profile" || continue
+        value="$(platform_service_baseline_mib "$service" "$host_cpus")" || return 1
         total=$(( total + value ))
     done
-    printf '%s' "$(( total * (100 + reserve_percent) / 100 ))"
+    printf '%s' "$total"
 }
 
 platform_shared_per_project_total() {
-    local reserve_percent="$1" entry total=0
+    local _reserve_percent="$1" entry total=0
     for entry in "${PLATFORM_SHARED_PER_PROJECT_MIB[@]}"; do
-        total=$((total + ${entry#*:}))
+        total=$(( total + ${entry#*:} ))
     done
-    printf '%s' "$(( total * (100 + reserve_percent) / 100 ))"
+    printf '%s' "$total"
 }
 
 platform_service_limit_mib() {
-    local service="$1" projects="$2" reserve_percent="$3" host_cpus="${4:-0}"
+    local service="$1" projects="$2" _reserve_percent="$3" host_cpus="${4:-0}"
+    local allocatable_mib="${5:-${PLATFORM_CAP_ALLOCATABLE_MIB:-0}}"
+    local profile="${6:-${PLATFORM_CAP_DEPLOYMENT_PROFILE:-single-node}}"
     local entry base=0 increment=0
     base="$(platform_service_baseline_mib "$service" "$host_cpus")" || return 1
     for entry in "${PLATFORM_SHARED_PER_PROJECT_MIB[@]}"; do
@@ -454,7 +491,15 @@ platform_service_limit_mib() {
         || { platform_capacity_error "servico sem baseline: $service"; return 1; }
     local raw=$(( (base + increment * projects) \
         * (100 + PLATFORM_LIMIT_HEADROOM_PERCENT) / 100 ))
-    [ "$raw" -lt "$PLATFORM_LIMIT_FLOOR_MIB" ] && raw="$PLATFORM_LIMIT_FLOOR_MIB"
+    local floor="$PLATFORM_LIMIT_FLOOR_MIB"
+    if [ "$allocatable_mib" -gt 0 ]; then
+        local service_count
+        service_count="$(platform_active_service_count "$profile")"
+        [ "$service_count" -gt 0 ] || service_count=1
+        local proportional_floor=$(( allocatable_mib / service_count ))
+        floor="$proportional_floor"
+    fi
+    [ "$raw" -lt "$floor" ] && raw="$floor"
     printf '%s' "$(( (raw + 15) / 16 * 16 ))"
 }
 
@@ -471,11 +516,63 @@ platform_service_memswap_mib() {
             return 1
             ;;
     esac
-    if [ "$service" = authelia ]; then
-        printf '%s' "$(( memory * 2 ))"
+    printf '%s' "$(( memory * 2 ))"
+}
+
+platform_db_memswap_mib() {
+    local memory="$1"
+    case "$memory" in
+        ''|*[!0-9]*|0)
+            platform_capacity_error "limite de memoria do banco invalido: $memory"
+            return 1
+            ;;
+    esac
+    local swap=$(( memory * 3 / 2 ))
+    [ "$swap" -le "$memory" ] && swap=$(( memory + 1 ))
+    printf '%s' "$swap"
+}
+
+platform_beam_schedulers() {
+    local service="$1" host_cpus="${2:-1}"
+    case "$host_cpus" in
+        ''|*[!0-9]*|0) host_cpus=1 ;;
+    esac
+    local n
+    if [ "$service" = analytics ]; then
+        n=$(( (host_cpus + 3) / 4 ))
+        [ "$n" -lt 1 ] && n=1
     else
-        printf '%s' "$memory"
+        n=$(( (host_cpus + 1) / 2 ))
+        if [ "$host_cpus" -ge 2 ] && [ "$n" -lt 2 ]; then
+            n=2
+        elif [ "$n" -lt 1 ]; then
+            n=1
+        fi
     fi
+    printf '%s' "$n"
+}
+
+platform_beam_erl_aflags() {
+    local service="$1" host_cpus="${2:-1}" schedulers
+    schedulers="$(platform_beam_schedulers "$service" "$host_cpus")"
+    printf '%s' "-proto_dist inet_tcp +MBas aobf +MBlmbcs 512 +sbwt none +S ${schedulers}:${schedulers}"
+}
+
+platform_imgproxy_workers() {
+    local host_cpus="${1:-1}"
+    case "$host_cpus" in
+        ''|*[!0-9]*|0) host_cpus=1 ;;
+    esac
+    local workers=$(( (host_cpus + 3) / 4 ))
+    [ "$workers" -lt 1 ] && workers=1
+    printf '%s' "$workers"
+}
+
+platform_imgproxy_max_src_resolution() {
+    local memory_mib="$1"
+    local mp=$(( (memory_mib * 55 / 100) / 8 ))
+    [ "$mp" -lt 16 ] && mp=16
+    printf '%s' "$mp"
 }
 
 platform_format_mib() {
@@ -487,19 +584,34 @@ platform_format_mib() {
     fi
 }
 
+platform_resolve_profile() {
+    local root_env="$1" profile
+    profile="${DEPLOYMENT_PROFILE:-$(platform_env_value DEPLOYMENT_PROFILE "$root_env")}"
+    profile="${profile//$'\r'/}"
+    profile="${profile//[[:space:]]/}"
+    profile="${profile:-single-node}"
+    platform_validate_profile "$profile" || return 1
+    printf '%s' "$profile"
+}
+
 platform_compute_capacity() {
     local root_env="$1"
     [ -f "$root_env" ] || { platform_capacity_error ".env raiz ausente: $root_env"; return 1; }
 
-    local reserve host_declared cpus_declared postgres_share work_mem_nodes
+    local profile
+    profile="$(platform_resolve_profile "$root_env")" || return 1
+    PLATFORM_CAP_DEPLOYMENT_PROFILE="$profile"
+
+    local reserve host_declared cpus_declared postgres_share_raw work_mem_nodes
     reserve="$(platform_env_value PLATFORM_RESERVE_PERCENT "$root_env")"
     reserve="${reserve:-25}"
     host_declared="$(platform_env_value PLATFORM_HOST_MEMORY "$root_env")"
     host_declared="${host_declared:-auto}"
     cpus_declared="$(platform_env_value PLATFORM_HOST_CPUS "$root_env")"
     cpus_declared="${cpus_declared:-auto}"
-    postgres_share="$(platform_env_value PLATFORM_POSTGRES_SHARE_PERCENT "$root_env")"
-    postgres_share="${postgres_share:-50}"
+    postgres_share_raw="$(platform_env_value PLATFORM_POSTGRES_SHARE_PERCENT "$root_env")"
+    postgres_share_raw="${postgres_share_raw//$'\r'/}"
+    postgres_share_raw="${postgres_share_raw//[[:space:]]/}"
     work_mem_nodes="$(platform_env_value PLATFORM_WORK_MEM_NODES "$root_env")"
     work_mem_nodes="${work_mem_nodes:-2}"
     local active_percent
@@ -512,6 +624,16 @@ platform_compute_capacity() {
     disk_path="$(dirname "$root_env")"
 
     reserve="$(platform_env_int "$reserve" 25 10 60)"
+
+    local default_pg_share=60
+    [ "$profile" = split-node-server ] && default_pg_share=75
+    local postgres_share
+    if [ -z "$postgres_share_raw" ] || [ "${postgres_share_raw,,}" = "auto" ]; then
+        postgres_share="$default_pg_share"
+    else
+        postgres_share="$(platform_env_int "$postgres_share_raw" "$default_pg_share" 20 85)"
+    fi
+    PLATFORM_CAP_POSTGRES_SHARE_PERCENT="$postgres_share"
 
     PLATFORM_CAP_RESERVE_PERCENT="$reserve"
     local degraded=""
@@ -526,6 +648,66 @@ platform_compute_capacity() {
     PLATFORM_CAP_RESERVED_MIB=$(( PLATFORM_CAP_HOST_MIB * reserve / 100 ))
     PLATFORM_CAP_ALLOCATABLE_MIB=$(( PLATFORM_CAP_HOST_MIB - PLATFORM_CAP_RESERVED_MIB ))
 
+    local allocatable_centi
+    allocatable_centi=$(( PLATFORM_CAP_HOST_CPUS * 100 * (100 - reserve) / 100 ))
+    PLATFORM_CAP_ALLOCATABLE_CPUS=$(( allocatable_centi / 100 ))
+
+    local shared_base
+    shared_base="$(platform_shared_baseline_total "$reserve" "$PLATFORM_CAP_HOST_CPUS" "$profile")" || return 1
+
+    PLATFORM_CAP_DISK_MIB="$(platform_detect_disk_mib "$disk_declared" "$disk_path" 2>/dev/null)" || true
+    case "$PLATFORM_CAP_DISK_MIB" in
+        ''|*[!0-9]*|0)
+            PLATFORM_CAP_DISK_MIB=20480
+            degraded="${degraded:+$degraded; }disco nao detectado (assumido 20480 MiB)"
+            ;;
+    esac
+    PLATFORM_CAP_DISK_RESERVED_MIB=$(( PLATFORM_CAP_DISK_MIB * reserve / 100 ))
+    PLATFORM_CAP_DISK_ALLOCATABLE_MIB=$(( PLATFORM_CAP_DISK_MIB - PLATFORM_CAP_DISK_RESERVED_MIB ))
+
+    if [ "$profile" = split-node-studio ]; then
+        PLATFORM_CAP_SHARED_TOTAL_MIB="$shared_base"
+        if [ "$shared_base" -gt "$PLATFORM_CAP_ALLOCATABLE_MIB" ]; then
+            degraded="${degraded:+$degraded; }servicos do Studio excedem a memoria alocavel do no"
+        fi
+        PLATFORM_CAP_POSTGRES_MIB=0
+        PLATFORM_CAP_DB_MEMSWAP_MIB=0
+        PLATFORM_CAP_POSTGRES_CPU_SHARES=0
+        PLATFORM_CAP_PROJECT_MIB=0
+        PLATFORM_CAP_BY_MEMORY=0
+        PLATFORM_CAP_BY_CONNECTIONS=0
+        PLATFORM_CAP_BY_CPU=0
+        PLATFORM_CAP_PROJECTS=0
+        PLATFORM_CAP_BINDING="studio"
+        PLATFORM_CAP_SHARED_BUFFERS_MIB=0
+        PLATFORM_CAP_EFFECTIVE_CACHE_MIB=0
+        PLATFORM_CAP_MAINTENANCE_MIB=0
+        PLATFORM_CAP_WORK_MEM_MIB=0
+        PLATFORM_CAP_WORK_MEM_NODES="$work_mem_nodes"
+        PLATFORM_CAP_HASH_MEM_MULTIPLIER=2
+        PLATFORM_CAP_PARALLEL_PER_GATHER=0
+        PLATFORM_CAP_ALLOCATIONS_PER_CONNECTION=0
+        PLATFORM_CAP_MAX_CONNECTIONS=0
+        PLATFORM_CAP_ACTIVE_CONNECTIONS=0
+        PLATFORM_CAP_REPLICATION_SLOTS=0
+        PLATFORM_CAP_WAL_SENDERS=0
+        PLATFORM_CAP_LOGICAL_WORKERS=0
+        PLATFORM_CAP_AUTOVACUUM_WORKERS=0
+        PLATFORM_CAP_MAX_PARALLEL_WORKERS=0
+        PLATFORM_CAP_MAX_PARALLEL_MAINTENANCE=0
+        PLATFORM_CAP_MAX_WORKER_PROCESSES=0
+        PLATFORM_CAP_MAX_WAL_MIB=0
+        PLATFORM_CAP_MIN_WAL_MIB=0
+        PLATFORM_CAP_SLOT_WAL_KEEP_MIB=0
+        PLATFORM_CAP_TEMP_FILE_LIMIT_MIB=0
+        PLATFORM_CAP_PROJECT_DISK_MIB=0
+        PLATFORM_CAP_CPU_OVERSUBSCRIBE_MAX="$(platform_env_int "$(platform_env_value PLATFORM_CPU_OVERSUBSCRIBE_MAX "$root_env")" 100 100 1000000)"
+        PLATFORM_CAP_CPU_OVERSUBSCRIBE=100
+        PLATFORM_CAP_CPU_FIT="proporcional (cpu_shares)"
+        PLATFORM_CAP_DEGRADED="$degraded"
+        return 0
+    fi
+
     local project_ref_mem project_mib
     project_ref_mem="$(platform_env_value PLATFORM_PROJECT_REFERENCE_MEMORY "$root_env")"
     project_ref_mem="${project_ref_mem:-1g}"
@@ -536,8 +718,7 @@ platform_compute_capacity() {
     esac
     PLATFORM_CAP_PROJECT_MIB="$project_mib"
 
-    local shared_base shared_increment
-    shared_base="$(platform_shared_baseline_total "$reserve" "$PLATFORM_CAP_HOST_CPUS")"
+    local shared_increment
     shared_increment="$(platform_shared_per_project_total "$reserve")"
 
     local work_mem_floor_mib=4 autovacuum=4
@@ -547,44 +728,51 @@ platform_compute_capacity() {
     local hash_multiplier=2
     PLATFORM_CAP_HASH_MEM_MULTIPLIER="$hash_multiplier"
 
-    local projects=0 budget_for_rest postgres_budget shared_total
-    local capacity_by_memory previous=-1 shared_buffers_mib maintenance_mib
-    local max_connections work_mem_mib available_for_sorts active_connections
-    degraded="${degraded:-}"
-    for _ in 1 2 3 4 5 6 7 8; do
-        shared_total=$(( shared_base + shared_increment * projects ))
-        budget_for_rest=$(( PLATFORM_CAP_ALLOCATABLE_MIB - shared_total ))
-        if [ "$budget_for_rest" -le 0 ]; then
-            degraded="camada compartilhada nao cabe no alocavel (limites compartilhados proporcionalmente menores)"
-            shared_total=$(( PLATFORM_CAP_ALLOCATABLE_MIB * 60 / 100 ))
-            budget_for_rest=$(( PLATFORM_CAP_ALLOCATABLE_MIB - shared_total ))
-            postgres_budget=$(( budget_for_rest * postgres_share / 100 ))
-            capacity_by_memory=$(( (budget_for_rest - postgres_budget) / project_mib ))
-            [ "$capacity_by_memory" -lt 0 ] && capacity_by_memory=0
-            projects="$capacity_by_memory"
-            [ "$projects" -lt 1 ] && projects=1
-            break
-        fi
+    local budget_for_rest postgres_budget shared_total capacity_by_memory projects
+    budget_for_rest=$(( PLATFORM_CAP_ALLOCATABLE_MIB - shared_base ))
+    if [ "$budget_for_rest" -le 0 ]; then
+        degraded="${degraded:+$degraded; }camada compartilhada nao cabe no alocavel (limites compartilhados proporcionalmente menores)"
+        shared_base=$(( PLATFORM_CAP_ALLOCATABLE_MIB * 60 / 100 ))
+        budget_for_rest=$(( PLATFORM_CAP_ALLOCATABLE_MIB - shared_base ))
         postgres_budget=$(( budget_for_rest * postgres_share / 100 ))
-        capacity_by_memory=$(( (budget_for_rest - postgres_budget) / project_mib ))
+        capacity_by_memory=0
+        projects=1
+    else
+        postgres_budget=$(( budget_for_rest * postgres_share / 100 ))
+        capacity_by_memory=$(( (budget_for_rest - postgres_budget) / (project_mib + shared_increment) ))
         [ "$capacity_by_memory" -lt 0 ] && capacity_by_memory=0
         projects="$capacity_by_memory"
-        [ "$projects" -eq "$previous" ] && break
-        previous="$projects"
-    done
+    fi
+
     [ "$postgres_budget" -gt 0 ] || {
         degraded="${degraded:+$degraded; }orcamento do Postgres zerado (assumido 20% do alocavel)"
         postgres_budget=$(( PLATFORM_CAP_ALLOCATABLE_MIB * 20 / 100 ))
     }
 
+    shared_total=$(( shared_base + shared_increment * projects ))
+    if [ $(( shared_total + postgres_budget + projects * project_mib )) -gt "$PLATFORM_CAP_ALLOCATABLE_MIB" ]; then
+        shared_total="$shared_base"
+    fi
+
     PLATFORM_CAP_POSTGRES_MIB="$postgres_budget"
+    PLATFORM_CAP_DB_MEMSWAP_MIB="$(platform_db_memswap_mib "$postgres_budget")" || return 1
+    PLATFORM_CAP_POSTGRES_CPU_SHARES="$(platform_postgres_cpu_shares "$postgres_share")"
     PLATFORM_CAP_SHARED_TOTAL_MIB="$shared_total"
     PLATFORM_CAP_BY_MEMORY="$capacity_by_memory"
 
+    local shared_buffers_mib maintenance_mib effective_cache_mib
+    local max_connections work_mem_mib available_for_sorts active_connections
     shared_buffers_mib=$(( postgres_budget * 25 / 100 ))
     maintenance_mib=$(( postgres_budget / 16 ))
     [ "$maintenance_mib" -gt 1024 ] && maintenance_mib=1024
     [ "$maintenance_mib" -lt 64 ] && maintenance_mib=64
+
+    if [ "$profile" = split-node-server ]; then
+        effective_cache_mib=$(( PLATFORM_CAP_HOST_MIB * 72 / 100 ))
+    else
+        effective_cache_mib=$(( PLATFORM_CAP_HOST_MIB * 55 / 100 ))
+    fi
+    [ "$effective_cache_mib" -lt "$shared_buffers_mib" ] && effective_cache_mib="$shared_buffers_mib"
 
     available_for_sorts=$(( postgres_budget - shared_buffers_mib - maintenance_mib * autovacuum ))
     if [ "$available_for_sorts" -le 0 ]; then
@@ -631,6 +819,7 @@ platform_compute_capacity() {
     PLATFORM_CAP_DEGRADED="$degraded"
 
     PLATFORM_CAP_SHARED_BUFFERS_MIB="$shared_buffers_mib"
+    PLATFORM_CAP_EFFECTIVE_CACHE_MIB="$effective_cache_mib"
     PLATFORM_CAP_MAINTENANCE_MIB="$maintenance_mib"
     PLATFORM_CAP_WORK_MEM_MIB="$work_mem_mib"
     PLATFORM_CAP_MAX_CONNECTIONS="$max_connections"
@@ -649,56 +838,13 @@ platform_compute_capacity() {
         PLATFORM_CAP_BINDING="memoria"
     fi
 
-    local allocatable_centi shared_cpu_budget_centi shared_cpu_centi
-    local postgres_cpu_centi project_cpu_centi
-    allocatable_centi=$(( PLATFORM_CAP_HOST_CPUS * 100 * (100 - reserve) / 100 ))
-    PLATFORM_CAP_ALLOCATABLE_CPUS=$(( allocatable_centi / 100 ))
-    shared_cpu_budget_centi=$(( allocatable_centi * 20 / 100 ))
-    shared_cpu_centi="$(platform_shared_cpu_total_centi "$shared_cpu_budget_centi")" \
-        || return 1
-    postgres_cpu_centi=$(( allocatable_centi * postgres_share / 100 ))
-    PLATFORM_CAP_POSTGRES_CPU_FLOOR_CENTI="$(platform_postgres_cpu_floor_centi)" \
-        || return 1
-    [ "$postgres_cpu_centi" -lt "$PLATFORM_CAP_POSTGRES_CPU_FLOOR_CENTI" ] \
-        && postgres_cpu_centi="$PLATFORM_CAP_POSTGRES_CPU_FLOOR_CENTI"
-    PLATFORM_CAP_SHARED_CPU_BUDGET_CENTI="$shared_cpu_budget_centi"
-    PLATFORM_CAP_SHARED_CPU_CENTI="$shared_cpu_centi"
-    PLATFORM_CAP_POSTGRES_CPU_CENTI="$postgres_cpu_centi"
-
-    local project_ref_cpus project_cpu_centi_ref
-    project_ref_cpus="$(platform_env_value PLATFORM_PROJECT_REFERENCE_CPUS "$root_env")"
-    project_ref_cpus="${project_ref_cpus:-2.00}"
-    project_cpu_centi_ref=$(( ${project_ref_cpus%%.*} * 100 + 10#$(printf '%s' "${project_ref_cpus#*.}" | cut -c1-2) ))
-
-    project_cpu_centi=$(( allocatable_centi - shared_cpu_centi - postgres_cpu_centi ))
-    [ "$project_cpu_centi" -lt 0 ] && project_cpu_centi=0
-    PLATFORM_CAP_PROJECT_CPU_BUDGET_CENTI="$project_cpu_centi"
-
     local cpu_max_oversubscribe
     cpu_max_oversubscribe="$(platform_env_value PLATFORM_CPU_OVERSUBSCRIBE_MAX "$root_env")"
     cpu_max_oversubscribe="$(platform_env_int "$cpu_max_oversubscribe" 100 100 1000000)"
     PLATFORM_CAP_CPU_OVERSUBSCRIBE_MAX="$cpu_max_oversubscribe"
-
-    local implied_over=$(( PLATFORM_CAP_PROJECTS * project_cpu_centi_ref * 100 \
-        / (project_cpu_centi > 0 ? project_cpu_centi : 1) ))
-    [ "$implied_over" -lt 100 ] && implied_over=100
-    PLATFORM_CAP_CPU_OVERSUBSCRIBE="$implied_over"
-    if [ "$implied_over" -le "$cpu_max_oversubscribe" ]; then
-        PLATFORM_CAP_CPU_FIT="dentro do orcamento"
-    else
-        PLATFORM_CAP_CPU_FIT="sobrecomprometido (informativo)"
-    fi
-    PLATFORM_CAP_BY_CPU=$(( project_cpu_centi * cpu_max_oversubscribe / 100 / project_cpu_centi_ref ))
-
-    PLATFORM_CAP_DISK_MIB="$(platform_detect_disk_mib "$disk_declared" "$disk_path" 2>/dev/null)" || true
-    case "$PLATFORM_CAP_DISK_MIB" in
-        ''|*[!0-9]*|0)
-            PLATFORM_CAP_DISK_MIB=20480
-            degraded="${degraded:+$degraded; }disco nao detectado (assumido 20480 MiB)"
-            ;;
-    esac
-    PLATFORM_CAP_DISK_RESERVED_MIB=$(( PLATFORM_CAP_DISK_MIB * reserve / 100 ))
-    PLATFORM_CAP_DISK_ALLOCATABLE_MIB=$(( PLATFORM_CAP_DISK_MIB - PLATFORM_CAP_DISK_RESERVED_MIB ))
+    PLATFORM_CAP_CPU_OVERSUBSCRIBE=100
+    PLATFORM_CAP_CPU_FIT="proporcional (cpu_shares)"
+    PLATFORM_CAP_BY_CPU="$PLATFORM_CAP_PROJECTS"
 
     PLATFORM_CAP_MAX_WAL_MIB=$(( PLATFORM_CAP_DISK_ALLOCATABLE_MIB / 32 ))
     [ "$PLATFORM_CAP_MAX_WAL_MIB" -gt 16384 ] && PLATFORM_CAP_MAX_WAL_MIB=16384
@@ -732,17 +878,20 @@ platform_compute_capacity() {
 platform_render_postgres_conf() {
     local root_env="$1" output="$2"
     platform_compute_capacity "$root_env" || return 1
+    if [ "$PLATFORM_CAP_DEPLOYMENT_PROFILE" = split-node-studio ]; then
+        platform_capacity_error "split-node-studio nao hospeda Postgres"
+        return 1
+    fi
 
-    local effective_cache_mib=$(( PLATFORM_CAP_SHARED_BUFFERS_MIB * 2 ))
     local temporary
     temporary="$(mktemp "${output}.XXXXXX")" || return 1
     {
         printf '# Gerado por lib/platform_capacity.sh — NAO EDITE A MAO.\n'
         printf '# Regenere com: bash lib/platform_capacity.sh --render-postgres <root_env> <saida>\n'
-        printf '# Host medido: %s MiB, %s nucleos. Folga de %s%%. Teto: %s projetos (%s).\n\n' \
-            "$PLATFORM_CAP_HOST_MIB" "$PLATFORM_CAP_HOST_CPUS" \
-            "$PLATFORM_CAP_RESERVE_PERCENT" "$PLATFORM_CAP_PROJECTS" \
-            "$PLATFORM_CAP_BINDING"
+        printf '# Perfil: %s. Host medido: %s MiB, %s nucleos. Folga de %s%%. Teto informativo: %s projetos (%s).\n\n' \
+            "$PLATFORM_CAP_DEPLOYMENT_PROFILE" "$PLATFORM_CAP_HOST_MIB" \
+            "$PLATFORM_CAP_HOST_CPUS" "$PLATFORM_CAP_RESERVE_PERCENT" \
+            "$PLATFORM_CAP_PROJECTS" "$PLATFORM_CAP_BINDING"
 
         printf '# --- exigem RESTART: provisionados no teto ---\n'
         printf 'max_connections = %s\n' "$PLATFORM_CAP_MAX_CONNECTIONS"
@@ -759,7 +908,7 @@ platform_render_postgres_conf() {
         printf 'max_wal_size = %sMB\n' "$PLATFORM_CAP_MAX_WAL_MIB"
         printf 'min_wal_size = %sMB\n' "$PLATFORM_CAP_MIN_WAL_MIB"
         printf 'max_slot_wal_keep_size = %sMB\n' "$PLATFORM_CAP_SLOT_WAL_KEEP_MIB"
-        printf 'effective_cache_size = %sMB\n' "$effective_cache_mib"
+        printf 'effective_cache_size = %sMB\n' "$PLATFORM_CAP_EFFECTIVE_CACHE_MIB"
         printf 'max_parallel_workers = %s\n' "$PLATFORM_CAP_MAX_PARALLEL_WORKERS"
         printf 'max_parallel_workers_per_gather = %s\n' "$PLATFORM_CAP_PARALLEL_PER_GATHER"
         printf 'max_parallel_maintenance_workers = %s\n' "$PLATFORM_CAP_MAX_PARALLEL_MAINTENANCE"
@@ -768,26 +917,73 @@ platform_render_postgres_conf() {
     mv "$temporary" "$output"
 }
 
+platform_render_service_runtime_env() {
+    local service="$1" memory="$2" host_cpus="$3"
+    case "$service" in
+        analytics|realtime|supavisor)
+            printf '    environment:\n'
+            printf '      ERL_AFLAGS: "%s"\n' "$(platform_beam_erl_aflags "$service" "$host_cpus")"
+            ;;
+        storage)
+            printf '    environment:\n'
+            printf '      NODE_OPTIONS: "--require /etc/storage/imgproxy-signer.cjs --max-old-space-size=%s"\n' \
+                "$(( memory * 70 / 100 ))"
+            printf '      MALLOC_ARENA_MAX: "2"\n'
+            ;;
+        studio)
+            printf '    environment:\n'
+            printf '      NODE_OPTIONS: "--require=/usr/local/lib/studio-logflare-hmac.cjs --max-old-space-size=%s"\n' \
+                "$(( memory * 70 / 100 ))"
+            printf '      MALLOC_ARENA_MAX: "2"\n'
+            ;;
+        studio-assistant)
+            printf '    environment:\n'
+            printf '      NODE_OPTIONS: "--max-old-space-size=%s"\n' \
+                "$(( memory * 70 / 100 ))"
+            printf '      MALLOC_ARENA_MAX: "2"\n'
+            ;;
+        traefik|authelia)
+            printf '    environment:\n'
+            printf '      GOMEMLIMIT: "%sMiB"\n' "$(( memory * 80 / 100 ))"
+            ;;
+        imgproxy)
+            printf '    environment:\n'
+            printf '      GOMEMLIMIT: "%sMiB"\n' "$(( memory * 45 / 100 ))"
+            printf '      MALLOC_ARENA_MAX: "2"\n'
+            printf '      IMGPROXY_WORKERS: "%s"\n' "$(platform_imgproxy_workers "$host_cpus")"
+            printf '      IMGPROXY_MAX_SRC_RESOLUTION: "%s"\n' "$(platform_imgproxy_max_src_resolution "$memory")"
+            ;;
+    esac
+}
+
 platform_render_compose_override() {
     local root_env="$1" target="$2" output="$3"
     platform_compute_capacity "$root_env" || return 1
 
-    local entry service file compose_name memory swap cpus pids temporary any=0
+    if [ "$PLATFORM_CAP_DEPLOYMENT_PROFILE" = split-node-server ] && [ "$target" = studio ]; then
+        platform_capacity_error "split-node-server nao gera override do studio"
+        return 1
+    fi
+    if [ "$PLATFORM_CAP_DEPLOYMENT_PROFILE" = split-node-studio ] && [ "$target" != studio ]; then
+        platform_capacity_error "split-node-studio gera apenas override do studio"
+        return 1
+    fi
+
+    local entry service file compose_name memory swap cpu_shares pids temporary any=0
     temporary="$(mktemp "${output}.XXXXXX")" || return 1
     {
         printf '# Gerado por lib/platform_capacity.sh — NAO EDITE A MAO.\n'
-        printf '# Limites derivados deste host: %s MiB, %s nucleos, folga %s%%.\n' \
-            "$PLATFORM_CAP_HOST_MIB" "$PLATFORM_CAP_HOST_CPUS" "$PLATFORM_CAP_RESERVE_PERCENT"
+        printf '# Perfil: %s. Limites derivados deste host: %s MiB, %s nucleos, folga %s%%.\n' \
+            "$PLATFORM_CAP_DEPLOYMENT_PROFILE" "$PLATFORM_CAP_HOST_MIB" \
+            "$PLATFORM_CAP_HOST_CPUS" "$PLATFORM_CAP_RESERVE_PERCENT"
         printf '# Regenere com: bash lib/platform_capacity.sh --render-compose <root_env> %s <saida>\n' "$target"
         printf 'services:\n'
 
         if [ "$target" = servidor ]; then
             printf '  db:\n'
             printf '    mem_limit: %sm\n' "$PLATFORM_CAP_POSTGRES_MIB"
-            printf '    memswap_limit: %sm\n' "$PLATFORM_CAP_POSTGRES_MIB"
-            printf '    cpus: "%d.%02d"\n' \
-                "$(( PLATFORM_CAP_POSTGRES_CPU_CENTI / 100 ))" \
-                "$(( PLATFORM_CAP_POSTGRES_CPU_CENTI % 100 ))"
+            printf '    memswap_limit: %sm\n' "$PLATFORM_CAP_DB_MEMSWAP_MIB"
+            printf '    cpu_shares: %s\n' "$PLATFORM_CAP_POSTGRES_CPU_SHARES"
             printf '    pids_limit: %s\n' \
                 "$(( (PLATFORM_CAP_MAX_CONNECTIONS \
                     + PLATFORM_CAP_MAX_WORKER_PROCESSES \
@@ -801,16 +997,19 @@ platform_render_compose_override() {
             file="$(printf '%s' "$entry" | cut -d: -f2)"
             compose_name="$(printf '%s' "$entry" | cut -d: -f3)"
             [ "$file" = "$target" ] || continue
+            platform_service_in_profile "$service" "$PLATFORM_CAP_DEPLOYMENT_PROFILE" || continue
             memory="$(platform_service_limit_mib "$service" "$PLATFORM_CAP_PROJECTS" \
-                "$PLATFORM_CAP_RESERVE_PERCENT" "$PLATFORM_CAP_HOST_CPUS")" || return 1
+                "$PLATFORM_CAP_RESERVE_PERCENT" "$PLATFORM_CAP_HOST_CPUS" \
+                "$PLATFORM_CAP_ALLOCATABLE_MIB" "$PLATFORM_CAP_DEPLOYMENT_PROFILE")" || return 1
             swap="$(platform_service_memswap_mib "$service" "$memory")" || return 1
-            cpus="$(platform_service_cpu_centi "$service" "$PLATFORM_CAP_SHARED_CPU_BUDGET_CENTI")" || return 1
+            cpu_shares="$(platform_service_cpu_shares "$service")" || return 1
             pids="$(platform_service_pids "$service" "$PLATFORM_CAP_RESERVE_PERCENT")" || return 1
             printf '  %s:\n' "$compose_name"
             printf '    mem_limit: %sm\n' "$memory"
             printf '    memswap_limit: %sm\n' "$swap"
-            printf '    cpus: "%d.%02d"\n' "$(( cpus / 100 ))" "$(( cpus % 100 ))"
+            printf '    cpu_shares: %s\n' "$cpu_shares"
             printf '    pids_limit: %s\n' "$pids"
+            platform_render_service_runtime_env "$service" "$memory" "$PLATFORM_CAP_HOST_CPUS"
             any=1
         done
     } > "$temporary" || { rm -f "$temporary"; return 1; }
@@ -830,23 +1029,26 @@ platform_apply_shared_limits() {
     command -v docker >/dev/null 2>&1 \
         || { platform_capacity_error "docker ausente; nao da para aplicar limites"; return 1; }
 
-    local entry service container memory swap cpus pids applied=0 skipped=0
+    local profile="${PLATFORM_CAP_DEPLOYMENT_PROFILE:-single-node}"
+    local entry service container memory swap cpu_shares pids applied=0 skipped=0
     for entry in "${PLATFORM_SHARED_BASELINE_MIB[@]}"; do
         service="${entry%%:*}"
+        platform_service_in_profile "$service" "$profile" || { skipped=$(( skipped + 1 )); continue; }
         container="$(platform_service_container "$service")" \
             || { platform_capacity_error "servico sem container declarado: $service"; return 1; }
         docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null | grep -qx true \
             || { skipped=$(( skipped + 1 )); continue; }
 
         memory="$(platform_service_limit_mib "$service" "$PLATFORM_CAP_PROJECTS" \
-            "$PLATFORM_CAP_RESERVE_PERCENT" "$PLATFORM_CAP_HOST_CPUS")" || return 1
+            "$PLATFORM_CAP_RESERVE_PERCENT" "$PLATFORM_CAP_HOST_CPUS" \
+            "${PLATFORM_CAP_ALLOCATABLE_MIB:-0}" "$profile")" || return 1
         swap="$(platform_service_memswap_mib "$service" "$memory")" || return 1
-        cpus="$(platform_service_cpu_centi "$service" "$PLATFORM_CAP_SHARED_CPU_BUDGET_CENTI")" || return 1
+        cpu_shares="$(platform_service_cpu_shares "$service")" || return 1
         pids="$(platform_service_pids "$service" "$PLATFORM_CAP_RESERVE_PERCENT")" || return 1
 
         if docker update \
             --memory "${memory}m" --memory-swap "${swap}m" \
-            --cpus "$(printf '%d.%02d' "$(( cpus / 100 ))" "$(( cpus % 100 ))")" \
+            --cpu-shares "$cpu_shares" \
             --pids-limit "$pids" \
             "$container" >/dev/null 2>&1; then
             applied=$(( applied + 1 ))
@@ -855,15 +1057,14 @@ platform_apply_shared_limits() {
             return 1
         fi
     done
-    echo "Limites da camada compartilhada aplicados: $applied ajustados, $skipped ignorados (teto: $PLATFORM_CAP_PROJECTS projetos)"
+    echo "Limites da camada compartilhada aplicados: $applied ajustados, $skipped ignorados (perfil: $profile)"
 }
 
 platform_capacity_report() {
     local root_env="$1"
     platform_compute_capacity "$root_env" || return 1
 
-    printf '\n  CAPACIDADE DA PLATAFORMA\n'
-    printf '  %s\n\n' "$(printf '=%.0s' {1..66})"
+    printf '\n  CAPACIDADE DA PLATAFORMA (%s)\n' "$PLATFORM_CAP_DEPLOYMENT_PROFILE"
     if [ -n "${PLATFORM_CAP_DEGRADED:-}" ]; then
         printf '  AVISO: modo degradado - %s\n' "$PLATFORM_CAP_DEGRADED"
         printf '  A inicializacao continua; ajuste perfil/reserva ou aumente a maquina.\n\n'
@@ -877,82 +1078,50 @@ platform_capacity_report() {
     printf '    CPUs (alocaveis / total)     %18s\n\n' \
         "$PLATFORM_CAP_ALLOCATABLE_CPUS / $PLATFORM_CAP_HOST_CPUS"
 
-    printf '  Reparticao do alocavel\n'
-    printf '    camada compartilhada         %18s\n' "$(platform_format_mib "$PLATFORM_CAP_SHARED_TOTAL_MIB")"
-    printf '    Postgres                     %18s\n' "$(platform_format_mib "$PLATFORM_CAP_POSTGRES_MIB")"
-    printf '    projetos (%2d ref %-6s)     %18s\n\n' \
-        "$PLATFORM_CAP_PROJECTS" "$(platform_format_mib "$PLATFORM_CAP_PROJECT_MIB")" \
-        "$(platform_format_mib "$(( PLATFORM_CAP_PROJECTS * PLATFORM_CAP_PROJECT_MIB ))")"
+    if [ "$PLATFORM_CAP_DEPLOYMENT_PROFILE" != split-node-studio ]; then
+        printf '  Reparticao do alocavel\n'
+        printf '    camada compartilhada         %18s\n' "$(platform_format_mib "$PLATFORM_CAP_SHARED_TOTAL_MIB")"
+        printf '    Postgres (%2d%% do resto)     %18s\n' \
+            "$PLATFORM_CAP_POSTGRES_SHARE_PERCENT" "$(platform_format_mib "$PLATFORM_CAP_POSTGRES_MIB")"
+        printf '    Postgres memswap             %18s\n' "$(platform_format_mib "$PLATFORM_CAP_DB_MEMSWAP_MIB")"
+        printf '    projetos (%2d ref %-6s)     %18s\n\n' \
+            "$PLATFORM_CAP_PROJECTS" "$(platform_format_mib "$PLATFORM_CAP_PROJECT_MIB")" \
+            "$(platform_format_mib "$(( PLATFORM_CAP_PROJECTS * PLATFORM_CAP_PROJECT_MIB ))")"
 
-    printf '  Postgres derivado\n'
-    printf '    shared_buffers (25%%)         %18s\n' "$(platform_format_mib "$PLATFORM_CAP_SHARED_BUFFERS_MIB")"
-    printf '    maintenance_work_mem         %18s\n' "$(platform_format_mib "$PLATFORM_CAP_MAINTENANCE_MIB")"
-    printf '    work_mem (derivado)          %18s\n' "${PLATFORM_CAP_WORK_MEM_MIB} MiB"
-    printf '    nos de work_mem por query    %18s\n' "$PLATFORM_CAP_WORK_MEM_NODES"
-    printf '    x paralelismo (1 + %d)        %18s\n' \
-        "$PLATFORM_CAP_PARALLEL_PER_GATHER" "$(( 1 + PLATFORM_CAP_PARALLEL_PER_GATHER ))x"
-    printf '    x hash_mem_multiplier        %18s\n' "${PLATFORM_CAP_HASH_MEM_MULTIPLIER}x"
-    printf '    = alocacoes por conexao      %18s\n' "$PLATFORM_CAP_ALLOCATIONS_PER_CONNECTION"
-    printf '    max_connections              %18s\n' "$PLATFORM_CAP_MAX_CONNECTIONS"
-    printf '    conexoes concorrentes (%2d%%)  %18s\n' \
-        "$PLATFORM_CAP_ACTIVE_PERCENT" "$PLATFORM_CAP_ACTIVE_CONNECTIONS"
-    printf '    max_replication_slots        %18s\n' "$PLATFORM_CAP_REPLICATION_SLOTS"
-    printf '    max_wal_senders              %18s\n\n' "$PLATFORM_CAP_WAL_SENDERS"
-
-    printf '  Teto de projetos, por restricao\n'
-    printf '    por memoria de projeto       %18s\n' "$PLATFORM_CAP_BY_MEMORY"
-    printf '    por piso de work_mem         %18s\n' "$PLATFORM_CAP_BY_CONNECTIONS"
-    printf '    teorico por cpu (so medida)  %18s\n' "$PLATFORM_CAP_BY_CPU"
-    printf '    ---------------------------------------------------\n'
-    printf '    TETO (%s)  %*s\n\n' "$PLATFORM_CAP_BINDING" \
-        "$(( 30 - ${#PLATFORM_CAP_BINDING} ))" "$PLATFORM_CAP_PROJECTS"
-
-    printf '  Disco\n'
-    printf '    total no ponto de montagem   %18s\n' "$(platform_format_mib "$PLATFORM_CAP_DISK_MIB")"
-    printf '    folga reservada (%2d%%)        %18s\n' \
-        "$PLATFORM_CAP_RESERVE_PERCENT" "$(platform_format_mib "$PLATFORM_CAP_DISK_RESERVED_MIB")"
-    printf '    max_wal_size                 %18s\n' "$(platform_format_mib "$PLATFORM_CAP_MAX_WAL_MIB")"
-    printf '    min_wal_size                 %18s\n' "$(platform_format_mib "$PLATFORM_CAP_MIN_WAL_MIB")"
-    printf '    max_slot_wal_keep_size       %18s\n' "$(platform_format_mib "$PLATFORM_CAP_SLOT_WAL_KEEP_MIB")"
-    printf '    temp_file_limit por conexao  %18s\n' "$(platform_format_mib "$PLATFORM_CAP_TEMP_FILE_LIMIT_MIB")"
-    printf '    cota por projeto             %18s\n\n' "$(platform_format_mib "$PLATFORM_CAP_PROJECT_DISK_MIB")"
-
-    printf '  Workers do Postgres\n'
-    printf '    autovacuum_max_workers       %18s\n' "$PLATFORM_CAP_AUTOVACUUM_WORKERS"
-    printf '    max_parallel_workers         %18s\n' "$PLATFORM_CAP_MAX_PARALLEL_WORKERS"
-    printf '    max_parallel_workers_per_gather %15s\n' "$PLATFORM_CAP_PARALLEL_PER_GATHER"
-    printf '    max_parallel_maintenance_workers %14s\n' "$PLATFORM_CAP_MAX_PARALLEL_MAINTENANCE"
-    printf '    max_logical_replication_workers %15s\n' "$PLATFORM_CAP_LOGICAL_WORKERS"
-    printf '    max_worker_processes         %18s\n\n' "$PLATFORM_CAP_MAX_WORKER_PROCESSES"
-
-    printf '  CPU (centi-CPU; 100 = 1 nucleo)\n'
-    printf '    alocavel                     %18s\n' "$(( PLATFORM_CAP_ALLOCATABLE_CPUS * 100 ))"
-    printf '    alvo compartilhado (20%%)     %18s\n' "$PLATFORM_CAP_SHARED_CPU_BUDGET_CENTI"
-    printf '    compartilhado apos pisos     %18s\n' "$PLATFORM_CAP_SHARED_CPU_CENTI"
-    printf '    Postgres                     %18s\n' "$PLATFORM_CAP_POSTGRES_CPU_CENTI"
-    printf '    orcamento dos projetos       %18s\n' "$PLATFORM_CAP_PROJECT_CPU_BUDGET_CENTI"
-    printf '    aptidao dos tetos            %18s\n' "$PLATFORM_CAP_CPU_FIT"
-    printf '    sobrecompromisso implicado   %17s%%\n' "$PLATFORM_CAP_CPU_OVERSUBSCRIBE"
-    printf '    limite declarado (max)       %17s%%\n\n' "$PLATFORM_CAP_CPU_OVERSUBSCRIBE_MAX"
+        printf '  Postgres derivado\n'
+        printf '    shared_buffers (25%%)         %18s\n' "$(platform_format_mib "$PLATFORM_CAP_SHARED_BUFFERS_MIB")"
+        printf '    effective_cache_size         %18s\n' "$(platform_format_mib "$PLATFORM_CAP_EFFECTIVE_CACHE_MIB")"
+        printf '    maintenance_work_mem         %18s\n' "$(platform_format_mib "$PLATFORM_CAP_MAINTENANCE_MIB")"
+        printf '    work_mem (derivado)          %18s\n' "${PLATFORM_CAP_WORK_MEM_MIB} MiB"
+        printf '    max_connections              %18s\n' "$PLATFORM_CAP_MAX_CONNECTIONS"
+        printf '    conexoes concorrentes (%2d%%)  %18s\n' \
+            "$PLATFORM_CAP_ACTIVE_PERCENT" "$PLATFORM_CAP_ACTIVE_CONNECTIONS"
+        printf '    alocacoes/conexao (%sx%sx%s)  %18s\n' \
+            "$PLATFORM_CAP_WORK_MEM_NODES" "$(( 1 + PLATFORM_CAP_PARALLEL_PER_GATHER ))" \
+            "$PLATFORM_CAP_HASH_MEM_MULTIPLIER" "$PLATFORM_CAP_ALLOCATIONS_PER_CONNECTION"
+        printf '    cota disco/projeto           %18s\n' "$(platform_format_mib "$PLATFORM_CAP_PROJECT_DISK_MIB")"
+        printf '    cpu aptidao                  %18s\n' "$PLATFORM_CAP_CPU_FIT"
+        printf '    cpu ref (oversub %s%%/%s%%)   %18s\n' \
+            "$PLATFORM_CAP_CPU_OVERSUBSCRIBE" "$PLATFORM_CAP_CPU_OVERSUBSCRIBE_MAX" \
+            "$PLATFORM_CAP_BY_CPU"
+        printf '    cpu_shares                   %18s\n\n' "$PLATFORM_CAP_POSTGRES_CPU_SHARES"
+    fi
 
     printf '  Limites da camada compartilhada\n'
-    printf '    %-20s %8s %8s %8s  %s\n' SERVICO MEMORIA CPU PIDS ORIGEM
-    local entry service
+    printf '    %-22s %8s %8s %10s %8s  %s\n' SERVICO MEMORIA SWAP CPU_SHARES PIDS ORIGEM
+    local entry service memory
     for entry in "${PLATFORM_SHARED_BASELINE_MIB[@]}"; do
         service="${entry%%:*}"
-        printf '    %-20s %7sm %8s %8s  %s\n' "$service" \
-            "$(platform_service_limit_mib "$service" "$PLATFORM_CAP_PROJECTS" "$PLATFORM_CAP_RESERVE_PERCENT" "$PLATFORM_CAP_HOST_CPUS")" \
-            "$(platform_service_cpu_centi "$service" "$PLATFORM_CAP_SHARED_CPU_BUDGET_CENTI")" \
+        platform_service_in_profile "$service" "$PLATFORM_CAP_DEPLOYMENT_PROFILE" || continue
+        memory="$(platform_service_limit_mib "$service" "$PLATFORM_CAP_PROJECTS" "$PLATFORM_CAP_RESERVE_PERCENT" "$PLATFORM_CAP_HOST_CPUS" "$PLATFORM_CAP_ALLOCATABLE_MIB" "$PLATFORM_CAP_DEPLOYMENT_PROFILE")"
+        printf '    %-22s %7sm %7sm %10s %8s  %s\n' "$service" \
+            "$memory" \
+            "$(platform_service_memswap_mib "$service" "$memory")" \
+            "$(platform_service_cpu_shares "$service")" \
             "$(platform_service_pids "$service" "$PLATFORM_CAP_RESERVE_PERCENT")" \
             "$(platform_service_baseline_source "$service" "$PLATFORM_CAP_HOST_CPUS")"
     done
-
-    printf '\n  ORIGEM: "medido" le memory.peak/pids.peak do cgroup neste host.\n'
-    printf '  "referencia" e o fallback de primeira instalacao, escalado pelos\n'
-    printf '  nucleos nos servicos que alocam por scheduler (realtime, supavisor,\n'
-    printf '  studio-nginx). Medicao ceifada pelo proprio limite e descartada.\n'
-    printf '\n  Nao medido (estimativa): o incremento por projeto de realtime,\n'
-    printf '  supavisor e storage. Exige N projetos com trafego real.\n\n'
+    printf '\n'
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
@@ -978,6 +1147,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
         *)
             echo "uso: platform_capacity.sh --report <root_env>" >&2
             echo "     platform_capacity.sh --render-postgres <root_env> <saida>" >&2
+            echo "     platform_capacity.sh --render-compose <root_env> <servidor|api|studio|traefik> <saida>" >&2
             exit 1
             ;;
     esac

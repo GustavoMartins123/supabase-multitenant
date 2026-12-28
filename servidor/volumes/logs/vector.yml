@@ -257,6 +257,9 @@ sinks:
     inputs: [auth_logs]
     encoding: { codec: json }
     method: post
+    buffer:
+      type: memory
+      when_full: drop_newest
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
@@ -269,6 +272,9 @@ sinks:
     inputs: [rest_logs]
     encoding: { codec: json }
     method: post
+    buffer:
+      type: memory
+      when_full: drop_newest
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
@@ -281,6 +287,9 @@ sinks:
     inputs: [storage_logs, storage_gateway_logs]
     encoding: { codec: json }
     method: post
+    buffer:
+      type: memory
+      when_full: drop_newest
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
@@ -293,6 +302,9 @@ sinks:
     inputs: [realtime_logs]
     encoding: { codec: json }
     method: post
+    buffer:
+      type: memory
+      when_full: drop_newest
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
@@ -305,6 +317,9 @@ sinks:
     inputs: [functions_logs]
     encoding: { codec: json }
     method: post
+    buffer:
+      type: memory
+      when_full: drop_newest
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
@@ -317,6 +332,9 @@ sinks:
     inputs: [db_logs]
     encoding: { codec: json }
     method: post
+    buffer:
+      type: memory
+      when_full: drop_newest
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1
@@ -329,6 +347,9 @@ sinks:
     inputs: [gateway_logs]
     encoding: { codec: json }
     method: post
+    buffer:
+      type: memory
+      when_full: drop_newest
     request:
       retry_max_duration_secs: 30
       retry_initial_backoff_secs: 1

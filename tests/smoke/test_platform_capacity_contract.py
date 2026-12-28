@@ -394,8 +394,12 @@ class ComposeLimitsContract(unittest.TestCase):
             self.assertTrue(rendered, target)
             for name, spec in rendered.items():
                 with self.subTest(target=target, service=name):
-                    for key in ("mem_limit", "memswap_limit", "cpus", "pids_limit"):
+                    for key in ("mem_limit", "memswap_limit", "cpu_shares", "pids_limit"):
                         self.assertIn(key, spec)
+                    self.assertNotIn("cpus", spec)
+                    mem = int(str(spec["mem_limit"])[:-1])
+                    swap = int(str(spec["memswap_limit"])[:-1])
+                    self.assertGreater(swap, mem)
 
     def test_authelia_swap_is_present_in_base_compose_and_generated_override(self) -> None:
         import yaml
@@ -405,13 +409,18 @@ class ComposeLimitsContract(unittest.TestCase):
         for name, service in services.items():
             memory = int(service['mem_limit'][:-1])
             swap_total = int(service['memswap_limit'][:-1])
-            self.assertEqual(swap_total, memory * (2 if name == 'authelia' else 1))
+            self.assertEqual(swap_total, memory * 2, name)
 
     def test_swap_scales_with_authentication_memory_and_rejects_invalid_input(self) -> None:
         self.assertEqual(run_helper('platform_service_memswap_mib authelia 512'), '1024')
-        self.assertEqual(run_helper('platform_service_memswap_mib studio-nginx 256'), '256')
+        self.assertEqual(run_helper('platform_service_memswap_mib studio-nginx 256'), '512')
+        self.assertGreater(int(run_helper('platform_db_memswap_mib 4096')), 4096)
         for service, memory in (('unknown', '384'), ('authelia', '-1'), ('authelia', '0'), ('authelia', 'invalid')):
             result = subprocess.run(['bash', '-c', f'source "{HELPER}"; platform_service_memswap_mib {service} {memory}'],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+        for memory in ('-1', '0', 'invalid'):
+            result = subprocess.run(['bash', '-c', f'source "{HELPER}"; platform_db_memswap_mib {memory}'],
                                     capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
 
@@ -499,16 +508,30 @@ class HostAdaptiveBaselineContract(unittest.TestCase):
         flat_small = int(
             run_helper(
                 "PLATFORM_SERVICE_CONTAINER=(); "
-                "platform_service_baseline_mib analytics 4"
+                "platform_service_baseline_mib projects-api 4"
             )
         )
         flat_large = int(
             run_helper(
                 "PLATFORM_SERVICE_CONTAINER=(); "
-                "platform_service_baseline_mib analytics 64"
+                "platform_service_baseline_mib projects-api 64"
             )
         )
         self.assertEqual(flat_small, flat_large)
+
+        analytics_small = int(
+            run_helper(
+                "PLATFORM_SERVICE_CONTAINER=(); "
+                "platform_service_baseline_mib analytics 4"
+            )
+        )
+        analytics_large = int(
+            run_helper(
+                "PLATFORM_SERVICE_CONTAINER=(); "
+                "platform_service_baseline_mib analytics 64"
+            )
+        )
+        self.assertLess(analytics_small, analytics_large)
 
     def test_measurement_reads_the_peak_not_the_instant(self) -> None:
         source = HELPER.read_text(encoding="utf-8")
@@ -540,7 +563,7 @@ class HostAdaptiveBaselineContract(unittest.TestCase):
     def test_worker_per_core_runtimes_scale_with_cores(self) -> None:
         source = HELPER.read_text(encoding="utf-8")
         scaled = source.split("PLATFORM_CPU_SCALED_SERVICES=(", 1)[1].split(")", 1)[0]
-        for service in ("realtime", "supavisor", "studio-nginx"):
+        for service in ("analytics", "realtime", "supavisor", "studio-nginx"):
             with self.subTest(service=service):
                 self.assertIn(service, scaled)
 
@@ -628,12 +651,6 @@ class CpuContract(unittest.TestCase):
         )
 
     def test_cpu_never_lowers_the_ceiling_or_fails_the_host(self) -> None:
-        """Tetos de CPU sao contencao, nao reserva: host pequeno inicia.
-
-        Um projeto medium exige ~17 núcleos somando pisos calibrados — qualquer
-        laptop consumer falhava antes. Agora a derivacao sempre entrega o teto
-        de memoria/work_mem e apenas reporta o sobrecompromisso implicado.
-        """
         scarce_env = (
             "PLATFORM_RESERVE_PERCENT=25\n"
             "PLATFORM_HOST_MEMORY=32g\n"
@@ -647,19 +664,14 @@ class CpuContract(unittest.TestCase):
         scarce = compute(scarce_env)
         self.assertGreaterEqual(int(scarce["PLATFORM_CAP_PROJECTS"]), 1)
         self.assertNotEqual("cpu", scarce["PLATFORM_CAP_BINDING"])
-        # A escassez aparece como sinal, nao como bloqueio.
-        self.assertIn("sobrecomprometido", scarce["PLATFORM_CAP_CPU_FIT"])
-        self.assertGreater(int(scarce["PLATFORM_CAP_CPU_OVERSUBSCRIBE"]), 100)
+        self.assertEqual("proporcional (cpu_shares)", scarce["PLATFORM_CAP_CPU_FIT"])
 
-        # Declarar um maximo generoso inverte apenas o SINAL de aptidao;
-        # o numero de projetos suportados nunca depende da tolerancia.
         relaxed = compute(
             scarce_env + "PLATFORM_CPU_OVERSUBSCRIBE_MAX=200000\n"
         )
         self.assertEqual(
             scarce["PLATFORM_CAP_PROJECTS"], relaxed["PLATFORM_CAP_PROJECTS"]
         )
-        self.assertEqual("dentro do orcamento", relaxed["PLATFORM_CAP_CPU_FIT"])
 
     def test_declared_maximum_is_kept_as_a_report_reference(self) -> None:
         generous = compute(
@@ -668,105 +680,40 @@ class CpuContract(unittest.TestCase):
         strict = compute(
             BASE_ENV.replace("PLATFORM_CPU_OVERSUBSCRIBE_MAX=300", "100")
         )
-        # O maximo declarado nao altera mais o numero de projetos suportados;
-        # ele e so a referencia contra a qual a aptidao (FIT) e comparada.
         self.assertEqual(
             generous["PLATFORM_CAP_PROJECTS"], strict["PLATFORM_CAP_PROJECTS"]
         )
 
-    def test_cpu_is_fully_apportioned(self) -> None:
-        values = compute(BASE_ENV)
-        allocatable = int(values["PLATFORM_CAP_ALLOCATABLE_CPUS"]) * 100
-        self.assertLessEqual(
-            int(values["PLATFORM_CAP_SHARED_CPU_CENTI"])
-            + int(values["PLATFORM_CAP_POSTGRES_CPU_CENTI"]),
-            allocatable,
-        )
-
-    def test_shared_cpu_uses_the_sum_after_per_service_floors(self) -> None:
-        values = compute(BASE_ENV)
+    def test_cpu_shares_replace_hard_quotas_and_prioritize_critical_path(self) -> None:
         source = HELPER.read_text(encoding="utf-8")
-        block = source.split("PLATFORM_SHARED_CPU_FLOOR_CENTI=(", 1)[1].split(
-            ")", 1
-        )[0]
-        floor_total = sum(
-            int(value) for value in re.findall(r'"[a-z-]+:(\d+)"', block)
-        )
-        self.assertGreaterEqual(
-            int(values["PLATFORM_CAP_SHARED_CPU_CENTI"]), floor_total
-        )
-        self.assertGreaterEqual(
-            int(values["PLATFORM_CAP_SHARED_CPU_CENTI"]),
-            int(values["PLATFORM_CAP_SHARED_CPU_BUDGET_CENTI"]),
-        )
+        self.assertNotIn("PLATFORM_SHARED_CPU_FLOOR_CENTI", source)
+        self.assertNotIn("PLATFORM_POSTGRES_CPU_FLOOR_CENTI", source)
+        self.assertNotIn("cpus: \"", source)
 
-    def test_calibrated_small_cpu_floor_starts_at_twenty_seven_cores(self) -> None:
-        """Pisos calibrados viram SINAL, nunca bloqueio: hosts pequenos sobem.
-
-        Antes: <27 nucleos abortava o start.sh inteiro. Agora a derivacao
-        entrega o teto de memoria/work_mem e marca a aptidao de CPU como
-        sobrecomprometida (informativo), deixando a decisao ao operador.
-        """
-        env = (
-            "PLATFORM_RESERVE_PERCENT=25\n"
-            "PLATFORM_HOST_MEMORY=64g\n"
-            "PLATFORM_HOST_CPUS=20\n"
-            "PLATFORM_HOST_DISK=500g\n"
-            "PLATFORM_CPU_OVERSUBSCRIBE_MAX=100\n"
-            "PLATFORM_PROJECT_REFERENCE_MEMORY=256m\n"
-            "PLATFORM_PROJECT_REFERENCE_CPUS=1.85\n"
-        )
-        for cores in (4, 20):
-            with self.subTest(cores=cores):
-                accepted = compute(
-                    env.replace(
-                        "PLATFORM_HOST_CPUS=20",
-                        f"PLATFORM_HOST_CPUS={cores}",
-                    )
-                )
-                self.assertGreaterEqual(int(accepted["PLATFORM_CAP_PROJECTS"]), 1)
-                self.assertIn(
-                    "sobrecomprometido", accepted["PLATFORM_CAP_CPU_FIT"]
-                )
-
-    def test_calibrated_shared_cpu_floors_are_applied(self) -> None:
-        source = HELPER.read_text(encoding="utf-8")
-        block = source.split("PLATFORM_SHARED_CPU_FLOOR_CENTI=(", 1)[1].split(")", 1)[0]
-        floors = {
-            match.group(1): int(match.group(2))
-            for match in re.finditer(r'"([a-z-]+):(\d+)"', block)
-        }
         baseline = source.split("PLATFORM_SHARED_BASELINE_MIB=(", 1)[1].split(")", 1)[0]
-        services = set(re.findall(r'"([a-z-]+):\d+"', baseline))
-        self.assertEqual(services, set(floors))
-        calibrated = {
-            "geoip": 25,
-            "imgproxy": 65,
-            "key-authorizer": 70,
-            "postgres-meta": 60,
-            "realtime": 40,
-            "storage": 75,
-            "studio": 70,
-            "studio-nginx": 45,
-            "supavisor": 95,
+        services = re.findall(r'"([a-z-]+):\d+"', baseline)
+        shares = {
+            service: int(run_helper(f"platform_service_cpu_shares {service}"))
+            for service in services
         }
-        for service, minimum in calibrated.items():
-            with self.subTest(calibrated=service):
-                self.assertGreaterEqual(floors[service], minimum)
-        for service, floor in floors.items():
-            with self.subTest(service=service):
-                value = int(run_helper(f"platform_service_cpu_centi {service} 320"))
-                self.assertGreaterEqual(value, floor)
+        self.assertTrue(all(value > 0 for value in shares.values()))
+        for critical in ("traefik", "key-authorizer", "traffic-redis", "supavisor"):
+            self.assertGreater(shares[critical], shares["analytics"], critical)
+            self.assertGreater(shares[critical], shares["vector"], critical)
 
-    def test_postgres_cpu_floor_is_fixed_scalar(self) -> None:
-        values = compute(BASE_ENV)
-        floor = int(values["PLATFORM_CAP_POSTGRES_CPU_FLOOR_CENTI"])
-        self.assertEqual(floor, 890)
-        self.assertGreaterEqual(
-            int(values["PLATFORM_CAP_POSTGRES_CPU_CENTI"]), floor
+        single = compute(
+            BASE_ENV.replace("PLATFORM_POSTGRES_SHARE_PERCENT=50\n", "")
+            + "DEPLOYMENT_PROFILE=single-node\n"
         )
-        self.assertEqual(int(run_helper("platform_postgres_cpu_floor_centi")), 890)
-        self.assertNotIn("PLATFORM_CAP_PROFILE", values)
+        split = compute(
+            BASE_ENV.replace("PLATFORM_POSTGRES_SHARE_PERCENT=50\n", "")
+            + "DEPLOYMENT_PROFILE=split-node-server\n"
+        )
+        db_single = int(single["PLATFORM_CAP_POSTGRES_CPU_SHARES"])
+        db_split = int(split["PLATFORM_CAP_POSTGRES_CPU_SHARES"])
+        self.assertGreater(db_single, max(shares.values()))
+        self.assertGreater(db_split, db_single)
+        self.assertNotIn("PLATFORM_CAP_PROFILE", single)
 
 
 class DiskContract(unittest.TestCase):
@@ -842,13 +789,17 @@ class SharedTierContract(unittest.TestCase):
             "geoip",
             "traefik-config",
             "deny-service",
+            "storage-vector-proxy",
+            "template-service",
+            "edge-bundler",
+            "redis-sessions",
+            "studio-assistant",
         }
         for array in (
             "PLATFORM_SERVICE_CONTAINER",
             "PLATFORM_SERVICE_COMPOSE",
             "PLATFORM_SHARED_BASELINE_MIB",
             "PLATFORM_SHARED_CPU_WEIGHT",
-            "PLATFORM_SHARED_CPU_FLOOR_CENTI",
             "PLATFORM_SHARED_PIDS_BASELINE",
         ):
             block = source.split(f"{array}=(", 1)[1].split(")", 1)[0]
@@ -900,7 +851,7 @@ class SharedTierContract(unittest.TestCase):
         for service in services:
             for fn, args in (
                 ("platform_service_limit_mib", f'"{service}" 5 20'),
-                ("platform_service_cpu_centi", f'"{service}" 320'),
+                ("platform_service_cpu_shares", f'"{service}"'),
                 ("platform_service_pids", f'"{service}" 20'),
             ):
                 with self.subTest(service=service, fn=fn):
@@ -935,7 +886,7 @@ class SharedLimitsReapplicationContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = pathlib.Path(tmp) / 'docker-arguments'
             script = f'''source "{HELPER}"
-platform_compute_capacity() {{ PLATFORM_CAP_PROJECTS=0; PLATFORM_CAP_RESERVE_PERCENT=20; PLATFORM_CAP_HOST_CPUS=4; PLATFORM_CAP_SHARED_CPU_BUDGET_CENTI=320; }}
+platform_compute_capacity() {{ PLATFORM_CAP_PROJECTS=0; PLATFORM_CAP_RESERVE_PERCENT=20; PLATFORM_CAP_HOST_CPUS=4; PLATFORM_CAP_ALLOCATABLE_MIB=0; PLATFORM_CAP_DEPLOYMENT_PROFILE=single-node; }}
 platform_service_limit_mib() {{ printf 384; }}
 PLATFORM_SHARED_BASELINE_MIB=("authelia:192")
 docker() {{
@@ -947,7 +898,10 @@ platform_apply_shared_limits unused.env
 '''
             result = subprocess.run(['bash', '-c', script], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('--memory 384m --memory-swap 768m', log.read_text())
+            logged = log.read_text()
+            self.assertIn('--memory 384m --memory-swap 768m', logged)
+            self.assertIn('--cpu-shares ', logged)
+            self.assertNotIn('--cpus ', logged)
             result = subprocess.run(['bash', '-c', 'UPDATE_EXIT_CODE=1; ' + script], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('nao foi possivel aplicar limites em authelia', result.stderr)
@@ -963,6 +917,126 @@ platform_apply_shared_limits unused.env
                     "platform_apply_shared_limits", script.read_text(encoding="utf-8")
                 )
                 self.assertNotIn('Aviso: limites da camada compartilhada nao foram reaplicados', script.read_text(encoding='utf-8'))
+
+
+class DeploymentProfileContract(unittest.TestCase):
+    def test_split_node_server_excludes_studio_and_scales_postgres_higher(self) -> None:
+        base_auto = BASE_ENV.replace("PLATFORM_POSTGRES_SHARE_PERCENT=50\n", "")
+        single = compute(base_auto + "DEPLOYMENT_PROFILE=single-node\n")
+        split = compute(base_auto + "DEPLOYMENT_PROFILE=split-node-server\n")
+        self.assertGreater(
+            int(single["PLATFORM_CAP_SHARED_TOTAL_MIB"]),
+            int(split["PLATFORM_CAP_SHARED_TOTAL_MIB"]),
+        )
+        self.assertGreater(
+            int(split["PLATFORM_CAP_POSTGRES_MIB"]),
+            int(single["PLATFORM_CAP_POSTGRES_MIB"]),
+        )
+        self.assertGreater(
+            int(split["PLATFORM_CAP_SHARED_BUFFERS_MIB"]),
+            int(single["PLATFORM_CAP_SHARED_BUFFERS_MIB"]),
+        )
+        host = int(single["PLATFORM_CAP_HOST_MIB"])
+        self.assertEqual(int(single["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"]), host * 55 // 100)
+        self.assertEqual(int(split["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"]), host * 72 // 100)
+        self.assertGreater(
+            int(split["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"]),
+            int(split["PLATFORM_CAP_SHARED_BUFFERS_MIB"]) * 2,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root_env = pathlib.Path(tmp) / ".env"
+            root_env.write_text(base_auto + "DEPLOYMENT_PROFILE=split-node-server\n", encoding="utf-8")
+            result = subprocess.run(
+                [
+                    shutil.which("bash") or "bash",
+                    "-c",
+                    f'source "{HELPER}"; platform_render_compose_override "{root_env}" studio "{tmp}/studio.yml"',
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_split_node_studio_sizes_only_studio_services_locally(self) -> None:
+        import yaml
+
+        studio_env = "PLATFORM_HOST_MEMORY=8g\nPLATFORM_HOST_CPUS=4\nPLATFORM_RESERVE_PERCENT=25\nDEPLOYMENT_PROFILE=split-node-studio\n"
+        values = compute(studio_env)
+        self.assertEqual(int(values["PLATFORM_CAP_POSTGRES_MIB"]), 0)
+        self.assertEqual(values["PLATFORM_CAP_BINDING"], "studio")
+        with tempfile.TemporaryDirectory() as tmp:
+            root_env = pathlib.Path(tmp) / ".env"
+            root_env.write_text(studio_env, encoding="utf-8")
+            out = pathlib.Path(tmp) / "studio.yml"
+            run_helper(f'platform_render_compose_override "{root_env}" studio "{out}"')
+            services = set((yaml.safe_load(out.read_text(encoding="utf-8"))["services"]).keys())
+            self.assertEqual(
+                services,
+                {"studio", "nginx", "authelia", "redis-sessions", "studio-assistant"},
+            )
+            for forbidden in ("servidor", "api", "traefik"):
+                res = subprocess.run(
+                    [
+                        shutil.which("bash") or "bash",
+                        "-c",
+                        f'source "{HELPER}"; platform_render_compose_override "{root_env}" {forbidden} "{tmp}/{forbidden}.yml"',
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(res.returncode, 0)
+            pg_res = subprocess.run(
+                [
+                    shutil.which("bash") or "bash",
+                    "-c",
+                    f'source "{HELPER}"; platform_render_postgres_conf "{root_env}" "{tmp}/pg.conf"',
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(pg_res.returncode, 0)
+
+    def test_postgres_budget_does_not_shrink_with_reference_project_memory(self) -> None:
+        env_1g = BASE_ENV
+        env_4g = BASE_ENV.replace(
+            "PLATFORM_PROJECT_REFERENCE_MEMORY=1g",
+            "PLATFORM_PROJECT_REFERENCE_MEMORY=4g",
+        )
+        v1 = compute(env_1g)
+        v4 = compute(env_4g)
+        self.assertEqual(v1["PLATFORM_CAP_POSTGRES_MIB"], v4["PLATFORM_CAP_POSTGRES_MIB"])
+        self.assertEqual(v1["PLATFORM_CAP_SHARED_BUFFERS_MIB"], v4["PLATFORM_CAP_SHARED_BUFFERS_MIB"])
+        self.assertEqual(v1["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"], v4["PLATFORM_CAP_EFFECTIVE_CACHE_MIB"])
+
+    def test_critical_services_avoid_tiny_hard_caps(self) -> None:
+        import yaml
+
+        env_16g = BASE_ENV.replace("PLATFORM_HOST_MEMORY=32g", "PLATFORM_HOST_MEMORY=16g").replace(
+            "PLATFORM_HOST_CPUS=32", "PLATFORM_HOST_CPUS=16"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root_env = pathlib.Path(tmp) / ".env"
+            root_env.write_text(env_16g, encoding="utf-8")
+            rendered = {}
+            for target in ("servidor", "api", "traefik"):
+                out = pathlib.Path(tmp) / f"{target}.yml"
+                run_helper(f'platform_render_compose_override "{root_env}" {target} "{out}"')
+                rendered.update(yaml.safe_load(out.read_text(encoding="utf-8"))["services"])
+        for svc in (
+            "traefik",
+            "key-authorizer",
+            "client-configuration",
+            "projects-api",
+            "vector",
+            "geoip-api",
+            "storage-data-plane",
+            "storage-vector-proxy",
+        ):
+            mem = int(str(rendered[svc]["mem_limit"])[:-1])
+            swap = int(str(rendered[svc]["memswap_limit"])[:-1])
+            self.assertGreater(mem, 160, svc)
+            self.assertEqual(swap, mem * 2, svc)
 
 
 if __name__ == "__main__":
