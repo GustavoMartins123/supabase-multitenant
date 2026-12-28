@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any, Literal
 from urllib.parse import urlsplit
 import uuid
+import weakref
 import zipfile
 
 from dotenv import dotenv_values
@@ -28,17 +29,54 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 
 from app import edge_bundler, edge_function_store as store, edge_functions
 from app.database import get_pool
-from app.dependencies import ensure_project_member_access, get_public_project_row, resolve_authenticated_user
+from app.dependencies import (
+    ensure_project_member_access,
+    get_public_project_row,
+    resolve_authenticated_user,
+    resolve_user_claims_from_hmac_token,
+)
+from app.directory_service import confirm_directory
 from app.functions_network import network_hosts
 from app.meta_connections import get_project_meta_connection_string
 from app.opaque_keys import generate_opaque_key, parse_opaque_key
 from app.project_secret_service import encrypt_project_material, decrypt_project_material
-from app.validation import validate_project_ref
+from app.validation import normalize_groups, validate_project_ref
 
 ROOT = Path('/docker')
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix='/api/projects/{ref}/edge-functions', tags=['studio-edge-functions'])
 SETTINGS = {'EDGE_FUNCTIONS_ENABLED', 'FUNCTIONS_ALLOWED_NETWORK_HOSTS'}
+_DEFAULT_ASYNC_CLIENT = httpx.AsyncClient
+_runtime_http_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+def _get_runtime_http_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _runtime_http_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(follow_redirects=False, trust_env=False)
+        _runtime_http_clients[loop] = client
+    return client
+
+
+async def close_runtime_http_clients() -> None:
+    loop = asyncio.get_running_loop()
+    client = _runtime_http_clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
+
+
+@asynccontextmanager
+async def _runtime_http_client_ctx(*, timeout: float | httpx.Timeout):
+    if httpx.AsyncClient is _DEFAULT_ASYNC_CLIENT:
+        yield _get_runtime_http_client(), timeout
+    else:
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            yield client, None
 
 
 class CodeFile(BaseModel):
@@ -374,9 +412,43 @@ async def management_context(ref, request, response, pool, *, allow_query: bool 
         await ensure_project_member_access(conn, project_id=project['id'], auth_user=user)
     locked_project = (project['id'], project['name'], project['tenant_uuid'])
     async with edge_functions.configuration_lock(ROOT, project['name']):
-        # No database connection is held while waiting for lifecycle or directory I/O.
-        user = await resolve_authenticated_user(request, pool)
+        signed_user_id, token_claims = resolve_user_claims_from_hmac_token(request)
+        if signed_user_id != user['db_user_id']:
+            raise HTTPException(403, 'User identity changed while waiting; reload before continuing')
+        snapshot = await confirm_directory(pool)
+        if token_claims.get('directory_revision') != snapshot.revision:
+            raise HTTPException(403, 'User token does not match the canonical directory')
         async with pool.acquire() as conn:
+            user_row = await conn.fetchrow(
+                """
+                SELECT
+                    u.id,
+                    u.authelia_username,
+                    u.display_name,
+                    u.is_active,
+                    COALESCE(
+                        array_agg(ug.group_name) FILTER (WHERE ug.group_name IS NOT NULL),
+                        ARRAY[]::text[]
+                    ) AS groups
+                FROM users u
+                LEFT JOIN user_groups ug ON ug.user_id = u.id
+                WHERE u.id = $1
+                GROUP BY u.id
+                """,
+                user['db_user_id'],
+            )
+            if not user_row:
+                raise HTTPException(403, "Usuário não sincronizado com o banco")
+            if not user_row["is_active"]:
+                raise HTTPException(403, "Usuário desativado")
+            groups = normalize_groups(user_row["groups"])
+            user = {
+                **user,
+                "username": user_row["authelia_username"],
+                "display_name": user_row["display_name"],
+                "groups": groups,
+                "is_global_admin": "admin" in groups,
+            }
             project = await get_public_project_row(conn, ref)
             if (project['id'], project['name'], project['tenant_uuid']) != locked_project:
                 raise HTTPException(409, 'Project identity changed while waiting; reload before continuing')
@@ -659,17 +731,19 @@ async def _fetch_merged_logs(
         if level:
             params['level'] = level
         try:
-            async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
-                resp = await client.get(
-                    f'{_runtime_base_url()}/__logs',
-                    headers={
+            async with _runtime_http_client_ctx(timeout=2.0) as (client, req_timeout):
+                get_kwargs: dict[str, Any] = {
+                    'headers': {
                         'X-Project-Name': project['name'],
                         'X-Project-Ref': project['public_ref'],
                         'X-Logs-Timestamp': ts,
                         'X-Logs-Signature': sig,
                     },
-                    params=params,
-                )
+                    'params': params,
+                }
+                if req_timeout is not None:
+                    get_kwargs['timeout'] = req_timeout
+                resp = await client.get(f'{_runtime_base_url()}/__logs', **get_kwargs)
             if resp.status_code in {200, 404}:
                 runtime_connected = True
             if resp.status_code == 200:
@@ -2021,12 +2095,11 @@ async def _execute_function_http(
     effective_timeout_ms = worker_timeout_ms if isinstance(worker_timeout_ms, int) and worker_timeout_ms > 0 else default_timeout_ms
     http_timeout_sec = max(65.0, (effective_timeout_ms / 1000.0) + 5.0)
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(http_timeout_sec, connect=5.0),
-            follow_redirects=False,
-            trust_env=False,
-        ) as client:
-            async with client.stream(method, target_url, headers=headers, content=req_body) as upstream:
+        async with _runtime_http_client_ctx(timeout=httpx.Timeout(http_timeout_sec, connect=5.0)) as (client, req_timeout):
+            stream_kwargs: dict[str, Any] = {'headers': headers, 'content': req_body}
+            if req_timeout is not None:
+                stream_kwargs['timeout'] = req_timeout
+            async with client.stream(method, target_url, **stream_kwargs) as upstream:
                 resp_status = upstream.status_code
                 for k, v in upstream.headers.multi_items():
                     kl = k.lower()

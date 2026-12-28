@@ -1,6 +1,10 @@
 """Rotas internas consumidas por Nginx, Studio e serviços do control plane."""
 
+import os
 import re
+import stat
+import weakref
+import asyncio
 from typing import Any
 
 import httpx
@@ -18,6 +22,7 @@ from app.dependencies import (
     get_public_project_row,
     resolve_authenticated_user,
 )
+from app.project_env_secrets import PROJECTS_ROOT
 from app.project_settings import get_project_file_size_limit
 from app.project_secret_service import decrypt_project_secret
 from app.runtime_config import (
@@ -31,6 +36,48 @@ from app.studio_administrative_keys import get_studio_administrative_key
 
 
 router = APIRouter(tags=["internal"])
+_DEFAULT_ASYNC_CLIENT = httpx.AsyncClient
+_ORIGINAL_GET_PROJECT_FILE_SIZE_LIMIT = get_project_file_size_limit
+_analytics_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+_file_size_limit_cache: dict[str, tuple[tuple[int, int, int, int, int, int], str]] = {}
+
+
+def _get_analytics_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _analytics_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0))
+        _analytics_clients[loop] = client
+    return client
+
+
+async def close_internal_http_clients() -> None:
+    loop = asyncio.get_running_loop()
+    client = _analytics_clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
+
+
+def get_cached_project_file_size_limit(project_name: str) -> str:
+    if get_project_file_size_limit is not _ORIGINAL_GET_PROJECT_FILE_SIZE_LIMIT:
+        return get_project_file_size_limit(project_name)
+    env_path = PROJECTS_ROOT / project_name / ".env"
+    try:
+        parent_st = os.stat(env_path.parent, follow_symlinks=False)
+        st = os.stat(env_path, follow_symlinks=False)
+    except OSError:
+        _file_size_limit_cache.pop(project_name, None)
+        return get_project_file_size_limit(project_name)
+    if not stat.S_ISDIR(parent_st.st_mode) or not stat.S_ISREG(st.st_mode):
+        _file_size_limit_cache.pop(project_name, None)
+        return get_project_file_size_limit(project_name)
+    signature = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, parent_st.st_dev, parent_st.st_ino)
+    cached = _file_size_limit_cache.get(project_name)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    limit = get_project_file_size_limit(project_name)
+    _file_size_limit_cache[project_name] = (signature, limit)
+    return limit
 
 
 class UserSyncResponse(BaseModel):
@@ -186,9 +233,8 @@ async def proxy_global_analytics(
         upstream_headers["content-type"] = "application/json"
 
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(60.0, connect=5.0)
-        ) as client:
+        if httpx.AsyncClient is _DEFAULT_ASYNC_CLIENT:
+            client = _get_analytics_client()
             upstream = await client.request(
                 request.method,
                 f"{ANALYTICS_INTERNAL_URL}/{analytics_path}",
@@ -196,6 +242,17 @@ async def proxy_global_analytics(
                 headers=upstream_headers,
                 content=body,
             )
+        else:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(60.0, connect=5.0)
+            ) as client:
+                upstream = await client.request(
+                    request.method,
+                    f"{ANALYTICS_INTERNAL_URL}/{analytics_path}",
+                    params=query_items,
+                    headers=upstream_headers,
+                    content=body,
+                )
     except httpx.HTTPError as exc:
         raise HTTPException(502, "Analytics service unavailable") from exc
 
@@ -304,7 +361,7 @@ async def get_studio_project_context(
             "display_name": project["display_name"] or project["name"],
             "role": role,
             "anon_key": anon_key,
-            "file_size_limit": int(get_project_file_size_limit(project["name"])),
+            "file_size_limit": int(get_cached_project_file_size_limit(project["name"])),
             "project_key_version": keys["project_key_version"],
             "enc_admin_key": enc_admin_key,
         },

@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import uuid
@@ -26,9 +27,10 @@ from .commands import (
     COMMAND_HANDLERS,
     CommandContext,
     CommandOutcome,
+    PROJECT_SERVICE_ORDER,
     RunningCommandState,
+    compose_project_label,
     container_names,
-    match_project,
     docker_ps_all,
 )
 from .config import AgentConfig
@@ -50,6 +52,35 @@ DB_SHUTDOWN_TIMEOUT = 10.0
 LISTEN_CONNECT_TIMEOUT = 10.0
 
 logger = logging.getLogger("hostagent")
+
+
+_SUPABASE_CONTAINER_RE = re.compile(r"^supabase-[a-z0-9]+-([a-z_][a-z0-9_]{2,39})$")
+_COMPOSE_CONTAINER_RE = re.compile(
+    rf"^([a-z_][a-z0-9_]{{2,39}})-(?:{'|'.join(PROJECT_SERVICE_ORDER)})-[0-9]+$"
+)
+
+
+def _match_container_project(
+    container: dict[str, Any],
+    names: list[str],
+    project_index: dict[str, int],
+) -> str | None:
+    label = compose_project_label(container)
+    matched: str | None = None
+    matched_order = len(project_index)
+    for name in names:
+        for pattern in (_SUPABASE_CONTAINER_RE, _COMPOSE_CONTAINER_RE):
+            hit = pattern.fullmatch(name)
+            if not hit:
+                continue
+            candidate = hit.group(1)
+            order = project_index.get(candidate)
+            if order is None or order >= matched_order:
+                continue
+            if label is None or label == candidate:
+                matched = candidate
+                matched_order = order
+    return matched
 
 
 class HostAgent:
@@ -194,25 +225,25 @@ class HostAgent:
         if not projects:
             await db.replace_container_state(self.pool, [])
             return
+        project_index = {project: index for index, project in enumerate(projects)}
         entries: list[dict[str, str]] = []
         for container in await docker_ps_all():
             names = container_names(container)
             if not names:
                 continue
-            for project in projects:
-                if match_project(container, project):
-                    entries.append(
-                        {
-                            "container_name": names[0],
-                            "project": project,
-                            "state": container.get("State", ""),
-                            "status": container.get("Status", ""),
-                            "image": container.get("Image", ""),
-                            "ports": container.get("Ports", ""),
-                            "created_at_text": container.get("CreatedAt", ""),
-                        }
-                    )
-                    break
+            project = _match_container_project(container, names, project_index)
+            if project is not None:
+                entries.append(
+                    {
+                        "container_name": names[0],
+                        "project": project,
+                        "state": container.get("State", ""),
+                        "status": container.get("Status", ""),
+                        "image": container.get("Image", ""),
+                        "ports": container.get("Ports", ""),
+                        "created_at_text": container.get("CreatedAt", ""),
+                    }
+                )
         await db.replace_container_state(self.pool, entries)
 
     async def _lease_loop(self) -> None:

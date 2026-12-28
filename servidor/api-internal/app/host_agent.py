@@ -31,8 +31,123 @@ OFFLINE_QUEUE_GRACE_SECONDS = 60
 WAIT_EXTRA_MARGIN_SECONDS = 120
 LEASE_EXPIRED_GRACE_SECONDS = 60
 STATE_FRESHNESS_LIMIT_SECONDS = 60
+COMMAND_EVENTS_CHANNEL = "host_agent_command_events"
 
 ProgressCallback = Callable[[asyncpg.Record], Awaitable[None]]
+
+
+class _CommandWaitHub:
+    """Single dedicated LISTEN connection waking pending wait_command callers."""
+
+    def __init__(self) -> None:
+        self._connection: asyncpg.Connection | None = None
+        self._waiters: dict[str, set[asyncio.Event]] = {}
+        self._ready = False
+        self._closed = False
+        self._dsn: str | None = None
+        self._reconnect_task: asyncio.Task[None] | None = None
+
+    async def _connect(self, dsn: str) -> None:
+        conn = await asyncpg.connect(dsn, timeout=5.0)
+        try:
+            conn.add_termination_listener(self._terminated)
+            await conn.add_listener(COMMAND_EVENTS_CHANNEL, self._notification)
+        except BaseException:
+            await conn.close()
+            raise
+        if self._closed:
+            await conn.close()
+            return
+        self._connection = conn
+        self._ready = True
+        self._wake_all()
+
+    async def start(self, dsn: str) -> None:
+        self._dsn = dsn
+        self._closed = False
+        if self._connection is not None and not self._connection.is_closed():
+            return
+        await self._connect(dsn)
+
+    def is_ready(self) -> bool:
+        return self._ready and self._connection is not None and not self._connection.is_closed()
+
+    def register(self, command_id: uuid.UUID) -> asyncio.Event:
+        event = asyncio.Event()
+        self._waiters.setdefault(str(command_id), set()).add(event)
+        return event
+
+    def unregister(self, command_id: uuid.UUID, event: asyncio.Event) -> None:
+        key = str(command_id)
+        events = self._waiters.get(key)
+        if not events:
+            return
+        events.discard(event)
+        if not events:
+            self._waiters.pop(key, None)
+
+    def _wake_all(self) -> None:
+        for group in tuple(self._waiters.values()):
+            for event in tuple(group):
+                event.set()
+
+    def _notification(self, _connection, _pid, _channel, payload: str) -> None:
+        if not payload:
+            self._wake_all()
+            return
+        events = self._waiters.get(payload)
+        if events:
+            for event in tuple(events):
+                event.set()
+
+    async def _reconnect_loop(self) -> None:
+        max_delay = max(0.5, min(OFFLINE_QUEUE_GRACE_SECONDS, LEASE_EXPIRED_GRACE_SECONDS) / 6)
+        delay = 0.5
+        while not self._closed and self._dsn is not None:
+            try:
+                await asyncio.sleep(delay)
+                if self._closed or self._dsn is None or self.is_ready():
+                    return
+                await self._connect(self._dsn)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                delay = min(delay * 2, max_delay)
+
+    def _terminated(self, connection) -> None:
+        if connection is not None and self._connection is not None and connection is not self._connection:
+            return
+        self._ready = False
+        if connection is not None:
+            self._connection = None
+        self._wake_all()
+        if not self._closed and self._dsn is not None:
+            if self._reconnect_task is None or self._reconnect_task.done():
+                try:
+                    self._reconnect_task = asyncio.get_running_loop().create_task(self._reconnect_loop())
+                except RuntimeError:
+                    pass
+
+    async def close(self) -> None:
+        self._closed = True
+        self._ready = False
+        reconnect_task = self._reconnect_task
+        self._reconnect_task = None
+        if reconnect_task is not None and not reconnect_task.done():
+            reconnect_task.cancel()
+            try:
+                await reconnect_task
+            except asyncio.CancelledError:
+                pass
+        self._wake_all()
+        conn = self._connection
+        self._connection = None
+        if conn is not None and not conn.is_closed():
+            await conn.close()
+
+
+command_wait_hub = _CommandWaitHub()
 
 
 class HostAgentError(RuntimeError):
@@ -168,106 +283,121 @@ async def wait_command(
     last_progress_key: tuple[Any, ...] | None = None
 
     while True:
-        row = await pool.fetchrow(
-            "SELECT * FROM host_agent_commands WHERE id = $1", command_id
-        )
-        if row is None:
-            raise HostAgentError("command_missing", "Intencao sumiu do banco.")
-
-        if row["status"] in {"done", "failed", "cancelled"}:
-            if row["status"] != "done" and on_progress is not None:
-                await on_progress(row)
-            return row
-
-        if on_progress is not None:
-            progress_key = (row["status"], row["progress"], row["current_step"], row["message"])
-            if progress_key != last_progress_key:
-                last_progress_key = progress_key
-                await on_progress(row)
-
-        now = time.monotonic()
-        if deadline is None or row["status"] != last_status:
-            # Cobre tambem o tempo em fila (ex.: outro comando do mesmo
-            # projeto em execucao) para a espera nunca ficar sem teto. O
-            # deadline reinicia na transicao queued -> running porque o
-            # timeout real e contado pelo agent a partir do inicio.
-            deadline = now + row["timeout_seconds"] + WAIT_EXTRA_MARGIN_SECONDS
-        last_status = row["status"]
-        if row["status"] == "queued":
-            if now > deadline:
-                await pool.execute(
-                    """
-                    UPDATE host_agent_commands
-                    SET status = 'cancelled',
-                        error_code = 'queue_wait_timeout',
-                        message = 'Comando expirou aguardando o host-agent.',
-                        finished_at = now(),
-                        updated_at = now()
-                    WHERE id = $1 AND status = 'queued'
-                    """,
-                    command_id,
-                )
-                continue
-            if await worker_alive(pool):
-                queued_offline_since = None
-            elif queued_offline_since is None:
-                queued_offline_since = now
-            elif now - queued_offline_since > OFFLINE_QUEUE_GRACE_SECONDS:
-                cancelled = await pool.execute(
-                    """
-                    UPDATE host_agent_commands
-                    SET status = 'cancelled',
-                        error_code = 'host_agent_offline',
-                        message = 'Nenhum host-agent ativo para executar o comando.',
-                        finished_at = now(),
-                        updated_at = now()
-                    WHERE id = $1 AND status = 'queued'
-                    """,
-                    command_id,
-                )
-                if cancelled.endswith("1"):
-                    raise HostAgentOffline()
-        elif row["status"] == "running":
-            expired = await pool.fetchval(
-                """
-                SELECT 1 FROM host_agent_commands
-                WHERE id = $1
-                  AND status = 'running'
-                  AND lease_expires_at < now() - make_interval(secs => $2)
-                """,
-                command_id,
-                LEASE_EXPIRED_GRACE_SECONDS,
+        wait_hub = globals().get("command_wait_hub")
+        event: asyncio.Event | None = None
+        if wait_hub is not None and poll_interval > 0 and wait_hub.is_ready():
+            event = wait_hub.register(command_id)
+        try:
+            row = await pool.fetchrow(
+                "SELECT * FROM host_agent_commands WHERE id = $1", command_id
             )
-            if expired:
-                await pool.execute(
-                    """
-                    UPDATE host_agent_commands
-                    SET status = 'failed',
-                        error_code = 'lease_expired',
-                        message = 'Lease expirado sem heartbeat do worker.',
-                        finished_at = now(),
-                        updated_at = now()
-                    WHERE id = $1 AND status = 'running'
-                    """,
-                    command_id,
-                )
-                continue
-            if now > deadline:
-                await pool.execute(
-                    """
-                    UPDATE host_agent_commands
-                    SET status = 'failed',
-                        error_code = 'api_wait_timeout',
-                        message = 'Comando ultrapassou o timeout e a margem de espera.',
-                        finished_at = now(),
-                        updated_at = now()
-                    WHERE id = $1 AND status = 'running'
-                    """,
-                    command_id,
-                )
-                continue
+            if row is None:
+                raise HostAgentError("command_missing", "Intencao sumiu do banco.")
 
-        await asyncio.sleep(poll_interval)
+            if row["status"] in {"done", "failed", "cancelled"}:
+                if row["status"] != "done" and on_progress is not None:
+                    await on_progress(row)
+                return row
+
+            if on_progress is not None:
+                progress_key = (row["status"], row["progress"], row["current_step"], row["message"])
+                if progress_key != last_progress_key:
+                    last_progress_key = progress_key
+                    await on_progress(row)
+
+            now = time.monotonic()
+            if deadline is None or row["status"] != last_status:
+                # Cobre tambem o tempo em fila (ex.: outro comando do mesmo
+                # projeto em execucao) para a espera nunca ficar sem teto. O
+                # deadline reinicia na transicao queued -> running porque o
+                # timeout real e contado pelo agent a partir do inicio.
+                deadline = now + row["timeout_seconds"] + WAIT_EXTRA_MARGIN_SECONDS
+            last_status = row["status"]
+            if row["status"] == "queued":
+                if now > deadline:
+                    await pool.execute(
+                        """
+                        UPDATE host_agent_commands
+                        SET status = 'cancelled',
+                            error_code = 'queue_wait_timeout',
+                            message = 'Comando expirou aguardando o host-agent.',
+                            finished_at = now(),
+                            updated_at = now()
+                        WHERE id = $1 AND status = 'queued'
+                        """,
+                        command_id,
+                    )
+                    continue
+                if await worker_alive(pool):
+                    queued_offline_since = None
+                elif queued_offline_since is None:
+                    queued_offline_since = now
+                elif now - queued_offline_since > OFFLINE_QUEUE_GRACE_SECONDS:
+                    cancelled = await pool.execute(
+                        """
+                        UPDATE host_agent_commands
+                        SET status = 'cancelled',
+                            error_code = 'host_agent_offline',
+                            message = 'Nenhum host-agent ativo para executar o comando.',
+                            finished_at = now(),
+                            updated_at = now()
+                        WHERE id = $1 AND status = 'queued'
+                        """,
+                        command_id,
+                    )
+                    if cancelled.endswith("1"):
+                        raise HostAgentOffline()
+            elif row["status"] == "running":
+                expired = await pool.fetchval(
+                    """
+                    SELECT 1 FROM host_agent_commands
+                    WHERE id = $1
+                      AND status = 'running'
+                      AND lease_expires_at < now() - make_interval(secs => $2)
+                    """,
+                    command_id,
+                    LEASE_EXPIRED_GRACE_SECONDS,
+                )
+                if expired:
+                    await pool.execute(
+                        """
+                        UPDATE host_agent_commands
+                        SET status = 'failed',
+                            error_code = 'lease_expired',
+                            message = 'Lease expirado sem heartbeat do worker.',
+                            finished_at = now(),
+                            updated_at = now()
+                        WHERE id = $1 AND status = 'running'
+                        """,
+                        command_id,
+                    )
+                    continue
+                if now > deadline:
+                    await pool.execute(
+                        """
+                        UPDATE host_agent_commands
+                        SET status = 'failed',
+                            error_code = 'api_wait_timeout',
+                            message = 'Comando ultrapassou o timeout e a margem de espera.',
+                            finished_at = now(),
+                            updated_at = now()
+                        WHERE id = $1 AND status = 'running'
+                        """,
+                        command_id,
+                    )
+                    continue
+
+            if event is not None and wait_hub.is_ready():
+                try:
+                    fallback = min(OFFLINE_QUEUE_GRACE_SECONDS, LEASE_EXPIRED_GRACE_SECONDS) / 6
+                    await asyncio.wait_for(event.wait(), timeout=max(poll_interval, fallback))
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(poll_interval)
+        finally:
+            if event is not None:
+                wait_hub.unregister(command_id, event)
 
 
 async def run_command(

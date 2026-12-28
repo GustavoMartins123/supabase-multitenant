@@ -14,8 +14,7 @@ from collections import OrderedDict
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.database import get_pool
 from app.internal_hmac import (
@@ -121,11 +120,9 @@ async def _claim_nonce_in_memory(service: str, nonce: str, *, now: float) -> boo
         return True
 
 
-async def authenticate_internal_request(request: Request) -> JSONResponse | None:
-    """Exige internal-hmac-v1 em toda a Projects API, exceto healthz."""
-    if request.url.path == "/healthz":
-        return None
-
+def _validate_internal_headers(
+    request: Request,
+) -> tuple[str, int, str, str, str] | JSONResponse:
     headers = request.headers
     version = headers.get("X-Internal-Version") or ""
     service = headers.get("X-Internal-Service") or ""
@@ -151,7 +148,15 @@ async def authenticate_internal_request(request: Request) -> JSONResponse | None
     if abs(now - timestamp) > INTERNAL_HMAC_MAX_SKEW_SECONDS:
         return _json_error(401, "Unauthorized: Expired internal HMAC signature")
 
-    body = await request.body()
+    return service, timestamp, nonce, signature, version
+
+
+async def _verify_internal_body_and_nonce(
+    request: Request,
+    body: bytes,
+    parsed: tuple[str, int, str, str, str],
+) -> JSONResponse | None:
+    service, timestamp, nonce, signature, version = parsed
     target = request_target_from_scope(request.scope)
     if not verify_internal_hmac_signature(
         STUDIO_GATEWAY_HMAC_SECRET,
@@ -166,6 +171,7 @@ async def authenticate_internal_request(request: Request) -> JSONResponse | None
     ):
         return _json_error(403, "Forbidden: Invalid internal HMAC signature")
 
+    now = int(time.time())
     try:
         claimed = await _claim_nonce(service, nonce, now=float(now))
     except Exception:  # noqa: BLE001
@@ -177,15 +183,64 @@ async def authenticate_internal_request(request: Request) -> JSONResponse | None
     return None
 
 
-class InternalServiceAuthenticationMiddleware(BaseHTTPMiddleware):
-    """Camada externa que valida a identidade criptografica do caller."""
+async def authenticate_internal_request(request: Request) -> JSONResponse | None:
+    """Exige internal-hmac-v1 em toda a Projects API, exceto healthz."""
+    if request.url.path == "/healthz":
+        return None
 
-    async def dispatch(
-        self,
-        request: Request,
-        call_next: RequestResponseEndpoint,
-    ) -> Response:
-        auth_error = await authenticate_internal_request(request)
+    parsed = _validate_internal_headers(request)
+    if isinstance(parsed, JSONResponse):
+        return parsed
+
+    body = await request.body()
+    return await _verify_internal_body_and_nonce(request, body, parsed)
+
+
+class InternalServiceAuthenticationMiddleware:
+    """Camada externa ASGI pura que valida a identidade criptografica do caller."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope, receive=receive)
+        if request.url.path == "/healthz":
+            await self.app(scope, receive, send)
+            return
+
+        parsed = _validate_internal_headers(request)
+        if isinstance(parsed, JSONResponse):
+            await parsed(scope, receive, send)
+            return
+
+        body_chunks: list[bytes] = []
+        more_body = True
+        while more_body:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            if chunk:
+                body_chunks.append(chunk)
+            more_body = bool(message.get("more_body", False))
+        body = b"".join(body_chunks)
+
+        auth_error = await _verify_internal_body_and_nonce(request, body, parsed)
         if auth_error is not None:
-            return auth_error
-        return await call_next(request)
+            await auth_error(scope, receive, send)
+            return
+
+        replayed = False
+
+        async def replay_receive() -> Message:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)

@@ -7,6 +7,7 @@ import hmac
 import hashlib
 import time
 import datetime as dt
+from contextlib import asynccontextmanager
 import asyncio, json, re
 import urllib.parse
 import httpx
@@ -40,6 +41,7 @@ from app.host_agent import (
     HostAgentError,
     HostAgentOffline,
     command_result,
+    command_wait_hub,
     fetch_project_containers,
     run_command as run_host_agent_command,
     run_command_for_job as run_host_agent_command_for_job,
@@ -110,7 +112,9 @@ from app.project_identity import (
     reconcile_project_tenant_uuids,
 )
 from app.database import close_pool, get_pool, initialize_pool
-from app.tenant_pools import tenant_pools
+from app.directory_transport import close_directory_clients
+from app.service_key_cache import close_service_key_cache_clients
+from app.tenant_pools import reset_tenant_session, tenant_pools
 from app.schema_migrations import verify_control_plane_schema
 from app.job_watch import job_change_hub
 from app.dependencies import (
@@ -527,6 +531,10 @@ async def startup():
         )
     print("✅ Database pool initialized")
     await job_change_hub.start(DB_DSN)
+    try:
+        await command_wait_hub.start(DB_DSN)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[host-agent] command LISTEN unavailable, using polling fallback: {exc}")
     await _recover_pending_jobs()
     await start_automatic_key_rotation(
         enqueue_action=_enqueue_project_action,
@@ -538,12 +546,21 @@ async def startup():
 
 @app.on_event("shutdown")
 async def shutdown():
-    from app.routers.studio_edge_functions import stop_edge_function_scheduler
+    from app.routers.studio_edge_functions import close_runtime_http_clients, stop_edge_function_scheduler
+    from app.routers.internal import close_internal_http_clients
+    from app.routers.project_insights import close_project_insights_http_clients
     await stop_edge_function_scheduler()
     await stop_automatic_opaque_key_rotation()
     await stop_automatic_key_rotation()
     await action_queue.shutdown()
+    await command_wait_hub.close()
     await job_change_hub.close()
+    await close_runtime_http_clients()
+    await close_project_insights_http_clients()
+    await close_internal_http_clients()
+    await close_service_key_cache_clients()
+    await close_directory_clients()
+    await _reader_pools.close()
     await tenant_pools.close()
     await close_pool()
     print("✅ Database pool closed")
@@ -605,6 +622,93 @@ def _extract_project_admin_apikey(request: Request) -> str:
 
 
 # Logs de containers: app.routers.lifecycle.
+
+class _ReaderPoolManager:
+    """Pooled platform_reader connections per project database, closed on shutdown."""
+
+    def __init__(self, *, idle_seconds: float = 60.0) -> None:
+        self._idle_seconds = idle_seconds
+        self._pools: dict[tuple[str, str | None, int | None, str], tuple[asyncpg.Pool, float, asyncio.Lock]] = {}
+        self._locks: dict[tuple[str, str | None, int | None, str], asyncio.Lock] = {}
+        self._guard = asyncio.Lock()
+        self._closed = False
+
+    async def _get_pool(self, key: tuple[str, str | None, int | None, str]) -> asyncpg.Pool:
+        db_name, host, port, password = key
+        async with self._guard:
+            if self._closed:
+                raise HTTPException(503, "Telemetria indisponível durante encerramento")
+            entry = self._pools.get(key)
+            if entry is not None:
+                pool, _touched, lock = entry
+                self._pools[key] = (pool, time.monotonic(), lock)
+                return pool
+            lock = self._locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            async with self._guard:
+                if self._closed:
+                    raise HTTPException(503, "Telemetria indisponível durante encerramento")
+                entry = self._pools.get(key)
+                if entry is not None:
+                    pool, _touched, existing_lock = entry
+                    self._pools[key] = (pool, time.monotonic(), existing_lock)
+                    return pool
+            pool = await asyncpg.create_pool(
+                host=host,
+                port=port,
+                user="platform_reader",
+                password=password,
+                database=db_name,
+                min_size=0,
+                max_inactive_connection_lifetime=self._idle_seconds,
+                reset=reset_tenant_session,
+            )
+            async with self._guard:
+                if self._closed:
+                    should_close = True
+                else:
+                    should_close = False
+                    self._pools[key] = (pool, time.monotonic(), lock)
+            if should_close:
+                await pool.close()
+                raise HTTPException(503, "Telemetria indisponível durante encerramento")
+            return pool
+
+    @asynccontextmanager
+    async def connection(self, project_ref: str):
+        dsn = urllib.parse.urlparse(DB_DSN)
+        reader_password = (os.getenv("PLATFORM_READER_DB_PASSWORD") or "").strip()
+        if not reader_password or reader_password == "pass":
+            raise HTTPException(
+                503,
+                "PLATFORM_READER_DB_PASSWORD ausente ou placeholder; "
+                "provisione a role platform_reader antes de usar a telemetria",
+            )
+        key = (f"_supabase_{project_ref}", dsn.hostname, dsn.port, reader_password)
+        pool = await self._get_pool(key)
+        conn = await pool.acquire()
+        try:
+            yield conn
+        finally:
+            await pool.release(conn)
+
+    async def close(self) -> None:
+        async with self._guard:
+            self._closed = True
+            entries = list(self._pools.values())
+            self._pools.clear()
+            self._locks.clear()
+        await asyncio.gather(*(pool.close() for pool, _touched, _lock in entries), return_exceptions=True)
+
+
+_reader_pools = _ReaderPoolManager()
+
+
+@asynccontextmanager
+async def project_telemetry_connection(project_ref: str):
+    async with _reader_pools.connection(project_ref) as conn:
+        yield conn
+
 
 async def get_project_conn(project_ref: str):
     dsn = urllib.parse.urlparse(DB_DSN)

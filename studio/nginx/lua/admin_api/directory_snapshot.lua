@@ -17,6 +17,11 @@ local cached_snapshot = nil
 local cached_by_email = nil
 local cached_usernames = nil
 local cached_user_ids = nil
+local cached_ids_digest = nil
+local cached_encoded_revision = nil
+local cached_encoded_sequence = nil
+local cached_encoded_users = nil
+local cached_encoded_body = nil
 
 local function user_ids_match(left, right)
     if type(left) ~= "table" or type(right) ~= "table" then
@@ -38,11 +43,16 @@ end
 local function load_snapshot_locked()
     local raw = type(store.read_raw) == "function" and store.read_raw() or nil
     if raw and cached_snapshot and cached_users_raw == raw and cached_usernames and cached_user_ids then
+        local ids_raw = type(identifiers.raw_state) == "function" and identifiers.raw_state() or nil
+        if ids_raw ~= nil and ids_raw == cached_ids_raw then
+            return cached_snapshot
+        end
         local current_ids, _, id_err = identifiers.ensure_identifiers(cached_usernames)
         if not current_ids then
             return nil, id_err
         end
         if user_ids_match(current_ids, cached_user_ids) then
+            cached_ids_raw = type(identifiers.raw_state) == "function" and identifiers.raw_state() or nil
             return cached_snapshot
         end
     end
@@ -62,6 +72,14 @@ local function load_snapshot_locked()
     table.sort(usernames)
     local user_ids, _, id_err = identifiers.ensure_identifiers(usernames)
     if not user_ids then return nil, id_err end
+    local id_lines = {}
+    for _, username in ipairs(usernames) do
+        local user_id = user_ids[username]
+        if not user_id then return nil, "canonical user identifier absent" end
+        id_lines[#id_lines + 1] = username .. "=" .. user_id
+    end
+    local ids_digest, ids_hash_err = hmac.sha256_hex(table.concat(id_lines, "\n"))
+    if not ids_digest then return nil, ids_hash_err end
     for username, attr in pairs(data.users) do
         if username ~= "__bootstrap_placeholder__" then
             if type(attr) ~= "table" or (attr.groups ~= nil and type(attr.groups) ~= "table") then return nil, "invalid directory user" end
@@ -98,6 +116,7 @@ local function load_snapshot_locked()
     cached_by_email = by_email
     cached_usernames = usernames
     cached_user_ids = user_ids
+    cached_ids_digest = ids_digest
     return snapshot
 end
 
@@ -110,14 +129,57 @@ function M.read_locked(assign_sequence)
         if not file then return nil, "directory sequence unavailable; run installation configuration" end
         local raw_sequence = file:read("*a")
         file:close()
-        local sequence = tonumber(raw_sequence)
+        local raw_seq, raw_rev, raw_ids_digest = raw_sequence:match("^%s*(%d+)%s+([0-9a-f]+)%s+([0-9a-f]+)%s*$")
+        local sequence, persisted_revision, persisted_ids_digest
+        if raw_seq and #raw_rev == 64 and #raw_ids_digest == 64 then
+            sequence = tonumber(raw_seq)
+            persisted_revision = raw_rev
+            persisted_ids_digest = raw_ids_digest
+        else
+            raw_seq, raw_rev = raw_sequence:match("^%s*(%d+)%s+([0-9a-f]+)%s*$")
+            if raw_seq and #raw_rev == 64 then
+                sequence = tonumber(raw_seq)
+                persisted_revision = raw_rev
+                persisted_ids_digest = nil
+            else
+                sequence = tonumber(raw_sequence)
+                persisted_revision = nil
+                persisted_ids_digest = nil
+            end
+        end
         if not sequence or sequence < 0 or sequence % 1 ~= 0 or sequence >= 9007199254740991 then return nil, "invalid directory sequence" end
+        if sequence > 0
+            and persisted_revision == base_snapshot.revision
+            and persisted_ids_digest == cached_ids_digest
+        then
+            return {revision=base_snapshot.revision, users=base_snapshot.users, sequence=sequence}
+        end
         sequence = sequence + 1
-        local written, write_err = files.atomic_write(sequence_path, tostring(sequence), SEQUENCE_MODE)
+        local payload = tostring(sequence) .. " " .. base_snapshot.revision .. " " .. cached_ids_digest
+        local written, write_err = files.atomic_write(sequence_path, payload, SEQUENCE_MODE)
         if not written then return nil, write_err end
         return {revision=base_snapshot.revision, users=base_snapshot.users, sequence=sequence}
     end
     return base_snapshot
+end
+
+function M.encode_cached(snapshot)
+    if cached_encoded_body
+        and cached_encoded_revision == snapshot.revision
+        and cached_encoded_sequence == snapshot.sequence
+        and cached_encoded_users == snapshot.users
+    then
+        return cached_encoded_body
+    end
+    local body = cjson.encode(snapshot)
+    if not body then
+        return nil
+    end
+    cached_encoded_revision = snapshot.revision
+    cached_encoded_sequence = snapshot.sequence
+    cached_encoded_users = snapshot.users
+    cached_encoded_body = body
+    return body
 end
 
 function M.for_email(email)

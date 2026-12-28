@@ -31,9 +31,17 @@ class StudioDirectoryTest(unittest.TestCase):
     def test_01_signed_snapshot_excludes_password_and_sequences_increase(self):
         self.seed()
         first, second = self.read(), self.read()
-        self.assertGreater(second['sequence'], first['sequence'])
+        self.assertEqual(second['sequence'], first['sequence'])
         self.assertEqual(first['revision'], second['revision'])
         self.assertNotIn('synthetic-password-not-exported', json.dumps(first))
+        self.seed(['active'])
+        changed = self.read()
+        self.assertGreater(changed['sequence'], first['sequence'])
+        self.assertNotEqual(changed['revision'], first['revision'])
+        self.seed()
+        reverted = self.read()
+        self.assertGreater(reverted['sequence'], changed['sequence'])
+        self.assertEqual(reverted['users'], first['users'])
 
     def test_02_active_group_removal_disability_and_deletion_are_canonical(self):
         self.seed(['active'])

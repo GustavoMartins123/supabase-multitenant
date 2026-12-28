@@ -43,6 +43,18 @@ async def _get_project_key_envelope(
     row = await conn.fetchrow(
         """
         SELECT key_id, wrapped_dek, wrapping_key_id, algorithm
+        FROM project_key_envelopes WHERE project_id = $1
+        """,
+        project_id,
+    )
+    if row is not None:
+        envelope = _record_to_envelope(row)
+        if envelope.wrapping_key_id == project_secret_manager.wrapping_key_id:
+            return envelope, project_secret_manager.unwrap_dek(envelope)
+
+    row = await conn.fetchrow(
+        """
+        SELECT key_id, wrapped_dek, wrapping_key_id, algorithm
         FROM project_key_envelopes WHERE project_id = $1 FOR UPDATE
         """,
         project_id,

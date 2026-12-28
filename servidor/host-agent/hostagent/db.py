@@ -18,6 +18,7 @@ import asyncpg
 
 DEFAULT_COMMAND_TIMEOUT = 30.0
 INACTIVE_CONNECTION_LIFETIME = 60.0
+COMMAND_EVENTS_CHANNEL = "host_agent_command_events"
 
 
 class HostAgentSchemaTimeout(RuntimeError):
@@ -226,18 +227,27 @@ async def heartbeat_command(
     current_step: str | None = None,
     message: str | None = None,
 ) -> bool:
-    outcome = await pool.execute(
+    notify = progress is not None or current_step is not None or message is not None
+    updated = await pool.fetchval(
         """
-        UPDATE host_agent_commands
-        SET lease_expires_at = now() + make_interval(secs => $3::integer),
-            heartbeat_at = now(),
-            stdout_tail = COALESCE($4, stdout_tail),
-            stderr_tail = COALESCE($5, stderr_tail),
-            progress = COALESCE($6, progress),
-            current_step = COALESCE($7, current_step),
-            message = COALESCE($8, message),
-            updated_at = now()
-        WHERE id = $1 AND worker_id = $2 AND status = 'running'
+        WITH updated AS (
+            UPDATE host_agent_commands
+            SET lease_expires_at = now() + make_interval(secs => $3::integer),
+                heartbeat_at = now(),
+                stdout_tail = COALESCE($4, stdout_tail),
+                stderr_tail = COALESCE($5, stderr_tail),
+                progress = COALESCE($6, progress),
+                current_step = COALESCE($7, current_step),
+                message = COALESCE($8, message),
+                updated_at = now()
+            WHERE id = $1 AND worker_id = $2 AND status = 'running'
+            RETURNING id
+        )
+        SELECT CASE
+            WHEN $9::boolean THEN pg_notify($10, id::text) IS NOT NULL
+            ELSE true
+        END
+        FROM updated
         """,
         command_id,
         worker_id,
@@ -247,8 +257,10 @@ async def heartbeat_command(
         progress,
         current_step,
         message,
+        notify,
+        COMMAND_EVENTS_CHANNEL,
     )
-    return outcome == "UPDATE 1"
+    return updated is not None
 
 
 async def finish_command(
@@ -267,21 +279,25 @@ async def finish_command(
     current_step: str | None = None,
 ) -> bool:
     """Finaliza o comando; no-op se a API ja o marcou como expirado."""
-    outcome = await pool.execute(
+    notified = await pool.fetchval(
         """
-        UPDATE host_agent_commands
-        SET status = $3,
-            exit_code = $4,
-            error_code = $5,
-            stdout_tail = COALESCE($6, stdout_tail),
-            stderr_tail = COALESCE($7, stderr_tail),
-            result = COALESCE($8::jsonb, result),
-            message = COALESCE($9, message),
-            progress = CASE WHEN $3 = 'done' THEN 100 ELSE COALESCE($10, progress) END,
-            current_step = CASE WHEN $3 = 'done' THEN 'completed' ELSE COALESCE($11, current_step) END,
-            finished_at = now(),
-            updated_at = now()
-        WHERE id = $1 AND worker_id = $2 AND status = 'running'
+        WITH updated AS (
+            UPDATE host_agent_commands
+            SET status = $3,
+                exit_code = $4,
+                error_code = $5,
+                stdout_tail = COALESCE($6, stdout_tail),
+                stderr_tail = COALESCE($7, stderr_tail),
+                result = COALESCE($8::jsonb, result),
+                message = COALESCE($9, message),
+                progress = CASE WHEN $3 = 'done' THEN 100 ELSE COALESCE($10, progress) END,
+                current_step = CASE WHEN $3 = 'done' THEN 'completed' ELSE COALESCE($11, current_step) END,
+                finished_at = now(),
+                updated_at = now()
+            WHERE id = $1 AND worker_id = $2 AND status = 'running'
+            RETURNING id
+        )
+        SELECT pg_notify($12, id::text) IS NOT NULL FROM updated
         """,
         command_id,
         worker_id,
@@ -294,8 +310,9 @@ async def finish_command(
         message,
         progress,
         current_step,
+        COMMAND_EVENTS_CHANNEL,
     )
-    return outcome == "UPDATE 1"
+    return notified is not None
 
 
 async def reject_command(
@@ -305,20 +322,25 @@ async def reject_command(
     error_code: str,
     message: str,
 ) -> None:
-    await pool.execute(
+    await pool.fetchval(
         """
-        UPDATE host_agent_commands
-        SET status = 'failed',
-            error_code = $3,
-            message = $4,
-            finished_at = now(),
-            updated_at = now()
-        WHERE id = $1 AND worker_id = $2 AND status = 'running'
+        WITH updated AS (
+            UPDATE host_agent_commands
+            SET status = 'failed',
+                error_code = $3,
+                message = $4,
+                finished_at = now(),
+                updated_at = now()
+            WHERE id = $1 AND worker_id = $2 AND status = 'running'
+            RETURNING id
+        )
+        SELECT pg_notify($5, id::text) FROM updated
         """,
         command_id,
         worker_id,
         error_code,
         message,
+        COMMAND_EVENTS_CHANNEL,
     )
 
 
@@ -400,11 +422,52 @@ async def replace_container_state(
     pool: asyncpg.Pool,
     entries: list[dict[str, str]],
 ) -> None:
-    """Substitui o snapshot de containers por projeto de forma atomica."""
+    """Atualiza somente as diferencas do snapshot de containers de forma atomica."""
+    desired: dict[str, tuple[str, str | None, str | None, str | None, str | None, str | None]] = {
+        entry["container_name"]: (
+            entry["project"],
+            entry.get("state"),
+            entry.get("status"),
+            entry.get("image"),
+            entry.get("ports"),
+            entry.get("created_at_text"),
+        )
+        for entry in entries
+    }
     async with pool.acquire() as conn:
         async with conn.transaction():
-            await conn.execute("DELETE FROM project_container_state")
-            if entries:
+            await conn.execute("SELECT pg_advisory_xact_lock(7243118905412667003)")
+            rows = await conn.fetch(
+                """
+                SELECT container_name, project, state, status, image, ports, created_at_text
+                FROM project_container_state
+                """
+            )
+            existing = {
+                row["container_name"]: (
+                    row["project"],
+                    row["state"],
+                    row["status"],
+                    row["image"],
+                    row["ports"],
+                    row["created_at_text"],
+                )
+                for row in rows
+            }
+            to_delete = [name for name in existing if name not in desired]
+            to_upsert = [
+                (name, *values)
+                for name, values in desired.items()
+                if existing.get(name) != values
+            ]
+            if not to_delete and not to_upsert:
+                return
+            if to_delete:
+                await conn.execute(
+                    "DELETE FROM project_container_state WHERE container_name = ANY($1::text[])",
+                    to_delete,
+                )
+            if to_upsert:
                 await conn.executemany(
                     """
                     INSERT INTO project_container_state(
@@ -412,17 +475,14 @@ async def replace_container_state(
                         ports, created_at_text, refreshed_at
                     )
                     VALUES($1, $2, $3, $4, $5, $6, $7, now())
+                    ON CONFLICT (container_name) DO UPDATE SET
+                        project = EXCLUDED.project,
+                        state = EXCLUDED.state,
+                        status = EXCLUDED.status,
+                        image = EXCLUDED.image,
+                        ports = EXCLUDED.ports,
+                        created_at_text = EXCLUDED.created_at_text,
+                        refreshed_at = now()
                     """,
-                    [
-                        (
-                            entry["container_name"],
-                            entry["project"],
-                            entry.get("state"),
-                            entry.get("status"),
-                            entry.get("image"),
-                            entry.get("ports"),
-                            entry.get("created_at_text"),
-                        )
-                        for entry in entries
-                    ],
+                    to_upsert,
                 )

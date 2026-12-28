@@ -1,7 +1,11 @@
+import asyncio
 import datetime as dt
-import json
+import hashlib
 import hmac
+import json
 import re
+import time
+import weakref
 import asyncpg
 import httpx
 from app import storage_policies
@@ -12,20 +16,69 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.control_plane_service import audit_studio_action
 from app.tenant_pools import tenant_connection
 from app.database import get_pool
+from app.host_agent import fetch_projects_containers, worker_alive as host_agent_alive
 from app.identity_schemas import ProjectIdentity, JobIdentity
 from app.dependencies import audit_project_member_change, ensure_project_admin_access, ensure_project_member_access, get_project_role, get_public_project_row, require_synced_user_record, resolve_authenticated_user, upsert_project_member
-from app.main import AI_TOOL_MAX_ROWS, AI_TOOL_TIMEOUT_MS, _extract_project_admin_apikey, get_project_conn
+from app.main import AI_TOOL_MAX_ROWS, AI_TOOL_TIMEOUT_MS, _extract_project_admin_apikey, project_telemetry_connection
 from app.project_backgrounds import _get_project_file_size_limit, _get_project_storage_limit_token
 from app.meta_connections import get_project_meta_connection_string, get_project_reader_connection_string
 from app.pg_meta_crypto import encrypt_postgres_meta_uri, postgres_meta_authorization
 from app.project_secret_service import decrypt_project_secret
 from app.project_telemetry import TelemetryValidationError, fetch_project_user_telemetry, resolve_telemetry_period
+from app.routers.internal import get_cached_project_file_size_limit
 from app.routers.lifecycle import get_project_status
-from app.runtime_config import PG_META_CRYPTO_KEY, PG_META_INTERNAL_URL
+from app.runtime_config import NGINX_HMAC_SECRET, PG_META_CRYPTO_KEY, PG_META_INTERNAL_URL
 from app.schemas import TransferBody
 from app.validation import parse_uuid_value, validate_project_ref
 
 router = APIRouter(tags=["project-insights"])
+_DEFAULT_ASYNC_CLIENT = httpx.AsyncClient
+_DEFAULT_GET_FILE_SIZE_LIMIT = _get_project_file_size_limit
+_DEFAULT_GET_STORAGE_LIMIT_TOKEN = _get_project_storage_limit_token
+_meta_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+def _get_meta_http_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _meta_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0))
+        _meta_clients[loop] = client
+    return client
+
+
+async def close_project_insights_http_clients() -> None:
+    loop = asyncio.get_running_loop()
+    client = _meta_clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
+
+
+def _sign_storage_limit_token(project_name: str, limit: str) -> str:
+    ts = str(int(time.time()))
+    payload = f"{project_name}.{limit}.{ts}"
+    sig = hmac.new(
+        NGINX_HMAC_SECRET.encode(),
+        payload.encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _summarize_project_containers(containers: list[dict[str, Any]], *, agent_online: bool) -> dict[str, Any]:
+    if not containers:
+        if not agent_online:
+            return {"status": "unknown", "running": 0, "total": 0}
+        return {"status": "not_found", "running": 0, "total": 0}
+    running_count = sum(1 for container in containers if container.get("State", "unknown") == "running")
+    total_containers = len(containers)
+    if running_count == 0:
+        overall_status = "stopped"
+    elif running_count == total_containers:
+        overall_status = "running"
+    else:
+        overall_status = "partial"
+    return {"status": overall_status, "running": running_count, "total": total_containers}
 
 
 class ProjectInfoItem(ProjectIdentity):
@@ -124,21 +177,39 @@ async def get_projects_for_user(
               AND m.role = 'admin'
         """, target_uuid)
 
+        project_names = [r["name"] for r in rows]
+        grouped_containers = await fetch_projects_containers(conn, project_names) if project_names else {}
+        agent_online = True
+        if project_names and any(not grouped_containers.get(name) for name in project_names):
+            agent_online = await host_agent_alive(pool)
+
         projects = []
         for r in rows:
-            project_status = await get_project_status(r["name"])
+            name = r["name"]
+            project_status = _summarize_project_containers(
+                grouped_containers.get(name, []),
+                agent_online=agent_online,
+            )
+            if _get_project_file_size_limit is _DEFAULT_GET_FILE_SIZE_LIMIT:
+                file_size_limit = get_cached_project_file_size_limit(name)
+            else:
+                file_size_limit = _get_project_file_size_limit(name)
+            if _get_project_storage_limit_token is _DEFAULT_GET_STORAGE_LIMIT_TOKEN:
+                storage_limit_token = _sign_storage_limit_token(name, file_size_limit)
+            else:
+                storage_limit_token = _get_project_storage_limit_token(name)
             projects.append({
                 "project_uuid": str(r["id"]),
                 "tenant_uuid": str(r["tenant_uuid"]) if r["tenant_uuid"] else None,
                 "is_caller_project_admin": True,
-                "name": r["name"],
+                "name": name,
                 "public_ref": r["public_ref"],
                 "display_name": r["display_name"],
                 "status": project_status["status"],
                 "running_containers": project_status["running"],
                 "total_containers": project_status["total"],
-                "file_size_limit": _get_project_file_size_limit(r["name"]),
-                "storage_limit_token": _get_project_storage_limit_token(r["name"]),
+                "file_size_limit": file_size_limit,
+                "storage_limit_token": storage_limit_token,
             })
 
     return {"projects": projects}
@@ -319,13 +390,12 @@ async def get_project_user_telemetry(
             },
         )
 
-    project_conn: asyncpg.Connection | None = None
     try:
-        project_conn = await get_project_conn(project_row["name"])
-        result = await fetch_project_user_telemetry(
-            project_conn,
-            telemetry_period,
-        )
+        async with project_telemetry_connection(project_row["name"]) as project_conn:
+            result = await fetch_project_user_telemetry(
+                project_conn,
+                telemetry_period,
+            )
     except asyncpg.InvalidCatalogNameError as exc:
         raise HTTPException(409, "Database do projeto nao esta disponivel") from exc
     except (asyncpg.UndefinedTableError, asyncpg.UndefinedColumnError) as exc:
@@ -338,9 +408,6 @@ async def get_project_user_telemetry(
             502,
             "Falha ao consultar a telemetria Auth/GoTrue do projeto",
         ) from exc
-    finally:
-        if project_conn is not None:
-            await project_conn.close()
 
     response.headers["Cache-Control"] = "no-store"
     return {"project": project_ref, **result}
@@ -478,8 +545,11 @@ async def proxy_project_meta(
             except (RuntimeError, OSError):
                 raise HTTPException(503, "Delegação de políticas do Storage indisponível") from None
 
+    client_getter = globals().get("_get_meta_http_client")
+    default_client_cls = globals().get("_DEFAULT_ASYNC_CLIENT")
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0)) as client:
+        if client_getter is not None and httpx.AsyncClient is default_client_cls:
+            client = client_getter()
             upstream_response = await client.request(
                 request.method,
                 target_url,
@@ -487,6 +557,15 @@ async def proxy_project_meta(
                 headers=upstream_headers,
                 content=upstream_body,
             )
+        else:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0)) as client:
+                upstream_response = await client.request(
+                    request.method,
+                    target_url,
+                    params=list(request.query_params.multi_items()),
+                    headers=upstream_headers,
+                    content=upstream_body,
+                )
     except httpx.HTTPError as exc:
         print(f"[postgres_meta_proxy] {ref}: {exc}")
         raise HTTPException(

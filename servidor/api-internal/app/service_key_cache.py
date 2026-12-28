@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import weakref
 
 import httpx
 
@@ -12,6 +13,29 @@ from app.runtime_config import (
     STUDIO_CACHE_INVALIDATION_URL,
     build_studio_cache_ssl_context,
 )
+
+_DEFAULT_HTTPX = httpx
+_DEFAULT_BUILD_SSL_CONTEXT = build_studio_cache_ssl_context
+_loop_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+def _get_pooled_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _loop_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=3.0,
+            verify=build_studio_cache_ssl_context(),
+        )
+        _loop_clients[loop] = client
+    return client
+
+
+async def close_service_key_cache_clients() -> None:
+    loop = asyncio.get_running_loop()
+    client = _loop_clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
 
 
 async def invalidate_service_key_cache(project_ref: str, version: int) -> None:
@@ -31,18 +55,30 @@ async def invalidate_service_key_cache(project_ref: str, version: int) -> None:
             service="projects-api",
         ),
     }
+    use_pool = (
+        httpx is _DEFAULT_HTTPX
+        and build_studio_cache_ssl_context is _DEFAULT_BUILD_SSL_CONTEXT
+    )
     last_error: Exception | None = None
     for attempt in range(1, 4):
         try:
-            async with httpx.AsyncClient(
-                timeout=3.0,
-                verify=build_studio_cache_ssl_context(),
-            ) as client:
+            if use_pool:
+                client = _get_pooled_client()
                 response = await client.post(
                     url,
                     headers=headers,
                     content=body,
                 )
+            else:
+                async with httpx.AsyncClient(
+                    timeout=3.0,
+                    verify=build_studio_cache_ssl_context(),
+                ) as client:
+                    response = await client.post(
+                        url,
+                        headers=headers,
+                        content=body,
+                    )
             response.raise_for_status()
             return
         except (httpx.HTTPError, httpx.TimeoutException) as exc:

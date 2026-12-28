@@ -27,23 +27,38 @@ class DirectorySnapshot(BaseModel):
     users: list[DirectoryUser] = Field(max_length=10000)
 
 
-async def reconcile_directory(conn, snapshot: DirectorySnapshot) -> dict:
+async def _persisted_directory_projection(conn, revision: str, ids: list[uuid.UUID], *, include_users: bool) -> dict:
+    if not include_users:
+        return {'revision': revision, 'users': []}
+    rows = await conn.fetch("SELECT u.*, ARRAY(SELECT group_name FROM user_groups WHERE user_id=u.id ORDER BY group_name) AS groups FROM users u WHERE id=ANY($1::uuid[])", ids)
+    return {'revision': revision, 'users': [
+        {'id': str(u['id']), 'username': u['authelia_username'], 'groups': u['groups'], 'is_active': u['is_active'], 'email': u['email'], 'picture_url': u['picture_url'], 'profile': json.loads(u['profile_data']) if isinstance(u['profile_data'], str) else u['profile_data'], 'profile_version': u['profile_version'], 'profile_updated_at': u['profile_updated_at'].isoformat() if u['profile_updated_at'] else None}
+        for u in rows
+    ]}
+
+
+async def reconcile_directory(conn, snapshot: DirectorySnapshot, *, include_users: bool = True) -> dict:
     ids = [user.id for user in snapshot.users]
     names = [user.username for user in snapshot.users]
     if len(set(ids)) != len(ids) or len(set(names)) != len(names):
         raise HTTPException(409, 'Duplicate directory identities')
+    state = await conn.fetchrow('SELECT sequence, revision FROM studio_directory_state WHERE singleton')
+    if state and snapshot.sequence <= state['sequence']:
+        if snapshot.revision != state['revision']:
+            raise HTTPException(409, 'Stale directory snapshot')
+        return await _persisted_directory_projection(conn, state['revision'], ids, include_users=include_users)
     await conn.execute("SELECT pg_advisory_xact_lock(7243118905412667002)")
     state = await conn.fetchrow('SELECT sequence, revision FROM studio_directory_state WHERE singleton FOR UPDATE')
     if state and snapshot.sequence <= state['sequence']:
         if snapshot.revision != state['revision']:
             raise HTTPException(409, 'Stale directory snapshot')
-        # A concurrent read of identical raw YAML proves the same state. Return
-        # its persisted projections without writing or reducing the sequence.
-        rows = await conn.fetch("SELECT u.*, ARRAY(SELECT group_name FROM user_groups WHERE user_id=u.id ORDER BY group_name) AS groups FROM users u WHERE id=ANY($1::uuid[])", ids)
-        return {'revision': state['revision'], 'users': [
-            {'id': str(u['id']), 'username': u['authelia_username'], 'groups': u['groups'], 'is_active': u['is_active'], 'email': u['email'], 'picture_url': u['picture_url'], 'profile': json.loads(u['profile_data']) if isinstance(u['profile_data'], str) else u['profile_data'], 'profile_version': u['profile_version'], 'profile_updated_at': u['profile_updated_at'].isoformat() if u['profile_updated_at'] else None}
-            for u in rows
-        ]}
+        return await _persisted_directory_projection(conn, state['revision'], ids, include_users=include_users)
+    if state and snapshot.revision == state['revision']:
+        await conn.execute(
+            'UPDATE studio_directory_state SET sequence=$1, confirmed_at=now() WHERE singleton',
+            snapshot.sequence,
+        )
+        return await _persisted_directory_projection(conn, state['revision'], ids, include_users=include_users)
     synced = []
     for user in snapshot.users:
         synced.append(await sync_user_record(conn, user_id=user.id, username=user.username, display_name=user.display_name, groups=user.groups, is_active=user.is_active, source=user.source))
@@ -62,6 +77,11 @@ async def confirm_directory(pool) -> DirectorySnapshot:
     except (DirectoryUnavailable, ValueError) as exc:
         raise HTTPException(503, 'Canonical user directory unavailable') from exc
     async with pool.acquire() as conn:
+        state = await conn.fetchrow('SELECT sequence, revision FROM studio_directory_state WHERE singleton')
+        if state and snapshot.sequence <= state['sequence']:
+            if snapshot.revision != state['revision']:
+                raise HTTPException(409, 'Stale directory snapshot')
+            return snapshot
         async with conn.transaction():
-            await reconcile_directory(conn, snapshot)
+            await reconcile_directory(conn, snapshot, include_users=False)
     return snapshot
