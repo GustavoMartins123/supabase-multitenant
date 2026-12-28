@@ -58,6 +58,26 @@ studio_analytics_hmac="$(env_value "$STUDIO_ENV" STUDIO_ANALYTICS_HMAC_SECRET)"
   || fail "STUDIO_ANALYTICS_HMAC_SECRET deve ser distinto de PROJECTS_API_HMAC_SECRET"
 ok "segredos HMAC estão presentes, consistentes e separados por serviço"
 
+access_admission_secret="$(env_value "$SERVER_ENV" ACCESS_ADMISSION_SECRET)"
+[[ "$access_admission_secret" =~ ^[0-9A-Fa-f]{64}$ ]] \
+  || fail "ACCESS_ADMISSION_SECRET deve conter 32 bytes em hexadecimal"
+access_rate_redis_password="$(env_value "$SERVER_ENV" ACCESS_RATE_REDIS_PASSWORD)"
+[[ "$access_rate_redis_password" =~ ^[0-9a-f]{64}$ ]] \
+  || fail "ACCESS_RATE_REDIS_PASSWORD deve conter 64 caracteres hexadecimais minusculos"
+internal_hmac_redis_password="$(env_value "$SERVER_ENV" INTERNAL_HMAC_REDIS_PASSWORD)"
+[[ "$internal_hmac_redis_password" =~ ^[0-9a-f]{64}$ ]] \
+  || fail "INTERNAL_HMAC_REDIS_PASSWORD deve conter 64 caracteres hexadecimais minusculos"
+[[ "$internal_hmac_redis_password" != "$access_rate_redis_password" ]] \
+  || fail "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de ACCESS_RATE_REDIS_PASSWORD"
+for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET STUDIO_GATEWAY_HMAC_SECRET PROJECTS_API_HMAC_SECRET; do
+  hmac_value="$(env_value "$SERVER_ENV" "$hmac_key")"
+  [[ "$internal_hmac_redis_password" != "$hmac_value" ]] \
+    || fail "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de $hmac_key"
+done
+[[ "$internal_hmac_redis_password" != "$studio_analytics_hmac" ]] \
+  || fail "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de STUDIO_ANALYTICS_HMAC_SECRET"
+ok "segredos de admissao e Redis estao presentes, validos e distintos"
+
 key_authorizer_password="$(env_value "$SERVER_ENV" KEY_AUTHORIZER_DB_PASSWORD)"
 [[ "$key_authorizer_password" =~ ^[A-Za-z0-9_-]{32,128}$ ]] \
   || fail "KEY_AUTHORIZER_DB_PASSWORD ausente ou fora do formato esperado"

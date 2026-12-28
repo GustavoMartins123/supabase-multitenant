@@ -95,16 +95,22 @@ class F03SetupReRunGuard(unittest.TestCase):
         self.setup = (ROOT / "setup.sh").read_text(encoding="utf-8")
 
     def test_existing_env_files_are_never_overwritten(self) -> None:
-        for path in (
-            "servidor/.env",
-            "servidor/.analytics.env",
-            "servidor/.storage.env",
-            "studio/.env",
-            "studio/.analytics.env",
+        self.assertIn("sync_env_from_example() {", self.setup)
+        body = self.setup.split("sync_env_from_example() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("if not target_path.exists():", body)
+        self.assertIn("existing_keys.add(key)", body)
+        self.assertIn("if key not in existing_keys:", body)
+        for path, prune in (
+            ("servidor/.env", "true"),
+            ("servidor/.analytics.env", "false"),
+            ("servidor/.storage.env", "false"),
+            ("studio/.env", "false"),
+            ("studio/.analytics.env", "false"),
         ):
             example = path.replace(".env", ".env.example")
             with self.subTest(path=path):
-                self.assertIn(f"if [ ! -f {path} ]; then cp {example} {path}; fi", self.setup)
+                self.assertIn(f"sync_env_from_example {example} {path} {prune}", self.setup)
+                self.assertNotIn(f"cp {example} {path}", self.setup)
 
     def test_secrets_are_preserved_from_existing_env(self) -> None:
         self.assertIn("env_secret() {", self.setup)

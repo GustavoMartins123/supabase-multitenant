@@ -10,6 +10,7 @@ NC='\033[0m'
 
 TRANSACTION_DIR=".setup_transaction_$$"
 MODIFIED_FILES=()
+CREATED_FILES=()
 
 print_status() {
     echo -e "${BLUE}[INFO]${NC} $1"
@@ -51,7 +52,7 @@ env_secret() {
     shift 2
     local current
     current=$(read_env_value "$file" "$key" 2>/dev/null || true)
-    if [ -n "$current" ] && [ "$current" != "pass" ]; then
+    if [ -n "$current" ] && [ "$current" != "pass" ] && [[ "$current" != change_me_* ]]; then
         printf '%s' "$current"
     else
         "$@"
@@ -74,17 +75,120 @@ backup_file() {
     fi
 }
 
+sync_env_from_example() {
+    local example="$1"
+    local target="$2"
+    local prune_obsolete="${3:-false}"
+
+    if [[ ! -f "$example" ]]; then
+        print_error "Arquivo template ausente: $example"
+        return 1
+    fi
+
+    if [[ -f "$target" ]]; then
+        if [[ " ${MODIFIED_FILES[*]:-} " != *" ${target} "* ]]; then
+            backup_file "$target"
+        fi
+    elif [[ " ${CREATED_FILES[*]:-} " != *" ${target} "* ]]; then
+        CREATED_FILES+=("$target")
+    fi
+
+    python3 - "$example" "$target" "$prune_obsolete" <<'PYEOF'
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+example_path = Path(sys.argv[1])
+target_path = Path(sys.argv[2])
+prune_obsolete = sys.argv[3].lower() == "true"
+
+key_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+obsolete_re = re.compile(r"^(PROJECT_RESOURCE_PROFILE|PROJECT_RES_.*|DEPLOYMENT_PROFILE)$")
+
+def atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+example_lines = example_path.read_text(encoding="utf-8").splitlines()
+declared = []
+seen_declared = set()
+for raw in example_lines:
+    match = key_re.match(raw)
+    if match:
+        key = match.group(1)
+        if prune_obsolete and obsolete_re.match(key):
+            continue
+        if key not in seen_declared:
+            declared.append((key, raw))
+            seen_declared.add(key)
+
+if not target_path.exists():
+    content = "\n".join(example_lines)
+    if content:
+        content += "\n"
+    atomic_write(target_path, content)
+    sys.exit(0)
+
+original_text = target_path.read_text(encoding="utf-8")
+kept_lines = []
+existing_keys = set()
+changed = False
+
+for raw in original_text.splitlines():
+    match = key_re.match(raw)
+    if match:
+        key = match.group(1)
+        if prune_obsolete and obsolete_re.match(key):
+            changed = True
+            continue
+        existing_keys.add(key)
+    kept_lines.append(raw)
+
+missing_lines = []
+for key, raw in declared:
+    if key not in existing_keys:
+        missing_lines.append(raw)
+        existing_keys.add(key)
+
+if missing_lines:
+    kept_lines.extend(missing_lines)
+    changed = True
+
+if changed:
+    new_text = "\n".join(kept_lines)
+    if new_text:
+        new_text += "\n"
+    atomic_write(target_path, new_text)
+else:
+    os.chmod(target_path, 0o600)
+PYEOF
+}
+
 safe_sed() {
     local pattern="$1"
     local file="$2"
     local temp_file
     temp_file="$TRANSACTION_DIR/temp_$(basename "$file")"
 
-    if [[ " ${MODIFIED_FILES[*]} " != *" ${file} "* ]]; then
+    if [[ " ${MODIFIED_FILES[*]:-} " != *" ${file} "* && " ${CREATED_FILES[*]:-} " != *" ${file} "* ]]; then
         backup_file "$file"
     fi
 
     if sed "$pattern" "$file" > "$temp_file"; then
+        chmod --reference="$file" "$temp_file"
         mv "$temp_file" "$file"
         return 0
     else
@@ -111,6 +215,12 @@ rollback_transaction() {
             if [[ -f "$backup_path" ]]; then
                 cp "$backup_path" "$file"
                 print_status "Restaurado: $file"
+            fi
+        done
+        for file in "${CREATED_FILES[@]}"; do
+            if [[ -f "$file" ]]; then
+                rm -f "$file"
+                print_status "Removido arquivo criado: $file"
             fi
         done
         rm -rf "$TRANSACTION_DIR"
@@ -206,97 +316,6 @@ validate_ip() {
     
     return 0
 }
-get_server_ip() {
-    local server_ip
-    local validation_result
-    
-    while true; do
-        read -rp "IP ou Dominio do servidor principal (Traefik/API/projetos): " server_ip
-
-        server_ip=$(echo "$server_ip" | xargs)
-        
-        if [[ -z "$server_ip" ]]; then
-            print_error "Entrada não pode estar vazia. Tente novamente." >&2
-            continue
-        fi
-
-        if [[ "$server_ip" == "127.0.0.1" || "$server_ip" == "localhost" ]]; then
-            print_error "Uso de 'localhost' ou '127.0.0.1' não é permitido. Digite um IP da rede ou domínio válido." >&2
-            continue
-        fi
-        if [[ $server_ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            if validate_ip "$server_ip"; then
-                print_success "✓ IP válido: $server_ip" >&2
-                break
-            else
-                print_error "IP inválido." >&2
-                continue
-            fi
-        elif [[ $server_ip =~ ^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$ ]]; then
-            if [[ $server_ip =~ \.$$ ]]; then
-                print_error "Domínio não pode terminar com ponto." >&2
-                continue
-            fi
-            print_success "✓ Domínio válido: $server_ip" >&2
-            break
-        else
-            print_error "Formato inválido. Digite um IP válido (ex: 192.168.1.100), domínio (ex: meusite.com)" >&2
-            continue
-        fi
-    done
-    
-    echo "$server_ip"
-}
-
-confirm_network_topology() {
-    local local_ip="$1"
-    local server_ip="$2"
-    local require_confirmation="${3:-true}"
-    local answer
-
-    echo ""
-    print_status "Resumo da topologia detectada:"
-    echo "  - IP local desta maquina (Studio/Authelia/Nginx): $local_ip"
-    echo "  - IP ou dominio configurado para o servidor principal: $server_ip"
-    echo ""
-    echo "Como o setup usa esses valores:"
-    echo "  - O valor digitado vai para SERVER_URL e SERVER_DOMAIN"
-    echo "  - Ele representa a maquina do servidor principal (Traefik/API/projetos)"
-    echo "  - O IP local detectado fica para o Studio local, certificados e PUSH_API_URL"
-    echo ""
-
-    if [[ "$server_ip" == "$local_ip" ]]; then
-        print_warning "O servidor principal usa o mesmo IP da maquina local."
-        echo "  Isso prepara o ambiente para rodar servidor principal e Studio na mesma maquina."
-        echo "  Se depois voce mover o Studio ou o servidor para outra maquina, normalmente basta ajustar os arquivos .env e recriar os containers envolvidos."
-    else
-        print_status "Voce esta configurando uma topologia com Studio local e servidor principal em outro host."
-        echo "  Isso e o esperado quando a interface administrativa roda em uma maquina e os projetos/API em outra."
-    fi
-
-    if [[ "$require_confirmation" != "true" ]]; then
-        return 0
-    fi
-
-    echo ""
-    while true; do
-        read -rp "Confirmar essa configuracao de rede? [s/N]: " answer
-        answer=$(echo "$answer" | xargs | tr '[:upper:]' '[:lower:]')
-
-        case "$answer" in
-            s|sim)
-                return 0
-                ;;
-            n|nao|"")
-                print_error "Configuracao cancelada pelo usuario."
-                exit 1
-                ;;
-            *)
-                print_warning "Resposta invalida. Digite 's' para confirmar ou 'n' para cancelar."
-                ;;
-        esac
-    done
-}
 
 validate_env_contract() {
     print_status "Validando contrato das variáveis de ambiente..."
@@ -362,16 +381,81 @@ validate_env_contract() {
         print_error "STUDIO_ANALYTICS_HMAC_SECRET invalido em studio/.env"
         fail=1
     fi
-    if ! python3 - servidor/.env <<'PYEOF'
+    local studio_analytics_hmac="$value"
+    local access_admission_secret access_rate_redis_password internal_hmac_redis_password
+    access_admission_secret=$(read_env_value servidor/.env ACCESS_ADMISSION_SECRET 2>/dev/null || true)
+    if [[ ! "$access_admission_secret" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        print_error "ACCESS_ADMISSION_SECRET invalido em servidor/.env (exige 64 hex)"
+        fail=1
+    fi
+    access_rate_redis_password=$(read_env_value servidor/.env ACCESS_RATE_REDIS_PASSWORD 2>/dev/null || true)
+    if [[ ! "$access_rate_redis_password" =~ ^[0-9a-f]{64}$ ]]; then
+        print_error "ACCESS_RATE_REDIS_PASSWORD invalido em servidor/.env (exige 64 hex minusculo)"
+        fail=1
+    fi
+    internal_hmac_redis_password=$(read_env_value servidor/.env INTERNAL_HMAC_REDIS_PASSWORD 2>/dev/null || true)
+    if [[ ! "$internal_hmac_redis_password" =~ ^[0-9a-f]{64}$ ]]; then
+        print_error "INTERNAL_HMAC_REDIS_PASSWORD invalido em servidor/.env (exige 64 hex minusculo)"
+        fail=1
+    fi
+    if [[ -n "$internal_hmac_redis_password" && "$internal_hmac_redis_password" == "$access_rate_redis_password" ]]; then
+        print_error "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de ACCESS_RATE_REDIS_PASSWORD"
+        fail=1
+    fi
+    local hmac_key hmac_value
+    for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET STUDIO_GATEWAY_HMAC_SECRET PROJECTS_API_HMAC_SECRET; do
+        hmac_value=$(read_env_value servidor/.env "$hmac_key" 2>/dev/null || true)
+        if [[ -n "$internal_hmac_redis_password" && "$internal_hmac_redis_password" == "$hmac_value" ]]; then
+            print_error "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de $hmac_key"
+            fail=1
+        fi
+    done
+    if [[ -n "$internal_hmac_redis_password" && "$internal_hmac_redis_password" == "$studio_analytics_hmac" ]]; then
+        print_error "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de STUDIO_ANALYTICS_HMAC_SECRET"
+        fail=1
+    fi
+    if ! python3 - <<'PYEOF'
 import ipaddress
+from pathlib import Path
+import re
 import sys
 
-values = {}
-with open(sys.argv[1], encoding="utf-8") as handle:
-    for raw in handle:
-        if "=" in raw and not raw.startswith("#"):
-            key, _, value = raw.partition("=")
-            values[key.strip()] = value.strip()
+key_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+obsolete_re = re.compile(r"^(PROJECT_RESOURCE_PROFILE|PROJECT_RES_.*|DEPLOYMENT_PROFILE)$")
+
+def read_env_map(path: Path) -> dict[str, str]:
+    values = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        match = key_re.match(raw)
+        if match:
+            values[match.group(1)] = match.group(2)
+    return values
+
+pairs = [
+    ("servidor/.env.example", "servidor/.env"),
+    ("servidor/.analytics.env.example", "servidor/.analytics.env"),
+    ("servidor/.storage.env.example", "servidor/.storage.env"),
+    ("studio/.env.example", "studio/.env"),
+    ("studio/.analytics.env.example", "studio/.analytics.env"),
+]
+for example_rel, target_rel in pairs:
+    target_path = Path(target_rel)
+    if (target_path.stat().st_mode & 0o777) != 0o600:
+        print(f"permissao invalida em {target_rel}: {oct(target_path.stat().st_mode & 0o777)} (esperado 0o600)")
+        sys.exit(1)
+    example_keys = read_env_map(Path(example_rel))
+    target_keys = read_env_map(target_path)
+    missing = [key for key in example_keys if key not in target_keys]
+    if missing:
+        print(f"chaves ausentes em {target_rel}: {', '.join(missing)}")
+        sys.exit(1)
+
+values = read_env_map(Path("servidor/.env"))
+obsolete_present = sorted(key for key in values if obsolete_re.match(key))
+if obsolete_present:
+    print(f"chaves obsoletas em servidor/.env: {', '.join(obsolete_present)}")
+    sys.exit(1)
+
 try:
     subnet = ipaddress.ip_network(values["SUPABASE_NETWORK_SUBNET"], strict=False)
     gateway = ipaddress.ip_address(values["SUPABASE_NETWORK_GATEWAY"])
@@ -396,9 +480,26 @@ for item in values.get("PROJECTS_API_ALLOWED_IP_RANGES", "").split(","):
     except ValueError:
         print(f"PROJECTS_API_ALLOWED_IP_RANGES invalido: {item!r}")
         sys.exit(1)
+raw_admin_cidrs = values.get("ACCESS_ADMIN_CIDRS", "")
+admin_entries = raw_admin_cidrs.split(",") if raw_admin_cidrs else []
+if not admin_entries:
+    print("ACCESS_ADMIN_CIDRS vazio em servidor/.env")
+    sys.exit(1)
+for item in admin_entries:
+    try:
+        network = ipaddress.ip_network(item, strict=True)
+    except ValueError:
+        print(f"ACCESS_ADMIN_CIDRS invalido: {item!r}")
+        sys.exit(1)
+    if isinstance(network, ipaddress.IPv6Network) and network.network_address.ipv4_mapped:
+        print(f"ACCESS_ADMIN_CIDRS invalido (IPv4 mapeado): {item!r}")
+        sys.exit(1)
+    if network.prefixlen == 0:
+        print(f"ACCESS_ADMIN_CIDRS nao permite rede irrestrita: {item!r}")
+        sys.exit(1)
 PYEOF
     then
-        print_error "Validação de rede falhou em servidor/.env"
+        print_error "Validação de contrato falhou em servidor/.env"
         fail=1
     fi
     if [[ "$fail" -ne 0 ]]; then
@@ -410,43 +511,42 @@ PYEOF
 print_setup_usage() {
     cat <<'EOF'
 Uso:
-  bash setup.sh single-node [IP_PUBLICADO]
-  bash setup.sh split-node [IP_OU_DOMINIO_DO_SERVIDOR]
-  bash setup.sh
+  bash setup.sh [IP_PUBLICADO]
+  bash setup.sh -h | --help
 
-Perfis:
-  single-node  Configura servidor principal e Studio nesta maquina.
-  split-node   Configura o Studio local para acessar o servidor informado.
-
-Sem perfil, o setup mantem o fluxo interativo por compatibilidade.
+Configura servidor principal e Studio nesta maquina.
+Se IP_PUBLICADO for informado, valida o endereco IPv4 e o utiliza; caso
+contrario, detecta o IP local automaticamente.
 EOF
 }
 
 main() {
-    local topology_profile="${1:-interactive}"
-    local configured_server="${2:-}"
-    local validation_result
+    local published_ip=""
 
-    if [[ "$topology_profile" == "-h" || "$topology_profile" == "--help" ]]; then
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
         print_setup_usage
         return 0
     fi
 
-    if [[ $# -gt 2 ]]; then
+    if [[ $# -gt 1 ]]; then
         print_error "Argumentos demais."
-        print_setup_usage
+        print_setup_usage >&2
         return 1
     fi
 
-    case "$topology_profile" in
-        interactive|single-node|split-node)
-            ;;
-        *)
-            print_error "Perfil desconhecido: $topology_profile"
-            print_setup_usage
+    if [[ $# -eq 1 ]]; then
+        published_ip="$1"
+        if [[ "$published_ip" == -* ]]; then
+            print_error "Opcao desconhecida: $published_ip"
+            print_setup_usage >&2
             return 1
-            ;;
-    esac
+        fi
+        if ! validate_ip "$published_ip"; then
+            print_error "IP publicado invalido: $published_ip"
+            print_setup_usage >&2
+            return 1
+        fi
+    fi
 
     init_transaction
     
@@ -461,10 +561,18 @@ main() {
         print_error "Pasta 'studio' não encontrada!"
         exit 1
     fi
+    if [[ ! -f "servidor/.env.example" ]]; then
+        print_error "Arquivo servidor/.env.example não encontrado!"
+        exit 1
+    fi
+    if [[ ! -f "studio/.env.example" ]]; then
+        print_error "Arquivo studio/.env.example não encontrado!"
+        exit 1
+    fi
+
     print_status "Detectando IP local da máquina..."
-    if [[ "$topology_profile" == "single-node" && -n "$configured_server" ]]; then
-        validate_ip "$configured_server" || { print_error "IP publicado invalido"; return 1; }
-        LOCAL_IP="$configured_server"
+    if [[ -n "$published_ip" ]]; then
+        LOCAL_IP="$published_ip"
     else
         LOCAL_IP=$(ip route get 8.8.8.8 | awk '{print $7; exit}')
     fi
@@ -474,7 +582,16 @@ main() {
         exit 1
     fi
 
-    print_success "IP local detectado: $LOCAL_IP"
+    SERVER_IP="$LOCAL_IP"
+    print_success "IP configurado para esta maquina: $LOCAL_IP"
+
+    print_status "Sincronizando arquivos .env com os templates..."
+    sync_env_from_example servidor/.env.example servidor/.env true
+    sync_env_from_example servidor/.analytics.env.example servidor/.analytics.env false
+    sync_env_from_example servidor/.storage.env.example servidor/.storage.env false
+    sync_env_from_example studio/.env.example studio/.env false
+    sync_env_from_example studio/.analytics.env.example studio/.analytics.env false
+
     STUDIO_HTTPS_PORT=$(read_env_value studio/.env.example STUDIO_HTTPS_PORT)
     SUPABASE_NETWORK_SUBNET=$(read_env_value servidor/.env.example SUPABASE_NETWORK_SUBNET)
     print_status "Gerando chaves de criptografia e tokens..."
@@ -491,47 +608,7 @@ main() {
     PROJECTS_API_HMAC_SECRET=$(env_secret servidor/.env PROJECTS_API_HMAC_SECRET generate_hmac_secret)
     STUDIO_ANALYTICS_HMAC_SECRET=$(env_secret studio/.env STUDIO_ANALYTICS_HMAC_SECRET generate_hmac_secret)
 
-    case "$topology_profile" in
-        single-node)
-            SERVER_IP="$LOCAL_IP"
-            confirm_network_topology "$LOCAL_IP" "$SERVER_IP" false
-            ;;
-        split-node)
-            if [[ -n "$configured_server" ]]; then
-                SERVER_IP=$(echo "$configured_server" | xargs)
-                if [[ "$SERVER_IP" == "127.0.0.1" || "$SERVER_IP" == "localhost" ]]; then
-                    print_error "split-node exige um IP de rede ou dominio do servidor principal."
-                    return 1
-                fi
-                validation_result=$(validate_input "$SERVER_IP")
-                if [[ "$validation_result" == "invalid" ]] || \
-                   { [[ "$validation_result" == "ip" ]] && ! validate_ip "$SERVER_IP"; } || \
-                   [[ "$SERVER_IP" =~ \.$ ]]; then
-                    print_error "Servidor invalido: $SERVER_IP"
-                    return 1
-                fi
-            else
-                SERVER_IP=$(get_server_ip)
-                SERVER_IP=$(echo "$SERVER_IP" | xargs)
-            fi
-            if [[ "$SERVER_IP" == "$LOCAL_IP" ]]; then
-                print_error "split-node exige que o servidor principal seja diferente desta maquina. Use single-node."
-                return 1
-            fi
-            confirm_network_topology "$LOCAL_IP" "$SERVER_IP" false
-            ;;
-        interactive)
-            SERVER_IP=$(get_server_ip)
-            SERVER_IP=$(echo "$SERVER_IP" | xargs)
-            confirm_network_topology "$LOCAL_IP" "$SERVER_IP"
-            ;;
-    esac
     print_status "Configurando servidor principal..."
-    
-    if [[ ! -f "servidor/.env.example" ]]; then
-        print_error "Arquivo servidor/.env.example não encontrado!"
-        exit 1
-    fi
 
     DB_ENC_KEY=$(env_secret servidor/.env DB_ENC_KEY generate_db_enc_key)
     VAULT_ENC_KEY=$(env_secret servidor/.env VAULT_ENC_KEY generate_vault_enc_key)
@@ -553,10 +630,6 @@ main() {
     CLIENT_CONFIGURATION_DB_PASSWORD=$(env_secret servidor/.env CLIENT_CONFIGURATION_DB_PASSWORD generate_key_authorizer_password)
     STORAGE_ADMIN_API_KEY=$(env_secret servidor/.storage.env SERVER_ADMIN_API_KEYS generate_storage_admin_key)
     STORAGE_AUTH_ENCRYPTION_KEY=$(env_secret servidor/.storage.env AUTH_ENCRYPTION_KEY generate_storage_encryption_key)
-
-    if [ ! -f servidor/.env ]; then cp servidor/.env.example servidor/.env; fi
-    if [ ! -f servidor/.analytics.env ]; then cp servidor/.analytics.env.example servidor/.analytics.env; fi
-    if [ ! -f servidor/.storage.env ]; then cp servidor/.storage.env.example servidor/.storage.env; fi
 
     safe_sed "s|POSTGRES_PASSWORD=pass|POSTGRES_PASSWORD=$POSTGRES_PASSWORD|g" servidor/.env
     safe_sed "s|META_GUEST_PASSWORD=pass|META_GUEST_PASSWORD=$META_GUEST_PASSWORD|g" servidor/.env
@@ -643,9 +716,6 @@ PYEOF
     safe_sed "s|^PROJECTS_API_ALLOWED_IP_RANGES=.*|PROJECTS_API_ALLOWED_IP_RANGES=${LOCAL_IP}/32,${SUPABASE_NETWORK_SUBNET}|g" servidor/.env
     backup_file "servidor/traefik/traefik.runtime.yml"
     python3 tools/configure_access_runtime.py --env servidor/.env --studio-ip "$LOCAL_IP" --studio-network "$SUPABASE_NETWORK_SUBNET"
-    if [[ "$SERVER_IP" != "$LOCAL_IP" ]]; then
-        safe_sed "s|^VECTOR_FLUENTD_BIND=.*|VECTOR_FLUENTD_BIND=0.0.0.0|g" servidor/.env
-    fi
     safe_sed "s|PUSH_VERIFY_TLS=true|PUSH_VERIFY_TLS=true|g" servidor/.env
     safe_sed "s|PUSH_CA_FILE=/docker/push-certs/ca.pem|PUSH_CA_FILE=/docker/push-certs/ca.pem|g" servidor/.env
     safe_sed "s|^STUDIO_CACHE_INVALIDATION_VERIFY_TLS=.*|STUDIO_CACHE_INVALIDATION_VERIFY_TLS=true|g" servidor/.env
@@ -656,14 +726,6 @@ PYEOF
     print_success "Arquivo servidor/.env configurado com sucesso!"
 
     print_status "Configurando studio..."
-    
-    if [[ ! -f "studio/.env.example" ]]; then
-        print_error "Arquivo studio/.env.example não encontrado!"
-        exit 1
-    fi
-    
-    if [ ! -f studio/.env ]; then cp studio/.env.example studio/.env; fi
-    if [ ! -f studio/.analytics.env ]; then cp studio/.analytics.env.example studio/.analytics.env; fi
     safe_sed "s|^STUDIO_SERVICE_KEY_ENCRYPTION_KEY=.*|STUDIO_SERVICE_KEY_ENCRYPTION_KEY=$STUDIO_SERVICE_KEY_ENCRYPTION_KEY|g" studio/.env
     safe_sed "s|^NGINX_HMAC_SECRET=.*|NGINX_HMAC_SECRET=$SHARED_NGINX_HMAC_SECRET|g" studio/.env
     safe_sed "s|^INTERNAL_HMAC_SECRET=.*|INTERNAL_HMAC_SECRET=$SHARED_INTERNAL_HMAC_SECRET|g" studio/.env
@@ -680,9 +742,6 @@ path = Path(sys.argv[1])
 content = _set_env_value(path.read_text(encoding="utf-8"), "STUDIO_BACKEND_TLS_NAME", sys.argv[2])
 atomic_write(path, content, mode=0o600, replace=True)
 PYEOF
-    if [[ "$SERVER_IP" != "$LOCAL_IP" ]]; then
-        safe_sed "s|^VECTOR_FLUENTD_ADDRESS=.*|VECTOR_FLUENTD_ADDRESS=${SERVER_IP}:24224|g" studio/.env
-    fi
     safe_sed "s|BACKEND_PROTO=pass|BACKEND_PROTO=$PROTO|g" studio/.env
     safe_sed "s|^SUPABASE_PUBLIC_URL=.*|SUPABASE_PUBLIC_URL=https://${LOCAL_IP}:${STUDIO_HTTPS_PORT}|g" studio/.env
 
@@ -723,17 +782,15 @@ PYEOF
     echo "  - STUDIO_ANALYTICS_HMAC_SECRET (studio; autenticacao analytics)"
     echo "  - INTERNAL_HMAC_SECRET (servidor e studio)"
     echo "  - HOST_AGENT_HMAC_SECRET (servidor e host-agent)"
+    echo "  - ACCESS_ADMISSION_SECRET (servidor; admissao entre Traefik, key-authorizer e client-configuration)"
+    echo "  - ACCESS_RATE_REDIS_PASSWORD (servidor; senha default do traffic-redis)"
+    echo "  - INTERNAL_HMAC_REDIS_PASSWORD (servidor; senha ACL internal_hmac do traffic-redis)"
     echo "  - SERVER_ADMIN_API_KEYS/AUTH_ENCRYPTION_KEY (somente Storage global)"
     echo ""
     print_status "Lifecycle fisico agora roda no host-agent. Instale-o com:"
     echo "  sudo bash servidor/host-agent/install.sh"
     echo ""
-    if [[ "$PROTO" == "http" ]]; then
-        IP_DOMAIN="IP"
-    else
-        IP_DOMAIN="Dominio"
-    fi
-    print_status "$IP_DOMAIN do servidor configurado: $SERVER_IP"
+    print_status "Endereco configurado para esta maquina: $SERVER_IP"
     echo ""
 
     print_status "Gerando configuracao local e certificados do Studio/Authelia..."
@@ -787,6 +844,7 @@ PYEOF
     safe_sed "s|^BACKUP_DIR=.*|BACKUP_DIR=\"$SCRIPT_DIR/servidor/traefik/logs_backup/geo\"|" servidor/traefik/update_geoip.sh
     chmod 755 servidor/traefik/update_geoip.sh
     safe_sed "s|HOST_PROJECT_ROOT=\"pass\"|HOST_PROJECT_ROOT=\"$SCRIPT_DIR\"|g" servidor/.env
+    chmod 600 servidor/.env servidor/.analytics.env servidor/.storage.env studio/.env studio/.analytics.env
 
     bash servidor/verify_key_config.sh
     print_success "Api python configurada para permitir esse ip $LOCAL_IP a consultar ela."
