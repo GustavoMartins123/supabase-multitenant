@@ -323,6 +323,7 @@ Main references:
 - [OpenResty/Lua](docs/architecture/openresty-lua.md)
 - [Supabase Analytics](docs/architecture/supabase-analytics.md)
 - [Multi-tenant Realtime](docs/09-multi-tenant-realtime-authentication.md)
+- [Tenant SQL, DDL and RLS contract](docs/architecture/tenant-sql-and-rls-contract.md)
 - [Postgres Meta hardening](docs/10-postgres-meta-hardening.md)
 - [Secret rotation and encryption](docs/11-project-secret-and-connection-rotation.md)
 - [Troubleshooting](docs/05-common-errors.md)

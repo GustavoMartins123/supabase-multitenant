@@ -1,5 +1,7 @@
 # Tenant SQL administration
 
+For the complete per-tenant role matrix, per-schema DDL/RLS boundaries (including delegated `storage.objects`/`storage.buckets`, `auth.users`/`auth.identities`, `realtime.messages`, `supabase_realtime` publication ownership, `vault`/S3 Vectors FDW, and the top-level SQL rule), see [Tenant SQL, DDL, and RLS contract](tenant-sql-and-rls-contract.md).
+
 Studio SQL and Postgres-Meta always connect as `tenant_meta_<tenant UUID without dashes>`.
 The database name is a routing address, not the security identity. Credentials are
 HMAC-SHA256 derived from the backend-only Meta master password using the domain

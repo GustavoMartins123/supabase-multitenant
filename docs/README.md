@@ -18,6 +18,7 @@ The current architectural state assumes **a host-agent instead of API-side Docke
 8. [OpenResty/Lua architecture](architecture/openresty-lua.md)
 9. [Per-project Supabase Analytics](architecture/supabase-analytics.md)
 10. [Multi-tenant Realtime authentication](09-multi-tenant-realtime-authentication.md)
+11. [Tenant SQL, DDL, and RLS contract](architecture/tenant-sql-and-rls-contract.md)
 
 ## Installation and configuration
 
@@ -33,6 +34,8 @@ The current architectural state assumes **a host-agent instead of API-side Docke
 - [Repository disclosure policy](../SECURITY.md)
 - [Authelia user management](07-authelia-user-management.md)
 - [Global Postgres-Meta hardening](10-postgres-meta-hardening.md)
+- [Tenant SQL, DDL, and RLS contract](architecture/tenant-sql-and-rls-contract.md)
+- [Tenant SQL administration](architecture/tenant-sql-administration.md)
 - [Postgres-Meta secret and connection rotation](11-project-secret-and-connection-rotation.md)
 - [Opaque API key operations](12-opaque-api-key-operations.md)
 - [Multiple opaque keys specification](specs/opaque-api-keys.md)
@@ -63,6 +66,8 @@ The current architectural state assumes **a host-agent instead of API-side Docke
 | Logflare, Vector, sources, and log access | `architecture/supabase-analytics.md` |
 | JWT, tenant UUID, and replication slots | `09-multi-tenant-realtime-authentication.md` |
 | safe Postgres-Meta fallback | `10-postgres-meta-hardening.md` |
+| per-tenant SQL roles, delegated DDL/RLS boundaries, and schema matrix | `architecture/tenant-sql-and-rls-contract.md` |
+| tenant SQL credential derivation and isolation tests | `architecture/tenant-sql-administration.md` |
 | envelope encryption and rotation | `11-project-secret-and-connection-rotation.md` |
 | opaque public keys, slots, optional expiration, migration, and incidents | `12-opaque-api-key-operations.md` |
 | release numbering, rollout, health gate, and rollback | `operations/upgrades.md` |
