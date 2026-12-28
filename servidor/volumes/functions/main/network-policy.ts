@@ -49,6 +49,7 @@ function publicAddress(address: string) {
 }
 
 async function pinNetworkHosts(approved: string[]) {
+  if (approved.length === 0) return
   const operation = pinning.then(async () => {
     for (const entry of approved) {
       const host = new URL(`tcp://${entry}`).hostname

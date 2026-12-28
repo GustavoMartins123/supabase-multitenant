@@ -1,5 +1,6 @@
 // One trusted supervisor; fresh workers receive only their project's code and env.
 // No remote imports are needed to start the runtime or validate project JWTs.
+import { CgroupAdmissionController, type CgroupAdmissionDecision } from './cgroup-admission.ts'
 import { externalNetworkHosts, workerPermissions } from './network-policy.ts'
 const projectPattern = /^[a-z_][a-z0-9_]{2,39}$/
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -11,7 +12,8 @@ let totalRunning = 0
 const MAX_CONCURRENT_GLOBAL = 24
 const MAX_ESZIP_CACHE_BYTES = 32 * 1024 * 1024
 const MAX_ESZIP_CACHE_ENTRY_BYTES = 16 * 1024 * 1024
-const eszipBundles = new Map<string, Uint8Array>()
+type CachedEszip = { bytes: Uint8Array; size: number }
+const eszipBundles = new Map<string, CachedEszip>()
 let eszipCacheBytes = 0
 const parsedContextByPath = new Map<string, { sig: string; data: Tenant }>()
 const parsedProjectionByPath = new Map<string, { sig: string; data: Projection }>()
@@ -26,6 +28,77 @@ const reservedSecretPrefixes = [
   'FERNET_', 'ENCRYPTION_', 'ALLOCATOR_',
 ]
 const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
+const cgroupAdmission = new CgroupAdmissionController(MAX_CONCURRENT_GLOBAL)
+
+type CachedCryptoKey = { secret: string; key: CryptoKey }
+const jwtVerifyKeys = new Map<string, CachedCryptoKey>()
+const hmacSignKeys = new Map<string, CachedCryptoKey>()
+
+function evictTenantCaches(name: string): void {
+  jwtVerifyKeys.delete(name)
+  hmacSignKeys.delete(name)
+  lastRedactionRefs.delete(name)
+}
+
+function getCachedEszip(key: string): Uint8Array | undefined {
+  const hit = eszipBundles.get(key)
+  if (!hit) return undefined
+  if (hit.bytes.byteLength === 0) {
+    eszipCacheBytes = Math.max(0, eszipCacheBytes - hit.size)
+    eszipBundles.delete(key)
+    return undefined
+  }
+  eszipBundles.delete(key)
+  eszipBundles.set(key, hit)
+  return hit.bytes
+}
+
+function evictCachedEszip(key: string, expectedBytes?: Uint8Array): void {
+  const existing = eszipBundles.get(key)
+  if (!existing) return
+  if (expectedBytes && existing.bytes !== expectedBytes) return
+  eszipCacheBytes = Math.max(0, eszipCacheBytes - existing.size)
+  eszipBundles.delete(key)
+}
+
+function clearEszipCache(): void {
+  eszipBundles.clear()
+  eszipCacheBytes = 0
+}
+
+function maybeReclaimEszipCache(requestedMb: number, decision: CgroupAdmissionDecision): void {
+  if (eszipCacheBytes <= 0) return
+  if (decision.reason === 'memory_pressure') {
+    clearEszipCache()
+    return
+  }
+  const requestedBytes = requestedMb * 1024 * 1024
+  if (decision.reason === 'insufficient_headroom' &&
+    decision.headroomBytes !== null &&
+    decision.headroomBytes + eszipCacheBytes >= requestedBytes) {
+    clearEszipCache()
+  }
+}
+
+function putCachedEszip(key: string, bytes: Uint8Array): void {
+  const size = bytes.byteLength
+  if (size <= 0 || size > MAX_ESZIP_CACHE_ENTRY_BYTES) return
+  const existing = eszipBundles.get(key)
+  if (existing) {
+    eszipCacheBytes = Math.max(0, eszipCacheBytes - existing.size)
+    eszipBundles.delete(key)
+  }
+  while (eszipCacheBytes + size > MAX_ESZIP_CACHE_BYTES && eszipBundles.size > 0) {
+    const oldestKey = eszipBundles.keys().next().value
+    if (!oldestKey) break
+    const oldest = eszipBundles.get(oldestKey)
+    if (oldest) eszipCacheBytes = Math.max(0, eszipCacheBytes - oldest.size)
+    eszipBundles.delete(oldestKey)
+  }
+  eszipBundles.set(key, { bytes, size })
+  eszipCacheBytes += size
+}
 
 type Projection = { project_ref: string; technical_name: string; project_uuid: string;
   anon_key: string; service_role_key: string; jwt_secret: string; network_allowlist?: string[]; edge_gateway_token?: string }
@@ -35,32 +108,6 @@ function fileStatSignature(info: Deno.FileInfo): string {
   return `${info.ino ?? 0}:${info.size}:${info.mtime?.getTime() ?? 0}`
 }
 
-function getCachedEszip(key: string): Uint8Array | undefined {
-  const hit = eszipBundles.get(key)
-  if (!hit) return undefined
-  eszipBundles.delete(key)
-  eszipBundles.set(key, hit)
-  return hit.slice()
-}
-
-function putCachedEszip(key: string, bytes: Uint8Array): void {
-  if (bytes.byteLength <= 0 || bytes.byteLength > MAX_ESZIP_CACHE_ENTRY_BYTES) return
-  const existing = eszipBundles.get(key)
-  if (existing) {
-    eszipCacheBytes -= existing.byteLength
-    eszipBundles.delete(key)
-  }
-  while (eszipCacheBytes + bytes.byteLength > MAX_ESZIP_CACHE_BYTES && eszipBundles.size > 0) {
-    const oldestKey = eszipBundles.keys().next().value
-    if (!oldestKey) break
-    const oldest = eszipBundles.get(oldestKey)
-    if (oldest) eszipCacheBytes -= oldest.byteLength
-    eszipBundles.delete(oldestKey)
-  }
-  eszipBundles.set(key, bytes)
-  eszipCacheBytes += bytes.byteLength
-}
-
 async function canonicalProjection(name: string, ref: string): Promise<Projection> {
   const path = `/home/deno/tenant-config/${name}.json`
   let info: Deno.FileInfo
@@ -68,10 +115,12 @@ async function canonicalProjection(name: string, ref: string): Promise<Projectio
     info = await Deno.lstat(path)
   } catch (error) {
     parsedProjectionByPath.delete(path)
+    evictTenantCaches(name)
     throw error
   }
   if (!info.isFile || info.isSymlink || info.size > 65536) {
     parsedProjectionByPath.delete(path)
+    evictTenantCaches(name)
     throw new Error('Invalid lifecycle projection')
   }
   const sig = fileStatSignature(info)
@@ -183,11 +232,13 @@ async function tenantContext(name: string, uuid: string): Promise<Tenant | null>
   try { info = await Deno.lstat(path) }
   catch (error) {
     parsedContextByPath.delete(path)
+    evictTenantCaches(name)
     if (error instanceof Deno.errors.NotFound) return null
     throw error
   }
   if (!info.isFile || info.isSymlink || info.size > 262144) {
     parsedContextByPath.delete(path)
+    evictTenantCaches(name)
     throw new Error('Invalid context')
   }
   const sig = fileStatSignature(info)
@@ -223,18 +274,45 @@ function decode(value: string): Uint8Array {
   return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
 }
 
-async function authorized(request: Request, tenant: Tenant): Promise<boolean> {
+async function getHmacKey(
+  cache: Map<string, CachedCryptoKey>,
+  cacheId: string,
+  secret: string,
+  usage: 'sign' | 'verify',
+): Promise<CryptoKey> {
+  const existing = cache.get(cacheId)
+  if (existing && constantTimeEqual(existing.secret, secret)) {
+    cache.delete(cacheId)
+    cache.set(cacheId, existing)
+    return existing.key
+  }
+  const key = await crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    [usage],
+  )
+  cache.delete(cacheId)
+  cache.set(cacheId, { secret, key })
+  if (cache.size > MAX_PARSED_CONTEXTS) {
+    const oldest = cache.keys().next().value
+    if (oldest && oldest !== cacheId) cache.delete(oldest)
+  }
+  return key
+}
+
+async function authorized(request: Request, project: string, jwtSecret: string): Promise<boolean> {
   try {
     const bearer = request.headers.get('authorization')?.match(/^Bearer ([^\s]+)$/i)
     const parts = bearer?.[1].split('.')
     if (!parts || parts.length !== 3) return false
-    const header = JSON.parse(new TextDecoder().decode(decode(parts[0])))
+    const header = JSON.parse(textDecoder.decode(decode(parts[0])))
     if (header.alg !== 'HS256' || header.crit !== undefined) return false
-    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(tenant.jwt_secret),
-      { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'])
+    const key = await getHmacKey(jwtVerifyKeys, project, jwtSecret, 'verify')
     if (!await crypto.subtle.verify('HMAC', key, decode(parts[2]),
-      new TextEncoder().encode(parts[0] + '.' + parts[1]))) return false
-    const claims = JSON.parse(new TextDecoder().decode(decode(parts[1])))
+      textEncoder.encode(parts[0] + '.' + parts[1]))) return false
+    const claims = JSON.parse(textDecoder.decode(decode(parts[1])))
     const now = Date.now() / 1000
     return Number.isFinite(claims.exp) && claims.exp > now &&
       (claims.nbf === undefined || (Number.isFinite(claims.nbf) && claims.nbf <= now)) &&
@@ -260,6 +338,7 @@ interface LogEntry {
 
 const projectLogs = new Map<string, LogEntry[]>()
 const projectSensitiveValues = new Map<string, string[]>()
+const lastRedactionRefs = new Map<string, { tenant: Tenant; canonical?: Projection }>()
 const uuidToProject = new Map<string, string>()
 
 const tokenBytes = crypto.getRandomValues(new Uint8Array(32))
@@ -277,16 +356,17 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0
 }
 
-async function hmacHex(secret: string, message: string): Promise<string> {
-  const enc = new TextEncoder()
-  const key = await crypto.subtle.importKey(
-    'raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'],
-  )
-  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(message))
+async function hmacHex(project: string, secret: string, message: string): Promise<string> {
+  const key = await getHmacKey(hmacSignKeys, project, secret, 'sign')
+  const sig = await crypto.subtle.sign('HMAC', key, textEncoder.encode(message))
   return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 function registerTenantRedaction(project: string, uuid: string, tenant: Tenant, canonical?: Projection): void {
+  const previous = lastRedactionRefs.get(project)
+  if (previous && previous.tenant === tenant && previous.canonical === canonical && projectSensitiveValues.has(project)) {
+    return
+  }
   uuidToProject.set(uuid, project)
   const values = new Set<string>()
   const collect = (val: unknown) => {
@@ -311,6 +391,12 @@ function registerTenantRedaction(project: string, uuid: string, tenant: Tenant, 
   if (projectSensitiveValues.size > MAX_LOG_PROJECTS) {
     const oldest = projectSensitiveValues.keys().next().value
     if (oldest && oldest !== project) projectSensitiveValues.delete(oldest)
+  }
+  lastRedactionRefs.delete(project)
+  lastRedactionRefs.set(project, { tenant, canonical })
+  if (lastRedactionRefs.size > MAX_LOG_PROJECTS) {
+    const oldest = lastRedactionRefs.keys().next().value
+    if (oldest && oldest !== project) lastRedactionRefs.delete(oldest)
   }
 }
 
@@ -465,7 +551,7 @@ async function handleLogsRequest(request: Request, url: URL): Promise<Response> 
     return response('tenant_configuration_unavailable', 503)
   }
   if (!tenant) return response('service_disabled', 404)
-  const expectedSig = await hmacHex(canonical.jwt_secret, `edge-logs-v1\n${project}\n${uuid}\n${ref}\n${tsHeader}`)
+  const expectedSig = await hmacHex(project, canonical.jwt_secret, `edge-logs-v1\n${project}\n${uuid}\n${ref}\n${tsHeader}`)
   if (!constantTimeEqual(sigHeader, expectedSig)) return response('forbidden', 403)
 
   registerTenantRedaction(project, uuid, tenant, canonical)
@@ -508,7 +594,7 @@ const IDLE_GRACE_MS = 25
 const TMPFS_QUOTA_BYTES = 5 * 1024 * 1024
 
 type Admission = 'admitted' | 'aborted' | 'rejected' | 'timeout'
-type Waiter = { project: string; cap: number; signal: AbortSignal | null; finish: (result: Admission) => void }
+type Waiter = { project: string; cap: number; globalCap: number; signal: AbortSignal | null; finish: (result: Admission) => void }
 type UserWorker = { key: string; fetch(request: Request): Promise<Response> }
 type Isolate = { free: () => void }
 type UserWorkersControl = {
@@ -522,6 +608,7 @@ const waiters: Waiter[] = []
 const queuedByProject = new Map<string, number>()
 const liveIsolates = new Map<string, Isolate>()
 let sweepInFlight: Promise<void> | null = null
+let sweepInterval: ReturnType<typeof setInterval> | 0 = 0
 let settleTimer = 0
 let retryTimer = 0
 let sweepNotBefore = 0
@@ -540,8 +627,8 @@ function isWebSocketUpgradeRequest(request: Request): boolean {
   return /^[A-Za-z0-9+/]{22}==$/.test(key)
 }
 
-function hasCapacity(project: string, cap: number): boolean {
-  return totalRunning < MAX_CONCURRENT_GLOBAL && (running.get(project) ?? 0) < cap
+function hasCapacity(project: string, cap: number, globalCap = MAX_CONCURRENT_GLOBAL): boolean {
+  return totalRunning < Math.min(MAX_CONCURRENT_GLOBAL, globalCap) && (running.get(project) ?? 0) < cap
 }
 
 function takeSlot(project: string): void {
@@ -551,12 +638,12 @@ function takeSlot(project: string): void {
 
 function pump(): void {
   for (const waiter of [...waiters]) {
-    if (hasCapacity(waiter.project, waiter.cap)) waiter.finish(waiter.signal?.aborted ? 'aborted' : 'admitted')
+    if (hasCapacity(waiter.project, waiter.cap, waiter.globalCap)) waiter.finish(waiter.signal?.aborted ? 'aborted' : 'admitted')
   }
 }
 
-function acquireSlot(project: string, cap: number, signal: AbortSignal | null): Promise<Admission> {
-  if (hasCapacity(project, cap)) {
+function acquireSlot(project: string, cap: number, globalCap: number, signal: AbortSignal | null): Promise<Admission> {
+  if (hasCapacity(project, cap, globalCap)) {
     takeSlot(project)
     return Promise.resolve('admitted')
   }
@@ -564,7 +651,7 @@ function acquireSlot(project: string, cap: number, signal: AbortSignal | null): 
     return Promise.resolve('rejected')
   }
   return new Promise((resolve) => {
-    const waiter: Waiter = { project, cap, signal, finish: () => {} }
+    const waiter: Waiter = { project, cap, globalCap, signal, finish: () => {} }
     const finish = (result: Admission) => {
       const index = waiters.indexOf(waiter)
       if (index < 0) return
@@ -668,8 +755,35 @@ function sweep(): Promise<void> {
   return current
 }
 
+function ensureSweepRunning(): void {
+  if (sweepInterval || liveIsolates.size === 0) return
+  sweepInterval = setInterval(() => {
+    if (liveIsolates.size === 0) {
+      stopSweepIfIdle()
+      return
+    }
+    void sweep()
+  }, SWEEP_INTERVAL_MS)
+}
+
+function stopSweepIfIdle(): void {
+  if (liveIsolates.size > 0) return
+  if (sweepInterval) {
+    clearInterval(sweepInterval)
+    sweepInterval = 0
+  }
+  if (retryTimer) {
+    clearTimeout(retryTimer)
+    retryTimer = 0
+  }
+  if (settleTimer) {
+    clearTimeout(settleTimer)
+    settleTimer = 0
+  }
+}
+
 function sweepLater(delayMs: number): void {
-  if (retryTimer) return
+  if (retryTimer || liveIsolates.size === 0) return
   retryTimer = setTimeout(() => {
     retryTimer = 0
     void sweep()
@@ -677,19 +791,61 @@ function sweepLater(delayMs: number): void {
 }
 
 function responseEnded(): void {
-  if (settleTimer) return
+  if (settleTimer || liveIsolates.size === 0) return
   settleTimer = setTimeout(() => {
     settleTimer = 0
     void sweep()
   }, IDLE_GRACE_MS + 5)
 }
 
-setInterval(() => {
-  void sweep()
-}, SWEEP_INTERVAL_MS)
-
 function saturated(): Response {
   return Response.json({ code: 'function_concurrency_limit' }, { status: 429, headers: { 'retry-after': '1' } })
+}
+
+function memoryOverloaded(): Response {
+  return Response.json({ code: 'memory_pressure' }, { status: 503, headers: { 'retry-after': '1' } })
+}
+
+function logMemoryPressure(project: string, name: string, request: Request, requestedMb: number, decision: CgroupAdmissionDecision): void {
+  const reqId = (request.headers.get('x-request-id') ?? '').trim().slice(0, 128)
+  const snap = decision.snapshot
+  const message =
+    `Memory admission shed (${decision.reason}): requested=${requestedMb}MiB ` +
+    `used=${snap.effectiveUsedBytes ?? 'n/a'} ceiling=${snap.ceilingBytes ?? 'max'} ` +
+    `headroom=${decision.headroomBytes ?? 'n/a'} maxGlobal=${decision.derivedMaxGlobal}/${MAX_CONCURRENT_GLOBAL} ` +
+    `psiSome=${snap.someAvg10 ?? 'n/a'} psiFull=${snap.fullAvg10 ?? 'n/a'}`
+  recordLog(project, name, 'warn', 'worker', message, { status: 503, ...(reqId ? { request_id: reqId } : {}) })
+}
+
+async function inspectServiceArtifacts(servicePath: string): Promise<
+  | { kind: 'ok'; importMapPath: string | null; eszipPath?: string; eszipSig?: string }
+  | { kind: 'not_found' }
+  | { kind: 'unavailable' }
+> {
+  const eszipPath = `${servicePath}/bundle.eszip`
+  const [indexResult, eszipResult] = await Promise.allSettled([
+    Deno.stat(`${servicePath}/index.ts`),
+    Deno.lstat(eszipPath),
+  ])
+  if (indexResult.status === 'rejected') return { kind: 'not_found' }
+  if (eszipResult.status === 'fulfilled') {
+    const eszipInfo = eszipResult.value
+    if (!eszipInfo.isFile || eszipInfo.isSymlink || eszipInfo.size <= 0 || eszipInfo.size > 33554432) {
+      return { kind: 'unavailable' }
+    }
+    return { kind: 'ok', importMapPath: null, eszipPath, eszipSig: fileStatSignature(eszipInfo) }
+  }
+  if (!(eszipResult.reason instanceof Deno.errors.NotFound)) {
+    return { kind: 'unavailable' }
+  }
+  try {
+    const info = await Deno.lstat(`${servicePath}/deno.json`)
+    if (!info.isFile || info.isSymlink) return { kind: 'unavailable' }
+    return { kind: 'ok', importMapPath: `${servicePath}/deno.json` }
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) return { kind: 'unavailable' }
+    return { kind: 'ok', importMapPath: null }
+  }
 }
 
 Deno.serve(async (request: Request) => {
@@ -730,38 +886,37 @@ Deno.serve(async (request: Request) => {
     if (apiKey !== canonical.anon_key && apiKey !== canonical.service_role_key) {
       return response('invalid_api_key', 403)
     }
-    if (!await authorized(request, { ...tenant, jwt_secret: canonical.jwt_secret })) return response('invalid_jwt', 401)
+    if (!await authorized(request, tenant.project, canonical.jwt_secret)) return response('invalid_jwt', 401)
   }
   const servicePath = `/home/deno/runtime/code/${uuid}/${tenant.revision}/${name}`
-  try { await Deno.stat(`${servicePath}/index.ts`) }
-  catch { return response('function_not_found', 404) }
-  let importMapPath: string | null = null
-  try {
-    const info = await Deno.lstat(`${servicePath}/deno.json`)
-    if (!info.isFile || info.isSymlink) return response('tenant_configuration_unavailable', 503)
-    importMapPath = `${servicePath}/deno.json`
-  } catch (error) {
-    if (!(error instanceof Deno.errors.NotFound)) return response('tenant_configuration_unavailable', 503)
-  }
+  const artifacts = await inspectServiceArtifacts(servicePath)
+  if (artifacts.kind === 'not_found') return response('function_not_found', 404)
+  if (artifacts.kind === 'unavailable') return response('tenant_configuration_unavailable', 503)
+  const importMapPath = artifacts.importMapPath
   let maybeEszip: Uint8Array | undefined
-  try {
-    const eszipPath = `${servicePath}/bundle.eszip`
-    const eszipInfo = await Deno.lstat(eszipPath)
-    if (!eszipInfo.isFile || eszipInfo.isSymlink || eszipInfo.size <= 0 || eszipInfo.size > 33554432) {
-      return response('tenant_configuration_unavailable', 503)
-    }
-    const eszipKey = `${eszipPath}:${fileStatSignature(eszipInfo)}`
+  let eszipKey: string | undefined
+  if (artifacts.eszipPath && artifacts.eszipSig) {
+    eszipKey = `${artifacts.eszipPath}:${artifacts.eszipSig}`
     maybeEszip = getCachedEszip(eszipKey)
     if (!maybeEszip) {
-      const loaded = await Deno.readFile(eszipPath)
-      putCachedEszip(eszipKey, loaded)
-      maybeEszip = loaded.slice()
+      try {
+        const loaded = await Deno.readFile(artifacts.eszipPath)
+        putCachedEszip(eszipKey, loaded)
+        maybeEszip = loaded
+      } catch {
+        return response('tenant_configuration_unavailable', 503)
+      }
     }
-  } catch (error) {
-    if (!(error instanceof Deno.errors.NotFound)) return response('tenant_configuration_unavailable', 503)
   }
   const limits = validateLimits(tenant.limits)
-  const admission = await acquireSlot(project, limits.max_concurrent_project, request.signal)
+  const preAdmission = await cgroupAdmission.evaluate(limits.memory_limit_mb, totalRunning)
+  if (!preAdmission.admit && preAdmission.reason !== 'cgroup_concurrency_limit') {
+    maybeReclaimEszipCache(limits.memory_limit_mb, preAdmission)
+    logMemoryPressure(project, name, request, limits.memory_limit_mb, preAdmission)
+    return memoryOverloaded()
+  }
+  const effectiveMaxGlobal = preAdmission.derivedMaxGlobal
+  const admission = await acquireSlot(project, limits.max_concurrent_project, effectiveMaxGlobal, request.signal)
   if (admission !== 'admitted') {
     const reqId = (request.headers.get('x-request-id') ?? '').trim().slice(0, 128)
     recordLog(
@@ -771,7 +926,7 @@ Deno.serve(async (request: Request) => {
       'worker',
       admission === 'aborted'
         ? 'Cancelled while waiting for a concurrency slot'
-        : `Saturation: concurrency limit reached (${running.get(project) ?? 0}/${limits.max_concurrent_project} project, ${totalRunning}/${MAX_CONCURRENT_GLOBAL} global); queue ${admission === 'timeout' ? 'wait exceeded' : 'full'}`,
+        : `Saturation: concurrency limit reached (${running.get(project) ?? 0}/${limits.max_concurrent_project} project, ${totalRunning}/${effectiveMaxGlobal} global); queue ${admission === 'timeout' ? 'wait exceeded' : 'full'}`,
       { status: admission === 'aborted' ? 499 : 429, ...(reqId ? { request_id: reqId } : {}) },
     )
     if (admission === 'aborted') return new Response(null, { status: 499 })
@@ -786,7 +941,10 @@ Deno.serve(async (request: Request) => {
     if (released) return
     released = true
     clearTimeout(safety)
-    if (isolateKey) liveIsolates.delete(isolateKey)
+    if (isolateKey) {
+      liveIsolates.delete(isolateKey)
+      stopSweepIfIdle()
+    }
     if (upgraded) {
       upgraded = false
       upgradedAlive--
@@ -803,11 +961,22 @@ Deno.serve(async (request: Request) => {
   const startedAt = Date.now()
   try {
     const permissions = await workerPermissions(project, tenant.network_allowlist ?? [], tenant.env.SUPABASE_DB_URL, servicePath, uuid)
-    // DNS resolution may await I/O. Recheck both publication and lifecycle only after it completes.
-    if ((await tenantContext(project, uuid))?.revision !== tenant.revision ||
-      JSON.stringify(await canonicalProjection(project, ref)) !== JSON.stringify(canonical)) {
+    // Async work (eszip read, queue wait, sweep, DNS) may span a lifecycle mutation; always recheck before boot.
+    const [recheckedTenant, recheckedCanonical] = await Promise.all([
+      tenantContext(project, uuid),
+      canonicalProjection(project, ref),
+    ])
+    if (recheckedTenant?.revision !== tenant.revision ||
+      (recheckedCanonical !== canonical && JSON.stringify(recheckedCanonical) !== JSON.stringify(canonical))) {
       release()
       return response('service_disabled', 404)
+    }
+    const postAdmission = await cgroupAdmission.evaluate(limits.memory_limit_mb, Math.max(0, totalRunning - 1))
+    if (!postAdmission.admit && postAdmission.reason !== 'cgroup_concurrency_limit') {
+      maybeReclaimEszipCache(limits.memory_limit_mb, postAdmission)
+      logMemoryPressure(project, name, request, limits.memory_limit_mb, postAdmission)
+      release()
+      return memoryOverloaded()
     }
     const baseEnv = { ...tenant.env, PROJECT_REF: ref, TECHNICAL_PROJECT_NAME: project,
       SUPABASE_PUBLIC_URL: new URL(tenant.env.SUPABASE_PUBLIC_URL).origin + '/' + ref }
@@ -821,17 +990,27 @@ Deno.serve(async (request: Request) => {
       if (sweepInFlight) await sweepInFlight.catch(() => {})
     }
     if (released) return response('function_execution_failed', 500)
-    const worker = await createIsolate({
-      servicePath, memoryLimitMb: limits.memory_limit_mb, workerTimeoutMs: limits.worker_timeout_ms,
-      noModuleCache: false, forceCreate: true, importMapPath: maybeEszip ? null : importMapPath,
-      ...(maybeEszip ? { maybeEszip } : {}),
-      envVars: Object.entries(workerEnv),
-      permissions,
-      tmpFsConfig: { quota: TMPFS_QUOTA_BYTES },
-      context: { supervisor: supervisorContext },
-    })
+    let worker: UserWorker
+    try {
+      worker = await createIsolate({
+        servicePath, memoryLimitMb: limits.memory_limit_mb, workerTimeoutMs: limits.worker_timeout_ms,
+        noModuleCache: false, forceCreate: true, importMapPath: maybeEszip ? null : importMapPath,
+        ...(maybeEszip ? { maybeEszip } : {}),
+        envVars: Object.entries(workerEnv),
+        permissions,
+        tmpFsConfig: { quota: TMPFS_QUOTA_BYTES },
+        context: { supervisor: supervisorContext },
+      })
+    } finally {
+      if (eszipKey && maybeEszip && maybeEszip.byteLength === 0) {
+        evictCachedEszip(eszipKey, maybeEszip)
+      }
+    }
     isolateKey = worker.key
-    if (!released) liveIsolates.set(isolateKey, isolate)
+    if (!released) {
+      liveIsolates.set(isolateKey, isolate)
+      ensureSweepRunning()
+    }
     const result = await sendToIsolate(worker, request)
     if (wsCandidate && result.status === 101 && !released) {
       upgraded = true
