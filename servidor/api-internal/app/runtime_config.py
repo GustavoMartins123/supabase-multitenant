@@ -45,6 +45,19 @@ STUDIO_SERVICE_KEY_ENCRYPTION_KEY = os.getenv("STUDIO_SERVICE_KEY_ENCRYPTION_KEY
 NGINX_HMAC_SECRET = os.getenv("NGINX_HMAC_SECRET")
 STUDIO_GATEWAY_HMAC_SECRET = os.getenv("STUDIO_GATEWAY_HMAC_SECRET")
 PROJECTS_API_HMAC_SECRET = os.getenv("PROJECTS_API_HMAC_SECRET")
+INTERNAL_HMAC_REDIS_HOST = (
+    os.getenv("INTERNAL_HMAC_REDIS_HOST", "traffic-redis").strip() or "traffic-redis"
+)
+INTERNAL_HMAC_REDIS_PORT = _read_bounded_integer(
+    "INTERNAL_HMAC_REDIS_PORT", default=6379, minimum=1
+)
+if INTERNAL_HMAC_REDIS_PORT > 65535:
+    raise RuntimeError("INTERNAL_HMAC_REDIS_PORT must be at most 65535")
+INTERNAL_HMAC_REDIS_USERNAME = (
+    os.getenv("INTERNAL_HMAC_REDIS_USERNAME", "internal_hmac").strip()
+    or "internal_hmac"
+)
+INTERNAL_HMAC_REDIS_PASSWORD = os.getenv("INTERNAL_HMAC_REDIS_PASSWORD")
 INTERNAL_HMAC_MAX_SKEW_SECONDS = _read_bounded_integer(
     "INTERNAL_HMAC_MAX_SKEW_SECONDS", default=60, minimum=5
 )
@@ -143,6 +156,7 @@ for key_name, key_value in {
     "NGINX_HMAC_SECRET": NGINX_HMAC_SECRET,
     "STUDIO_GATEWAY_HMAC_SECRET": STUDIO_GATEWAY_HMAC_SECRET,
     "PROJECTS_API_HMAC_SECRET": PROJECTS_API_HMAC_SECRET,
+    "INTERNAL_HMAC_REDIS_PASSWORD": INTERNAL_HMAC_REDIS_PASSWORD,
     "LOGFLARE_PRIVATE_ACCESS_TOKEN": LOGFLARE_PRIVATE_ACCESS_TOKEN,
     "HOST_AGENT_HMAC_SECRET": HOST_AGENT_HMAC_SECRET,
 }.items():
@@ -151,6 +165,7 @@ for key_name, key_value in {
 
 assert STUDIO_GATEWAY_HMAC_SECRET
 assert PROJECTS_API_HMAC_SECRET
+assert INTERNAL_HMAC_REDIS_PASSWORD
 assert PROJECT_SECRETS_MASTER_KEY
 assert PG_META_CRYPTO_KEY
 assert STUDIO_SERVICE_KEY_ENCRYPTION_KEY
@@ -159,6 +174,14 @@ if hmac.compare_digest(STUDIO_GATEWAY_HMAC_SECRET, PROJECTS_API_HMAC_SECRET):
     raise RuntimeError(
         "STUDIO_GATEWAY_HMAC_SECRET and PROJECTS_API_HMAC_SECRET must be distinct"
     )
+for secret_name, secret_value in {
+    "STUDIO_GATEWAY_HMAC_SECRET": STUDIO_GATEWAY_HMAC_SECRET,
+    "PROJECTS_API_HMAC_SECRET": PROJECTS_API_HMAC_SECRET,
+}.items():
+    if hmac.compare_digest(INTERNAL_HMAC_REDIS_PASSWORD, secret_value):
+        raise RuntimeError(
+            f"INTERNAL_HMAC_REDIS_PASSWORD must be distinct from {secret_name}"
+        )
 
 try:
     project_secret_manager = ProjectSecretManager(

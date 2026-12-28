@@ -147,18 +147,42 @@ def validate_studio(studio_nginx_image: str) -> None:
     ))
 
 
-def execute(executor_image: str, postgres_image: str) -> None:
-    for image in (executor_image, postgres_image):
+def execute(executor_image: str, postgres_image: str, redis_image: str = "redis:8.8.6-alpine3.23") -> None:
+    for image in (executor_image, postgres_image, redis_image):
         if docker("image", "inspect", image, "--format", "{{.Os}}") != "linux":
             raise RuntimeError("Existing Linux images required; no automatic pull/build")
     token = uuid.uuid4().hex
-    network_id = database_id = None
+    network_id = database_id = redis_id = None
     try:
         network_id = docker(
             "network", "create", "--internal", "--label", f"{LABEL}={token}",
             f"public-ref-test-{token[:12]}",
         )
         password = secrets.token_hex(24)
+        access_redis_password = secrets.token_hex(32)
+        hmac_redis_password = secrets.token_hex(32)
+        while hmac_redis_password == access_redis_password:
+            hmac_redis_password = secrets.token_hex(32)
+        redis_id = docker(
+            "run", "--detach", "--pull=never", "--name", f"public-ref-redis-{token[:12]}",
+            "--label", f"{LABEL}={token}", "--network", network_id, "--network-alias", "traffic-redis",
+            "--tmpfs", "/tmp:rw,size=16m", "--tmpfs", "/data:rw,size=64m",
+            "-e", f"ACCESS_RATE_REDIS_PASSWORD={access_redis_password}",
+            "-e", f"INTERNAL_HMAC_REDIS_PASSWORD={hmac_redis_password}",
+            "--mount", f"type=bind,source={ROOT / 'servidor/traffic-redis/start.sh'},target=/start-traffic.sh,readonly",
+            "--entrypoint", "/bin/sh", redis_image, "/start-traffic.sh",
+        )
+        redis_deadline = time.monotonic() + 60
+        while True:
+            ready = subprocess.run(
+                ["docker", "exec", "-e", f"REDISCLI_AUTH={access_redis_password}", redis_id, "redis-cli", "ping"],
+                capture_output=True, text=True,
+            )
+            if ready.returncode == 0 and ready.stdout.strip() == "PONG":
+                break
+            if time.monotonic() >= redis_deadline:
+                raise RuntimeError("Disposable traffic-redis did not become ready")
+            time.sleep(0.5)
         database_id = docker(
             "run", "--detach", "--pull=never", "--name", f"public-ref-db-{token[:12]}",
             "--label", f"{LABEL}={token}", "--network", network_id, "--network-alias", "db",
@@ -220,12 +244,15 @@ def execute(executor_image: str, postgres_image: str) -> None:
         ))
         print(docker(
             *common, "-e", f"CONTROL_PLANE_TEST_DSN=postgresql://postgres:{password}@db:5432/postgres",
+            "-e", f"INTERNAL_HMAC_REDIS_PASSWORD={hmac_redis_password}",
             "--entrypoint", "python", executor_image,
             "-m", "unittest", "discover", "-s", "tests/smoke",
             "-p", "test_authorization_behavior.py", "-v",
         ))
     finally:
         resources = []
+        if redis_id:
+            resources.append(("container", redis_id))
         if database_id:
             resources.append(("container", database_id))
         if network_id:
@@ -237,12 +264,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--executor-image", required=True)
     parser.add_argument("--postgres-image", required=True)
+    parser.add_argument("--redis-image", default="redis:8.8.6-alpine3.23")
     parser.add_argument("--routing", action="store_true")
     parser.add_argument("--nginx-image")
     parser.add_argument("--traefik-image")
     parser.add_argument("--studio-nginx-image")
     args = parser.parse_args()
-    execute(args.executor_image, args.postgres_image)
+    execute(args.executor_image, args.postgres_image, args.redis_image)
     if args.studio_nginx_image:
         validate_studio(args.studio_nginx_image)
     if args.routing:

@@ -30,6 +30,7 @@ _env("STUDIO_SERVICE_KEY_ENCRYPTION_KEY", Fernet.generate_key().decode())
 _env("NGINX_HMAC_SECRET", "v" * 32)
 _env("STUDIO_GATEWAY_HMAC_SECRET", "u" * 32)
 _env("PROJECTS_API_HMAC_SECRET", "t" * 32)
+_env("INTERNAL_HMAC_REDIS_PASSWORD", "4" * 64)
 _env("LOGFLARE_PRIVATE_ACCESS_TOKEN", "s" * 16)
 
 TARGET = ROOT / "docs" / "api" / "openapi.json"

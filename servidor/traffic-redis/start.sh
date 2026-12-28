@@ -3,6 +3,13 @@ set -eu
 : "${ACCESS_RATE_REDIS_PASSWORD:?Missing traffic Redis password}"
 case "$ACCESS_RATE_REDIS_PASSWORD" in *[!a-f0-9]*|'') exit 1;; esac
 [ "${#ACCESS_RATE_REDIS_PASSWORD}" -eq 64 ] || exit 1
+: "${INTERNAL_HMAC_REDIS_PASSWORD:?Missing internal HMAC Redis password}"
+case "$INTERNAL_HMAC_REDIS_PASSWORD" in *[!a-f0-9]*|'') exit 1;; esac
+[ "${#INTERNAL_HMAC_REDIS_PASSWORD}" -eq 64 ] || exit 1
+if [ "$INTERNAL_HMAC_REDIS_PASSWORD" = "$ACCESS_RATE_REDIS_PASSWORD" ]; then
+    echo "INTERNAL_HMAC_REDIS_PASSWORD must differ from ACCESS_RATE_REDIS_PASSWORD" >&2
+    exit 1
+fi
 
 detect_maxmemory_mib() {
     if [ -n "${TRAFFIC_REDIS_MAXMEMORY_MIB:-}" ]; then
@@ -47,6 +54,7 @@ if [ "$defrag_ignore_bytes" -lt 1048576 ]; then
 fi
 
 umask 077
-printf 'bind 0.0.0.0\nprotected-mode yes\nrequirepass %s\ndir /data\nappendonly yes\nappendfsync everysec\nmaxmemory %smb\nmaxmemory-policy noeviction\nactivedefrag yes\nactive-defrag-ignore-bytes %s\nlazyfree-lazy-expire yes\nlazyfree-lazy-eviction yes\nlazyfree-lazy-server-del yes\n' "$ACCESS_RATE_REDIS_PASSWORD" "$maxmemory_mib" "$defrag_ignore_bytes" > /tmp/traffic.conf
+rm -f /tmp/traffic.conf
+printf 'bind 0.0.0.0\nprotected-mode yes\nuser default on >%s ~* &* +@all\nuser internal_hmac on >%s ~internal:hmac:* -@all +set +ping\ndir /data\nappendonly yes\nappendfsync everysec\nmaxmemory %smb\nmaxmemory-policy noeviction\nactivedefrag yes\nactive-defrag-ignore-bytes %s\nlazyfree-lazy-expire yes\nlazyfree-lazy-eviction yes\nlazyfree-lazy-server-del yes\n' "$ACCESS_RATE_REDIS_PASSWORD" "$INTERNAL_HMAC_REDIS_PASSWORD" "$maxmemory_mib" "$defrag_ignore_bytes" > /tmp/traffic.conf
 chown redis:redis /tmp/traffic.conf
 exec /usr/local/bin/docker-entrypoint.sh redis-server /tmp/traffic.conf

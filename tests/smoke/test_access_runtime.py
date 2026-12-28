@@ -21,7 +21,10 @@ class AccessRuntimeTests(unittest.TestCase):
         )
         env = root / ".env"
         env.write_text(
-            "ACCESS_ADMISSION_SECRET=pass\nACCESS_RATE_REDIS_PASSWORD=pass\nACCESS_ADMIN_CIDRS=pass\n"
+            "ACCESS_ADMISSION_SECRET=pass\n"
+            "ACCESS_RATE_REDIS_PASSWORD=pass\n"
+            "INTERNAL_HMAC_REDIS_PASSWORD=pass\n"
+            "ACCESS_ADMIN_CIDRS=pass\n"
             + extra,
             encoding="utf-8",
         )
@@ -33,6 +36,16 @@ class AccessRuntimeTests(unittest.TestCase):
             runtime.configure(env, "192.0.2.10", "172.50.0.0/16")
             first = env.read_bytes()
             self.assertNotIn(b"=pass", first)
+            parsed = dict(
+                line.split("=", 1)
+                for line in first.decode("utf-8").splitlines()
+                if "=" in line
+            )
+            self.assertRegex(parsed["INTERNAL_HMAC_REDIS_PASSWORD"], r"^[a-f0-9]{64}$")
+            self.assertNotEqual(
+                parsed["INTERNAL_HMAC_REDIS_PASSWORD"],
+                parsed["ACCESS_RATE_REDIS_PASSWORD"],
+            )
             self.assertIn(b"ACCESS_ADMIN_CIDRS=192.0.2.10/32,172.50.0.0/16", first)
             self.assertEqual(
                 (Path(folder) / "traefik/traefik.runtime.yml")
@@ -58,6 +71,21 @@ class AccessRuntimeTests(unittest.TestCase):
                     runtime.configure(env, "192.0.2.10", "172.50.0.0/16")
                 self.assertEqual(env.read_bytes(), before)
                 self.assertFalse((Path(folder) / "traefik/traefik.runtime.yml").exists())
+        with tempfile.TemporaryDirectory() as folder:
+            env = self.fixture(folder)
+            shared_pw = "a" * 64
+            env.write_text(
+                f"ACCESS_ADMISSION_SECRET={'b' * 64}\n"
+                f"ACCESS_RATE_REDIS_PASSWORD={shared_pw}\n"
+                f"INTERNAL_HMAC_REDIS_PASSWORD={shared_pw}\n"
+                "ACCESS_ADMIN_CIDRS=192.0.2.10/32\n",
+                encoding="utf-8",
+            )
+            before = env.read_bytes()
+            with self.assertRaises(ValueError):
+                runtime.configure(env, "192.0.2.10", "172.50.0.0/16")
+            self.assertEqual(env.read_bytes(), before)
+            self.assertFalse((Path(folder) / "traefik/traefik.runtime.yml").exists())
         with tempfile.TemporaryDirectory() as folder:
             env = self.fixture(folder)
             (Path(folder) / "traefik/traefik.yml").write_text("invalid", encoding="utf-8")

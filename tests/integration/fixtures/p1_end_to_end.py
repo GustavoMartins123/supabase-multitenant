@@ -192,12 +192,15 @@ def validate(root: Path, suffix: str, topology: str, values: dict[str, str], ben
     assert overlay['services']['projects-api']['networks'] == ['rede-supabase', 'analytics-internal']
     api.pop('build')
     api.update(image='servidor-projects-api:latest', labels=labels, logging={'driver': 'json-file'}, restart='no',
-               networks=['rede-supabase', 'p1-link'])
+               networks=['rede-supabase', 'p1-link', 'control-plane-redis'])
     api.pop('depends_on')
     api['user'] = str(os.getuid()) + ':' + str(os.getgid())
     api['volumes'] += [str(server / 'api-internal/app') + ':/docker/app:ro']
     model['services'] = {'projects-api': api}
     model['networks']['p1-link'] = {'external': True, 'name': wire}
+    redis_networks = json.loads(run('docker', 'inspect', 'traffic-redis'))[0]['NetworkSettings']['Networks']
+    control_plane_redis_net = next(name for name in redis_networks if name.endswith('control-plane-redis'))
+    model['networks']['control-plane-redis'] = {'external': True, 'name': control_plane_redis_net}
     (server / 'p1-api-compose.yml').write_text(yaml.safe_dump(model), encoding='utf-8')
     run('docker', 'compose', '-p', 'p1-api-' + suffix, '--env-file', str(env_path),
         '-f', str(server / 'p1-api-compose.yml'), 'up', '-d', '--wait', '--wait-timeout', '90', cwd=server)

@@ -31,6 +31,7 @@ def environment():
             "NGINX_HMAC_SECRET": "n" * 32,
             "STUDIO_GATEWAY_HMAC_SECRET": "g" * 32,
             "PROJECTS_API_HMAC_SECRET": "p" * 32,
+            "INTERNAL_HMAC_REDIS_PASSWORD": "4" * 64,
             "LOGFLARE_PRIVATE_ACCESS_TOKEN": "l" * 32,
             "PROJECT_SECRETS_MASTER_KEY": Fernet.generate_key().decode(),
             "PG_META_CRYPTO_KEY": Fernet.generate_key().decode(),

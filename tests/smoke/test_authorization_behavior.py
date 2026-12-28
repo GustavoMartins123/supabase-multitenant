@@ -35,6 +35,7 @@ ADMIN_DSN = os.environ.get("CONTROL_PLANE_TEST_DSN", "").strip()
 GATEWAY_SECRET = "1" * 64
 PROJECTS_API_SECRET = "2" * 64
 ANALYTICS_SECRET = "3" * 64
+INTERNAL_HMAC_REDIS_PASSWORD = "4" * 64
 NGINX_HMAC_SECRET = "n" * 48
 
 
@@ -49,6 +50,7 @@ def _seed_environment() -> None:
         "NGINX_SHARED_TOKEN": "t" * 32,
         "STUDIO_GATEWAY_HMAC_SECRET": GATEWAY_SECRET,
         "PROJECTS_API_HMAC_SECRET": PROJECTS_API_SECRET,
+        "INTERNAL_HMAC_REDIS_PASSWORD": INTERNAL_HMAC_REDIS_PASSWORD,
         "STUDIO_ANALYTICS_HMAC_SECRET": ANALYTICS_SECRET,
         "LOGFLARE_PRIVATE_ACCESS_TOKEN": "logflare-test",
         "HOST_AGENT_HMAC_SECRET": "host-agent-test",
@@ -146,7 +148,10 @@ class AuthorizationBehaviorTest(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         from app import database as database_module
+        from app import internal_service_auth
 
+        internal_service_auth._nonce_expirations.clear()
+        await internal_service_auth.close_internal_nonce_client()
         async with self.pool.acquire() as conn:
             for table in (
                 "project_members",

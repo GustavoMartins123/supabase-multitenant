@@ -40,18 +40,43 @@ def main() -> None:
     parser.add_argument('--postgres-image', required=True)
     parser.add_argument('--postgres-user', required=True)
     parser.add_argument('--studio-image', required=True)
+    parser.add_argument('--redis-image', default='redis:8.8.6-alpine3.23')
     args = parser.parse_args()
     if not re.fullmatch(r'[a-z_][a-z0-9_]*', args.postgres_user):
         parser.error('canonical PostgreSQL user required')
-    for image in (args.postgres_image, args.studio_image):
+    for image in (args.postgres_image, args.studio_image, args.redis_image):
         if run('docker', 'image', 'inspect', image, '--format', '{{.Os}}').strip() != 'linux':
             raise RuntimeError('existing Linux image required')
     suffix = uuid.uuid4().hex[:12]
     database = 'auth-security-db-' + suffix
     directory = 'auth-security-directory-' + suffix
+    redis_container = 'auth-security-redis-' + suffix
     password = secrets.token_hex(24)
+    access_redis_password = secrets.token_hex(32)
+    hmac_redis_password = secrets.token_hex(32)
+    while hmac_redis_password == access_redis_password:
+        hmac_redis_password = secrets.token_hex(32)
     started: list[str] = []
     try:
+        run('docker', 'run', '-d', '--pull=never', '--name', redis_container, '-p', '127.0.0.1::6379',
+            '--tmpfs', '/tmp:rw,size=16m', '--tmpfs', '/data:rw,size=64m',
+            '-e', 'ACCESS_RATE_REDIS_PASSWORD=' + access_redis_password,
+            '-e', 'INTERNAL_HMAC_REDIS_PASSWORD=' + hmac_redis_password,
+            *mount(ROOT / 'servidor/traffic-redis/start.sh', '/start-traffic.sh'),
+            '--entrypoint', '/bin/sh', args.redis_image, '/start-traffic.sh')
+        started.append(redis_container)
+        redis_deadline = time.monotonic() + 60
+        while True:
+            probe = subprocess.run(
+                ['docker', 'exec', '-e', 'REDISCLI_AUTH=' + access_redis_password, redis_container, 'redis-cli', 'ping'],
+                capture_output=True, text=True,
+            )
+            if probe.returncode == 0 and probe.stdout.strip() == 'PONG':
+                break
+            if time.monotonic() > redis_deadline:
+                raise RuntimeError('Redis startup timeout: ' + run('docker', 'logs', redis_container))
+            time.sleep(0.5)
+        redis_port = port(redis_container, '6379/tcp')
         run('docker', 'run', '-d', '--pull=never', '--name', database, '-p', '127.0.0.1::5432',
             '-e', 'POSTGRES_USER=' + args.postgres_user, '-e', 'POSTGRES_PASSWORD=' + password,
             '-e', 'POSTGRES_DB=postgres', args.postgres_image)
@@ -120,6 +145,10 @@ sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[2]))
 os.environ['CONTROL_PLANE_TEST_DSN'] = sys.argv[2]
 os.environ['TENANT_SQL_TEST_ADMIN_DSN'] = sys.argv[2]
 os.environ['STUDIO_DIRECTORY_TEST_URL'] = sys.argv[3]
+os.environ['INTERNAL_HMAC_REDIS_HOST'] = '127.0.0.1'
+os.environ['INTERNAL_HMAC_REDIS_PORT'] = sys.argv[4]
+os.environ['INTERNAL_HMAC_REDIS_USERNAME'] = 'internal_hmac'
+os.environ['INTERNAL_HMAC_REDIS_PASSWORD'] = sys.argv[5]
 spec = importlib.util.spec_from_file_location('required_security_test', sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -129,7 +158,7 @@ sys.exit(0 if result.wasSuccessful() and not result.skipped and result.testsRun 
         for relative in ('tests/smoke/test_authorization_behavior.py', 'tests/integration/test_studio_content.py', 'tests/integration/test_studio_edge_functions.py', 'tests/integration/test_studio_directory.py',
                          'tests/integration/test_tenant_sql_isolation.py'):
             # Stream output; do not include the synthetic DSN in failure messages.
-            status = subprocess.call([sys.executable, '-c', script, str(ROOT / relative), dsn, url])
+            status = subprocess.call([sys.executable, '-c', script, str(ROOT / relative), dsn, url, redis_port, hmac_redis_password])
             if status != 0:
                 raise RuntimeError('required checks failed or skipped: ' + relative)
     finally:

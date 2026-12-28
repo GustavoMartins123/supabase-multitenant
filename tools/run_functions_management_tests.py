@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -56,6 +57,10 @@ def main():
         for _ in range(100):
             if subprocess.run(['docker','exec',db,'pg_isready','-U','postgres'],capture_output=True).returncode==0:break
             time.sleep(.2)
+        access_redis_password = secrets.token_hex(32)
+        hmac_redis_password = secrets.token_hex(32)
+        while hmac_redis_password == access_redis_password:
+            hmac_redis_password = secrets.token_hex(32)
         env={
             'FIXTURE_ADMIN_DSN':'postgres://postgres:synthetic-test-password@database:5432/postgres',
             'DB_DSN':'postgres://platform_app:'+'p'*32+'@database:5432/postgres',
@@ -64,6 +69,7 @@ def main():
             'PG_META_CRYPTO_KEY':base64.urlsafe_b64encode(b'1'*32).decode(),
             'STUDIO_SERVICE_KEY_ENCRYPTION_KEY':base64.urlsafe_b64encode(b'2'*32).decode(),
             'NGINX_HMAC_SECRET':'n'*48,'STUDIO_GATEWAY_HMAC_SECRET':'1'*64,'PROJECTS_API_HMAC_SECRET':'2'*64,
+            'INTERNAL_HMAC_REDIS_PASSWORD':hmac_redis_password,
             'LOGFLARE_PRIVATE_ACCESS_TOKEN':'synthetic-test-logflare','HOST_AGENT_HMAC_SECRET':'h'*32,
             'STUDIO_CACHE_INVALIDATION_URL':'http://functions-api:19090','STUDIO_CACHE_INVALIDATION_CA_FILE':'',
             'PYTHONPATH':'/workspace/servidor/api-internal:/workspace/tests/integration/fixtures','PYTHONDONTWRITEBYTECODE':'1',
@@ -76,10 +82,18 @@ def main():
             api_origin='http://127.0.0.1:'+port(api,18000);wait(api_origin+'/healthz',client)
             state=json.loads((fixture/'state.json').read_text());projects=state['projects']
             record('real_database_migrations_and_least_privilege_api_bootstrap')
-            start('redis','--network-alias','traffic-redis',args.redis_image,'redis-server','--requirepass','r'*32)
+            redis=start('redis','--network-alias','traffic-redis','--tmpfs','/tmp:rw,size=16m','--tmpfs','/data:rw,size=64m',
+                '-e','ACCESS_RATE_REDIS_PASSWORD='+access_redis_password,'-e','INTERNAL_HMAC_REDIS_PASSWORD='+hmac_redis_password,
+                *mount(ROOT/'servidor/traffic-redis/start.sh','/start-traffic.sh'),'--entrypoint','/bin/sh',args.redis_image,'/start-traffic.sh')
+            for _ in range(100):
+                probe=subprocess.run(['docker','exec','-e','REDISCLI_AUTH='+access_redis_password,redis,'redis-cli','ping'],capture_output=True,text=True)
+                if probe.returncode==0 and probe.stdout.strip()=='PONG':break
+                time.sleep(.2)
+            else:
+                raise RuntimeError('Redis startup timeout')
             auth=start('authorizer','--network-alias','key-authorizer','-p','127.0.0.1::18010',
                 '-e','DB_DSN=postgres://key_authorizer:'+'k'*32+'@database:5432/postgres','-e','ACCESS_ADMISSION_SECRET='+'a'*64,
-                '-e','ACCESS_RATE_REDIS_PASSWORD='+'r'*32,'-e','ACCESS_ADMIN_CIDRS=127.0.0.1/32',
+                '-e','ACCESS_RATE_REDIS_PASSWORD='+access_redis_password,'-e','ACCESS_ADMIN_CIDRS=127.0.0.1/32',
                 *mount(ROOT/'servidor/key-authorizer/app.py','/app/app.py'),*mount(ROOT/'servidor/key-authorizer/admission.py','/app/admission.py'),
                 *mount(ROOT/'servidor/api-internal/app/opaque_keys.py','/app/opaque_keys.py'),*mount(ROOT/'servidor/api-internal/app/access_policy.py','/app/access_policy.py'),args.authorizer_image)
             auth_origin='http://127.0.0.1:'+port(auth,18010);wait(auth_origin+'/healthz',client)

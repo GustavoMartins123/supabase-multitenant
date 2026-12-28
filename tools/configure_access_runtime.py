@@ -19,9 +19,22 @@ def configure(path: Path, studio_ip: str, studio_network: str):
                 raise ValueError("Duplicate runtime setting")
             values[key] = value
     additions = {}
-    for key in ("ACCESS_ADMISSION_SECRET", "ACCESS_RATE_REDIS_PASSWORD"):
+    for key in (
+        "ACCESS_ADMISSION_SECRET",
+        "ACCESS_RATE_REDIS_PASSWORD",
+        "INTERNAL_HMAC_REDIS_PASSWORD",
+    ):
         if key not in values or values[key] in {"", "pass"}:
-            additions[key] = secrets.token_hex(32)
+            candidate = secrets.token_hex(32)
+            while (
+                key == "INTERNAL_HMAC_REDIS_PASSWORD"
+                and candidate == additions.get(
+                    "ACCESS_RATE_REDIS_PASSWORD",
+                    values.get("ACCESS_RATE_REDIS_PASSWORD"),
+                )
+            ):
+                candidate = secrets.token_hex(32)
+            additions[key] = candidate
     if "ACCESS_ADMIN_CIDRS" not in values or values["ACCESS_ADMIN_CIDRS"] in {"", "pass"}:
         ip = ipaddress.ip_address(studio_ip)
         network = ipaddress.ip_network(studio_network, strict=True)
@@ -31,9 +44,17 @@ def configure(path: Path, studio_ip: str, studio_network: str):
     if "ACCESS_TRUSTED_PROXY_CIDRS" not in values:
         additions["ACCESS_TRUSTED_PROXY_CIDRS"] = ""
     values.update(additions)
-    for key in ("ACCESS_ADMISSION_SECRET", "ACCESS_RATE_REDIS_PASSWORD"):
+    for key in (
+        "ACCESS_ADMISSION_SECRET",
+        "ACCESS_RATE_REDIS_PASSWORD",
+        "INTERNAL_HMAC_REDIS_PASSWORD",
+    ):
         if not re.fullmatch(r"[a-f0-9]{64}", values[key]):
             raise ValueError(f"Invalid {key}")
+    if values["INTERNAL_HMAC_REDIS_PASSWORD"] == values["ACCESS_RATE_REDIS_PASSWORD"]:
+        raise ValueError(
+            "INTERNAL_HMAC_REDIS_PASSWORD must differ from ACCESS_RATE_REDIS_PASSWORD"
+        )
     for key in ("ACCESS_TRUSTED_PROXY_CIDRS", "ACCESS_ADMIN_CIDRS"):
         entries = values[key].split(",") if values[key] else []
         if key == "ACCESS_ADMIN_CIDRS" and not entries:

@@ -15,9 +15,10 @@ services:
     oom_score_adj: -700
     image: redis:8.8.6-alpine3.23
     restart: unless-stopped
-    networks: [traffic-admission]
+    networks: [traffic-admission, control-plane-redis]
     environment:
       ACCESS_RATE_REDIS_PASSWORD: ${ACCESS_RATE_REDIS_PASSWORD:?defina ACCESS_RATE_REDIS_PASSWORD}
+      INTERNAL_HMAC_REDIS_PASSWORD: ${INTERNAL_HMAC_REDIS_PASSWORD:?defina INTERNAL_HMAC_REDIS_PASSWORD}
     entrypoint: ["/bin/sh", "/start-traffic.sh"]
     volumes:
       - ./traffic-redis/start.sh:/start-traffic.sh:ro
@@ -197,11 +198,13 @@ services:
     stop_grace_period: ${PROJECTS_API_STOP_GRACE_PERIOD}
     env_file:
       - .analytics.env
-    networks: [rede-supabase, analytics-internal, functions-gateways]
+    networks: [rede-supabase, analytics-internal, functions-gateways, control-plane-redis]
     expose: ["${PROJECTS_API_PORT}"]
     depends_on:
       control-plane-migrations:
         condition: service_completed_successfully
+      traffic-redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18000/healthz', timeout=2)"]
       interval: 30s
@@ -224,6 +227,7 @@ services:
       NGINX_HMAC_SECRET: ${NGINX_HMAC_SECRET}
       STUDIO_GATEWAY_HMAC_SECRET: ${STUDIO_GATEWAY_HMAC_SECRET:?defina STUDIO_GATEWAY_HMAC_SECRET}
       PROJECTS_API_HMAC_SECRET: ${PROJECTS_API_HMAC_SECRET:?defina PROJECTS_API_HMAC_SECRET}
+      INTERNAL_HMAC_REDIS_PASSWORD: ${INTERNAL_HMAC_REDIS_PASSWORD:?defina INTERNAL_HMAC_REDIS_PASSWORD}
       INTERNAL_HMAC_MAX_SKEW_SECONDS: ${INTERNAL_HMAC_MAX_SKEW_SECONDS:-60}
       USER_TOKEN_MAX_CLOCK_SKEW_SECONDS: ${USER_TOKEN_MAX_CLOCK_SKEW_SECONDS}
       KEY_EXPIRY_WARNING_DAYS: ${KEY_EXPIRY_WARNING_DAYS}
@@ -316,6 +320,8 @@ services:
 
 networks:
   traffic-admission:
+    internal: true
+  control-plane-redis:
     internal: true
   client-configuration-data:
     external: true

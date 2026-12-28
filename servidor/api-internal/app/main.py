@@ -113,6 +113,7 @@ from app.project_identity import (
 )
 from app.database import close_pool, get_pool, initialize_pool
 from app.directory_transport import close_directory_clients
+from app.internal_service_auth import close_internal_nonce_client
 from app.service_key_cache import close_service_key_cache_clients
 from app.tenant_pools import reset_tenant_session, tenant_pools
 from app.schema_migrations import verify_control_plane_schema
@@ -560,6 +561,7 @@ async def shutdown():
     await close_internal_http_clients()
     await close_service_key_cache_clients()
     await close_directory_clients()
+    await close_internal_nonce_client()
     await _reader_pools.close()
     await tenant_pools.close()
     await close_pool()
