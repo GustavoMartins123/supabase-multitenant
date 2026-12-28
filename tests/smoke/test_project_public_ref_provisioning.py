@@ -166,22 +166,44 @@ class PublicRefRenderingTest(unittest.TestCase):
 
     def test_traefik_refuses_missing_noncanonical_or_duplicate_ref(self) -> None:
         (self.root / ".env").write_text("SERVER_PROTO=http\nACCESS_ADMISSION_SECRET=" + "a" * 64 + "\nACCESS_TRUSTED_PROXY_CIDRS=\n", encoding="utf-8")
+        healthy_ref = "bcdefghijklmnopqrstu"
+        healthy_uuid = "99999999-8888-4777-8666-555555555555"
+        healthy = self.root / "projects/healthy_project"
+        healthy.mkdir()
+        (healthy / ".env").write_text(
+            self.env_text.replace(NAME, "healthy_project").replace(TENANT, healthy_uuid).replace(REF, healthy_ref),
+            encoding="utf-8",
+        )
         for replacement in ("", "PROJECT_PUBLIC_REF=bad\n", f'PROJECT_PUBLIC_REF="{REF}"\n',
                             f"PROJECT_PUBLIC_REF={REF}\nPROJECT_PUBLIC_REF={REF}\n"):
             (self.project / ".env").write_text(
                 self.env_text.replace(f"PROJECT_PUBLIC_REF={REF}\n", replacement), encoding="utf-8",
             )
-            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
-                renderer.render(self.root / ".env", self.root / "projects")
+            with self.subTest(replacement=replacement):
+                model = yaml.safe_load(renderer.render(self.root / ".env", self.root / "projects"))
+                routers = model["http"]["routers"]
+                self.assertNotIn(f"project-{NAME}", routers)
+                self.assertIn("project-healthy_project", routers)
         (self.project / ".env").write_text(self.env_text, encoding="utf-8")
         other = self.root / "projects/another_project"
         other.mkdir()
         (other / ".env").write_text(self.env_text.replace(NAME, "another_project"), encoding="utf-8")
-        with self.assertRaises(ValueError):
-            renderer.render(self.root / ".env", self.root / "projects")
+        model = yaml.safe_load(renderer.render(self.root / ".env", self.root / "projects"))
+        routers = model["http"]["routers"]
+        self.assertNotIn(f"project-{NAME}", routers)
+        self.assertNotIn("project-another_project", routers)
+        self.assertIn("project-healthy_project", routers)
 
     def test_watcher_withdraws_previous_routes_when_canonical_config_fails(self) -> None:
         (self.root / ".env").write_text("SERVER_PROTO=http\nACCESS_ADMISSION_SECRET=" + "a" * 64 + "\nACCESS_TRUSTED_PROXY_CIDRS=\n", encoding="utf-8")
+        healthy_ref = "bcdefghijklmnopqrstu"
+        healthy_uuid = "99999999-8888-4777-8666-555555555555"
+        healthy = self.root / "projects/healthy_project"
+        healthy.mkdir()
+        (healthy / ".env").write_text(
+            self.env_text.replace(NAME, "healthy_project").replace(TENANT, healthy_uuid).replace(REF, healthy_ref),
+            encoding="utf-8",
+        )
         middlewares = self.root / "middlewares.yml"
         middlewares.write_text("http:\n  middlewares: {}\n", encoding="utf-8")
         output = self.root / "dynamic/projects.yml"
@@ -190,7 +212,15 @@ class PublicRefRenderingTest(unittest.TestCase):
                    "--middlewares-file", str(middlewares), "--output", str(output)]
         subprocess.run(command, check=True, capture_output=True)
         self.assertIn(REF, output.read_text(encoding="utf-8"))
+        self.assertIn(healthy_ref, output.read_text(encoding="utf-8"))
         (self.project / ".env").write_text(self.env_text.replace(f"PROJECT_PUBLIC_REF={REF}\n", ""), encoding="utf-8")
+        isolated = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(isolated.returncode, 0, isolated.stderr)
+        self.assertIn(NAME, isolated.stderr)
+        isolated_routers = yaml.safe_load(output.read_text(encoding="utf-8"))["http"]["routers"]
+        self.assertNotIn(f"project-{NAME}", isolated_routers)
+        self.assertIn("project-healthy_project", isolated_routers)
+        (self.root / ".env").write_text("SERVER_PROTO=http\nACCESS_ADMISSION_SECRET=invalid\nACCESS_TRUSTED_PROXY_CIDRS=\n", encoding="utf-8")
         failed = subprocess.run(command, capture_output=True, text=True)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("Configuracao de rotas retirada", failed.stderr)

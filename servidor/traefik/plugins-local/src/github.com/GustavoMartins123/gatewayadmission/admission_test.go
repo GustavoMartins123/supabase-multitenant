@@ -62,8 +62,8 @@ func TestEvaluatorTransportReusesConnections(t *testing.T) {
 	if transport.MaxIdleConnsPerHost < 64 || transport.MaxIdleConns < transport.MaxIdleConnsPerHost {
 		t.Fatalf("idle pool too small: %d/%d", transport.MaxIdleConnsPerHost, transport.MaxIdleConns)
 	}
-	if transport.IdleConnTimeout <= 0 || transport.IdleConnTimeout >= 5*time.Second {
-		t.Fatalf("idle timeout must stay below the evaluator keep-alive: %s", transport.IdleConnTimeout)
+	if transport.IdleConnTimeout < 60*time.Second || transport.IdleConnTimeout >= 75*time.Second {
+		t.Fatalf("idle timeout must stay between 60s and the evaluator keep-alive: %s", transport.IdleConnTimeout)
 	}
 	if transport.Proxy != nil {
 		t.Fatal("evaluator traffic must not follow environment proxies")

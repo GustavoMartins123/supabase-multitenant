@@ -2,8 +2,11 @@ package supabaseguard
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -18,12 +21,15 @@ func (c *mutableClock) Now() time.Time {
 
 func newTestGuard(t *testing.T, next http.Handler, config *Config, clock *mutableClock) *Guard {
 	t.Helper()
-	handler, err := New(context.Background(), next, config, "test")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	handler, err := New(ctx, next, config, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	guard := handler.(*Guard)
 	guard.now = clock.Now
+	t.Cleanup(guard.Close)
 	return guard
 }
 
@@ -208,5 +214,94 @@ func TestObserveModeNeverBlocks(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("observe request %d returned %d", i, response.Code)
 		}
+	}
+}
+
+func TestShardedConcurrentAccessAndEviction(t *testing.T) {
+	now := time.Date(2026, 7, 12, 12, 0, 0, 0, time.UTC)
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/project-a/.env" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	config := CreateConfig()
+	config.Mode = "enforce"
+	config.Scope = "project-a"
+	config.MaxTrackedClients = 16
+	config.CleanupInterval = "1h"
+	guard := newTestGuard(t, next, config, &mutableClock{now: now})
+
+	var wg sync.WaitGroup
+	for worker := 0; worker < 16; worker++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for step := 0; step < 50; step++ {
+				ip := fmt.Sprintf("198.51.100.%d:%d", (id*50+step)%250+1, 30000+id)
+				path := "/project-a/rest/v1/items"
+				if step%3 == 0 {
+					path = "/project-a/.env"
+				}
+				req := httptest.NewRequest(http.MethodGet, "http://example.test"+path, nil)
+				req.RemoteAddr = ip
+				recorder := httptest.NewRecorder()
+				guard.ServeHTTP(recorder, req)
+			}
+		}(worker)
+	}
+	wg.Wait()
+
+	total := atomic.LoadInt64(&guard.totalClients)
+	if total > int64(config.MaxTrackedClients) {
+		t.Fatalf("expected tracked clients <= %d, got %d", config.MaxTrackedClients, total)
+	}
+}
+
+func TestBackgroundCleanupEvictsStaleEntries(t *testing.T) {
+	base := time.Date(2026, 7, 12, 12, 0, 0, 0, time.UTC)
+	var currentUnix atomic.Int64
+	currentUnix.Store(base.Unix())
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	config := CreateConfig()
+	config.Mode = "enforce"
+	config.Scope = "project-a"
+	config.ScannerThreshold = 5
+	config.CleanupInterval = "15ms"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handler, err := New(ctx, next, config, "cleanup-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := handler.(*Guard)
+	defer guard.Close()
+	guard.now = func() time.Time { return time.Unix(currentUnix.Load(), 0).UTC() }
+
+	request(t, guard, http.MethodGet, "/project-a/.env")
+	if got := atomic.LoadInt64(&guard.totalClients); got != 1 {
+		t.Fatalf("expected 1 tracked client, got %d", got)
+	}
+
+	currentUnix.Store(base.Add(3 * time.Hour).Unix())
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if atomic.LoadInt64(&guard.totalClients) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected background cleanup to evict stale entry, remaining=%d", atomic.LoadInt64(&guard.totalClients))
+}
+
+func TestNonPositiveCleanupIntervalRejected(t *testing.T) {
+	config := CreateConfig()
+	config.Scope = "project-a"
+	config.CleanupInterval = "0s"
+	if _, err := New(context.Background(), http.NotFoundHandler(), config, "invalid"); err == nil {
+		t.Fatal("expected error for zero cleanupInterval")
 	}
 }

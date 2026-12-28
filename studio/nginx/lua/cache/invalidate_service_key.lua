@@ -47,8 +47,16 @@ if not required_version then
     return ngx.exit(ngx.HTTP_SERVICE_UNAVAILABLE)
 end
 ngx.shared.service_key_metrics:incr("invalidation", 1, 0)
-if ngx.shared.studio_context_cache then
-    ngx.shared.studio_context_cache:flush_all()
+local context_cache = ngx.shared.studio_context_cache
+if context_cache then
+    local prefix = project_ref .. ":"
+    local prefix_len = #prefix
+    local keys = context_cache:get_keys(0)
+    for _, key in ipairs(keys) do
+        if type(key) == "string" and key:sub(1, prefix_len) == prefix then
+            context_cache:delete(key)
+        end
+    end
 end
 
 ngx.header.content_type = "application/json"

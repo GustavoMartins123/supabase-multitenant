@@ -11,7 +11,7 @@ http {
     server_tokens off;
     log_format gateway '$remote_addr [$time_local] "$request_method $uri" $status $body_bytes_sent request_id=$http_x_request_id';
     access_log /dev/stdout gateway;
-    error_log /dev/stderr crit;
+    error_log /dev/stderr warn;
     client_body_temp_path /tmp/client_temp;
     proxy_temp_path       /tmp/proxy_temp;
     fastcgi_temp_path     /tmp/fastcgi_temp;
@@ -35,9 +35,9 @@ http {
     client_max_body_size   50m;
     large_client_header_buffers 4 32k;
     client_header_buffer_size 16k;
-    proxy_buffer_size 256k;
-    proxy_buffers 4 256k;
-    proxy_busy_buffers_size 256k;
+    proxy_buffer_size 16k;
+    proxy_buffers 8 16k;
+    proxy_busy_buffers_size 32k;
     
     server_names_hash_bucket_size 128;
 
@@ -46,11 +46,41 @@ http {
     gzip_min_length 1024;
 
     include /etc/nginx/mime.types;
-    map "" $auth_upstream     { default "supabase-auth-{{project_id}}:9999"; }
-    map "" $rest_upstream     { default "supabase-rest-{{project_id}}:3000"; }
-    map "" $storage_upstream  { default "supabase-storage-global:5000"; }
-    map "" $functions_upstream{ default "functions:9000"; }
-    map "" $realtime_upstream { default "realtime-dev.supabase-realtime:4000"; }
+    upstream auth_backend {
+        zone auth_backend 64k;
+        server supabase-auth-{{project_id}}:9999 resolve;
+        keepalive 32;
+    }
+
+    upstream rest_backend {
+        zone rest_backend 64k;
+        server supabase-rest-{{project_id}}:3000 resolve;
+        keepalive 32;
+    }
+
+    upstream storage_backend {
+        zone storage_backend 64k;
+        server supabase-storage-global:5000 resolve;
+        keepalive 32;
+    }
+
+    upstream functions_backend {
+        zone functions_backend 64k;
+        server functions:9000 resolve;
+        keepalive 32;
+    }
+
+    upstream realtime_backend {
+        zone realtime_backend 64k;
+        server realtime-dev.supabase-realtime:4000 resolve;
+        keepalive 32;
+    }
+
+    upstream key_authorizer_backend {
+        zone key_authorizer_backend 64k;
+        server key-authorizer:18010 resolve;
+        keepalive 32;
+    }
 
     map $http_x_gateway_admission $opaque_authorizer_uri {
         "" /v1/functions-authorize;
@@ -172,7 +202,10 @@ http {
         location = /_internal/opaque-key-authorize {
             internal;
             auth_request off;
-            proxy_pass http://key-authorizer:18010$opaque_authorizer_uri;
+            rewrite ^ $opaque_authorizer_uri break;
+            proxy_pass http://key_authorizer_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_pass_request_body off;
             proxy_pass_request_headers off;
             proxy_set_header Content-Length "";
@@ -227,6 +260,7 @@ http {
 
         
         location /auth/v1/ {
+            client_max_body_size 2m;
             set $opaque_target_service auth;
             auth_request /_internal/opaque-key-authorize;
 
@@ -248,7 +282,9 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$auth_upstream;
+            proxy_pass http://auth_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -272,6 +308,7 @@ http {
         }
         
         location = /auth/v1/verify {
+            client_max_body_size 2m;
             set $opaque_target_service auth;
             rewrite ^/auth/v1/(.*)$ /$1 break;
             proxy_hide_header Access-Control-Allow-Origin;
@@ -279,7 +316,9 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$auth_upstream;
+            proxy_pass http://auth_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -295,6 +334,7 @@ http {
         }
 
         location = /auth/v1/callback {
+            client_max_body_size 2m;
             set $opaque_target_service auth;
             rewrite ^/auth/v1/(.*)$ /$1 break;
             proxy_hide_header Access-Control-Allow-Origin;
@@ -302,7 +342,9 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$auth_upstream;
+            proxy_pass http://auth_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -318,6 +360,7 @@ http {
         }
 
         location = /auth/v1/authorize {
+            client_max_body_size 2m;
             set $opaque_target_service auth;
             rewrite ^/auth/v1/(.*)$ /$1 break;
             proxy_hide_header Access-Control-Allow-Origin;
@@ -325,7 +368,9 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$auth_upstream/authorize;
+            proxy_pass http://auth_backend/authorize;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -341,6 +386,7 @@ http {
         }
 
         location = /rest/v1/ {
+            client_max_body_size 10m;
             set $opaque_target_service rest;
             auth_request /_internal/opaque-key-authorize;
             rewrite ^/rest/v1/(.*)$ /$1 break; 
@@ -348,7 +394,9 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$rest_upstream;
+            proxy_pass http://rest_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_set_header apikey $opaque_upstream_apikey;
             proxy_set_header Authorization $opaque_upstream_authorization;
             proxy_set_header X-Api-Key-Id $opaque_key_id;
@@ -357,6 +405,7 @@ http {
 
 
         location /rest/v1/ {
+            client_max_body_size 10m;
             set $opaque_target_service rest;
             auth_request /_internal/opaque-key-authorize;
 
@@ -375,11 +424,13 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$rest_upstream;
+            proxy_pass http://rest_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-Proto $real_scheme;
             proxy_set_header apikey $opaque_upstream_apikey;
             proxy_set_header Authorization $opaque_upstream_authorization;
             proxy_set_header X-Api-Key-Id $opaque_key_id;
@@ -391,6 +442,7 @@ http {
         }
 
         location /graphql/v1 {
+            client_max_body_size 2m;
             set $opaque_target_service graphql;
             auth_request /_internal/opaque-key-authorize;
 
@@ -407,11 +459,13 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$rest_upstream/rpc/graphql;
+            proxy_pass http://rest_backend/rpc/graphql;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-Proto $real_scheme;
             proxy_set_header Content-Profile graphql_public;
             proxy_set_header apikey $opaque_upstream_apikey;
             proxy_set_header Authorization $opaque_upstream_authorization;
@@ -432,8 +486,10 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$realtime_upstream/api/broadcast$is_args$args;
+            rewrite ^ /api/broadcast break;
+            proxy_pass http://realtime_backend;
             proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_set_header Host "{{project_uuid}}.localhost";
             proxy_set_header apikey $opaque_upstream_apikey;
             proxy_set_header x-api-key $opaque_upstream_apikey;
@@ -463,7 +519,7 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$realtime_upstream/socket/websocket?$opaque_realtime_upstream_args;
+            proxy_pass http://realtime_backend/socket/websocket?$opaque_realtime_upstream_args;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
@@ -528,8 +584,9 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$storage_upstream;
+            proxy_pass http://storage_backend;
             proxy_http_version 1.1;
+            proxy_set_header Connection "";
 
             proxy_request_buffering off;
             proxy_buffering off;
@@ -583,7 +640,9 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$storage_upstream;
+            proxy_pass http://storage_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
 
             proxy_redirect ~^https?://[^/]+/{{project_public_ref}}/storage/v1/upload/resumable/(.*)$ $real_scheme://$http_host/{{project_public_ref}}/storage/v1/upload/resumable/$1;
 
@@ -617,8 +676,9 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$storage_upstream;
+            proxy_pass http://storage_backend;
             proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_set_header Host $http_host;
             proxy_set_header X-Forwarded-Host "{{project_uuid}}.storage.internal";
             proxy_set_header X-Forwarded-Prefix "";
@@ -657,7 +717,7 @@ http {
             proxy_set_header X-Admission-URI "";
             proxy_set_header X-Admission-Method "";
             proxy_set_header X-Admission-Origin-IP "";
-            proxy_pass http://$functions_upstream;
+            proxy_pass http://functions_backend;
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $functions_connection_upgrade;
@@ -669,7 +729,7 @@ http {
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-Proto $real_scheme;
             proxy_set_header X-Request-ID $edge_request_id;
             proxy_set_header X-Project-Ref {{project_public_ref}};
             proxy_set_header X-Project-Name {{project_id}};

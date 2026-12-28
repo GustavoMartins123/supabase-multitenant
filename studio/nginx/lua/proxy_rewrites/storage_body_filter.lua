@@ -8,8 +8,14 @@ local function process_platform_response()
 
     local chunk = ngx.arg[1]
     local eof = ngx.arg[2]
-    ngx.ctx.storage_platform_response_body =
-        (ngx.ctx.storage_platform_response_body or "") .. (chunk or "")
+    local chunks = ngx.ctx.storage_platform_response_chunks
+    if not chunks then
+        chunks = {}
+        ngx.ctx.storage_platform_response_chunks = chunks
+    end
+    if chunk and chunk ~= "" then
+        chunks[#chunks + 1] = chunk
+    end
 
     if not eof then
         ngx.arg[1] = nil
@@ -17,7 +23,8 @@ local function process_platform_response()
     end
 
     ngx.ctx.storage_platform_response_processed = true
-    local raw_body = ngx.ctx.storage_platform_response_body or ""
+    ngx.ctx.storage_platform_response_chunks = nil
+    local raw_body = table.concat(chunks)
 
     -- Erros do Storage API devem atravessar sem alteracao para nao esconder a
     -- causa real de falhas de provider, migration, permissao ou validacao.
@@ -56,8 +63,14 @@ end
 if ngx.ctx.process_sign_response and not ngx.ctx.sign_response_processed then
     local chunk = ngx.arg[1]
     local eof = ngx.arg[2]
-
-    ngx.ctx.response_body = (ngx.ctx.response_body or "") .. (chunk or "")
+    local chunks = ngx.ctx.response_chunks
+    if not chunks then
+        chunks = {}
+        ngx.ctx.response_chunks = chunks
+    end
+    if chunk and chunk ~= "" then
+        chunks[#chunks + 1] = chunk
+    end
 
     if not eof then
         ngx.arg[1] = nil
@@ -65,7 +78,8 @@ if ngx.ctx.process_sign_response and not ngx.ctx.sign_response_processed then
     end
 
     ngx.ctx.sign_response_processed = true
-    local raw_body = ngx.ctx.response_body
+    ngx.ctx.response_chunks = nil
+    local raw_body = table.concat(chunks)
     local response_data = cjson.decode(raw_body)
 
     if type(response_data) ~= "table" or (#response_data == 0 and ngx.ctx.sign_response_mode ~= "multi") then

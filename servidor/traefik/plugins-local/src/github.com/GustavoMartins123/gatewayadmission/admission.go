@@ -28,7 +28,7 @@ func CreateConfig() *Config { return &Config{} }
 var evaluatorTransport = &http.Transport{
 	MaxIdleConns:          256,
 	MaxIdleConnsPerHost:   128,
-	IdleConnTimeout:       4 * time.Second,
+	IdleConnTimeout:       60 * time.Second,
 	ResponseHeaderTimeout: 4 * time.Second,
 }
 

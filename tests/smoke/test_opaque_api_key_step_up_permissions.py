@@ -108,9 +108,10 @@ class OpaqueApiKeyStepUpPermissionContractTest(unittest.TestCase):
             "location = /internal/authelia-step-up-first-factor", self.nginx
         )
         self.assertIn(
-            "proxy_pass https://$authelia_upstream/auth/api/firstfactor;",
+            "proxy_pass https://authelia_backend/auth/api/firstfactor;",
             self.nginx,
         )
+        self.assertIn("proxy_ssl_name authelia;", self.nginx)
         self.assertIn('proxy_set_header Cookie "";', self.nginx)
         self.assertIn("proxy_hide_header Set-Cookie;", self.nginx)
         self.assertIn(

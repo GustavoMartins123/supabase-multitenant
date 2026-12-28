@@ -10,11 +10,15 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+const stateShardCount = 64
 
 type Config struct {
 	Mode              string   `yaml:"mode,omitempty"`
@@ -76,6 +80,11 @@ type policy struct {
 	banTime   time.Duration
 }
 
+type stateShard struct {
+	mu     sync.RWMutex
+	states map[string]*clientState
+}
+
 type Guard struct {
 	next              http.Handler
 	name              string
@@ -89,13 +98,20 @@ type Guard struct {
 	cleanupInterval   time.Duration
 	logMatches        bool
 	policies          []policy
-	mu                sync.Mutex
-	states            map[string]*clientState
-	lastCleanup       time.Time
+	shards            [stateShardCount]stateShard
+	totalClients      int64
+	retention         time.Duration
+	ctx               context.Context
+	stopCh            chan struct{}
+	stopOnce          sync.Once
+	cleanupOnce       sync.Once
 	now               func() time.Time
 }
 
-func New(_ context.Context, next http.Handler, config *Config, name string) (http.Handler, error) {
+func New(ctx context.Context, next http.Handler, config *Config, name string) (http.Handler, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if next == nil {
 		return nil, errors.New("next handler ausente")
 	}
@@ -128,7 +144,10 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 	}
 
 	cleanupInterval, err := parseDuration(config.CleanupInterval, "5m")
-	if err != nil {
+	if err != nil || cleanupInterval <= 0 {
+		if err == nil {
+			err = errors.New("deve ser maior que zero")
+		}
 		return nil, fmt.Errorf("cleanupInterval invalido: %w", err)
 	}
 
@@ -151,7 +170,15 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 		maxTrackedClients = 10000
 	}
 
-	return &Guard{
+	retention := 2 * time.Hour
+	for _, p := range policies {
+		candidate := p.window + p.banTime
+		if candidate > retention {
+			retention = candidate
+		}
+	}
+
+	guard := &Guard{
 		next:              next,
 		name:              name,
 		mode:              mode,
@@ -164,9 +191,51 @@ func New(_ context.Context, next http.Handler, config *Config, name string) (htt
 		cleanupInterval:   cleanupInterval,
 		logMatches:        config.LogMatches,
 		policies:          policies,
-		states:            make(map[string]*clientState),
+		retention:         retention,
+		ctx:               ctx,
+		stopCh:            make(chan struct{}),
 		now:               time.Now,
-	}, nil
+	}
+	for i := range guard.shards {
+		guard.shards[i].states = make(map[string]*clientState)
+	}
+	return guard, nil
+}
+
+func (g *Guard) Close() {
+	g.stopOnce.Do(func() {
+		close(g.stopCh)
+	})
+}
+
+func (g *Guard) startCleanup() {
+	g.cleanupOnce.Do(func() {
+		go g.runCleanupLoop()
+	})
+}
+
+func (g *Guard) runCleanupLoop() {
+	ticker := time.NewTicker(g.cleanupInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			g.cleanup(g.now())
+		case <-g.ctx.Done():
+			return
+		case <-g.stopCh:
+			return
+		}
+	}
+}
+
+func shardIndex(ip string) int {
+	var hash uint32 = 2166136261
+	for i := 0; i < len(ip); i++ {
+		hash ^= uint32(ip[i])
+		hash *= 16777619
+	}
+	return int(hash & (stateShardCount - 1))
 }
 
 func buildPolicies(profile string, config *Config) ([]policy, error) {
@@ -303,6 +372,7 @@ func parseStatusRanges(spec string) ([]statusRange, error) {
 }
 
 func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.startCleanup()
 	now := g.now()
 	ip := g.clientIP(r)
 	if ip == "" || g.isAllowlisted(ip) {
@@ -358,21 +428,42 @@ func (p policy) matches(r *http.Request, status int) bool {
 }
 
 func (g *Guard) record(ip string, p policy, now time.Time) (int, time.Time, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.cleanupLocked(now)
-
+	idx := shardIndex(ip)
+	shard := &g.shards[idx]
 	key := stateKey(ip, p.name)
-	state := g.states[key]
+
+	shard.mu.Lock()
+	state := shard.states[key]
 	if state == nil {
-		g.ensureCapacityLocked(now)
-		state = &clientState{}
-		g.states[key] = state
+		maxClients := int64(g.maxTrackedClients)
+		for state == nil {
+			cur := atomic.LoadInt64(&g.totalClients)
+			if cur < maxClients {
+				if atomic.CompareAndSwapInt64(&g.totalClients, cur, cur+1) {
+					state = &clientState{}
+					shard.states[key] = state
+				}
+				continue
+			}
+			if g.evictOneLocked(shard, now) {
+				continue
+			}
+			shard.mu.Unlock()
+			evicted := g.evictFromOtherShards(idx, now)
+			if !evicted {
+				runtime.Gosched()
+			}
+			shard.mu.Lock()
+			state = shard.states[key]
+		}
 	}
 	state.lastSeen = now
 
 	if now.Before(state.bannedUntil) {
-		return scoreEvents(state.events), state.bannedUntil, false
+		score := scoreEvents(state.events)
+		until := state.bannedUntil
+		shard.mu.Unlock()
+		return score, until, false
 	}
 	if !state.bannedUntil.IsZero() {
 		state.bannedUntil = time.Time{}
@@ -389,26 +480,28 @@ func (g *Guard) record(ip string, p policy, now time.Time) (int, time.Time, bool
 	state.events = append(kept, event{at: now, weight: p.weight})
 	score := scoreEvents(state.events)
 	if score < p.threshold {
+		shard.mu.Unlock()
 		return score, time.Time{}, false
 	}
 
 	state.bannedUntil = now.Add(p.banTime)
-	return score, state.bannedUntil, true
+	until := state.bannedUntil
+	shard.mu.Unlock()
+	return score, until, true
 }
 
 func (g *Guard) activeBan(ip string, now time.Time) (time.Time, string, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.cleanupLocked(now)
+	shard := &g.shards[shardIndex(ip)]
+	shard.mu.RLock()
+	defer shard.mu.RUnlock()
 
 	var latest time.Time
 	var rule string
 	for _, p := range g.policies {
-		state := g.states[stateKey(ip, p.name)]
+		state := shard.states[stateKey(ip, p.name)]
 		if state == nil {
 			continue
 		}
-		state.lastSeen = now
 		if now.Before(state.bannedUntil) && state.bannedUntil.After(latest) {
 			latest = state.bannedUntil
 			rule = p.name
@@ -417,35 +510,34 @@ func (g *Guard) activeBan(ip string, now time.Time) (time.Time, string, bool) {
 	return latest, rule, !latest.IsZero()
 }
 
-func (g *Guard) cleanupLocked(now time.Time) {
-	if !g.lastCleanup.IsZero() && now.Sub(g.lastCleanup) < g.cleanupInterval {
-		return
-	}
-	g.lastCleanup = now
-	retention := 2 * time.Hour
-	for _, p := range g.policies {
-		candidate := p.window + p.banTime
-		if candidate > retention {
-			retention = candidate
+func (g *Guard) cleanup(now time.Time) {
+	for i := range g.shards {
+		shard := &g.shards[i]
+		removed := int64(0)
+		shard.mu.Lock()
+		for key, state := range shard.states {
+			if now.Before(state.bannedUntil) {
+				continue
+			}
+			if state.lastSeen.IsZero() || now.Sub(state.lastSeen) > g.retention {
+				delete(shard.states, key)
+				removed++
+			}
 		}
-	}
-	for key, state := range g.states {
-		if now.Before(state.bannedUntil) {
-			continue
+		if removed > 0 {
+			atomic.AddInt64(&g.totalClients, -removed)
 		}
-		if state.lastSeen.IsZero() || now.Sub(state.lastSeen) > retention {
-			delete(g.states, key)
-		}
+		shard.mu.Unlock()
 	}
 }
 
-func (g *Guard) ensureCapacityLocked(now time.Time) {
-	if len(g.states) < g.maxTrackedClients {
-		return
+func (g *Guard) evictOneLocked(shard *stateShard, now time.Time) bool {
+	if len(shard.states) == 0 {
+		return false
 	}
 	var oldestKey string
 	var oldest time.Time
-	for key, state := range g.states {
+	for key, state := range shard.states {
 		if now.Before(state.bannedUntil) {
 			continue
 		}
@@ -455,13 +547,29 @@ func (g *Guard) ensureCapacityLocked(now time.Time) {
 		}
 	}
 	if oldestKey != "" {
-		delete(g.states, oldestKey)
-		return
+		delete(shard.states, oldestKey)
+		atomic.AddInt64(&g.totalClients, -1)
+		return true
 	}
-	for key := range g.states {
-		delete(g.states, key)
-		break
+	for key := range shard.states {
+		delete(shard.states, key)
+		atomic.AddInt64(&g.totalClients, -1)
+		return true
 	}
+	return false
+}
+
+func (g *Guard) evictFromOtherShards(startIdx int, now time.Time) bool {
+	for offset := 1; offset < stateShardCount; offset++ {
+		shard := &g.shards[(startIdx+offset)&(stateShardCount-1)]
+		shard.mu.Lock()
+		evicted := g.evictOneLocked(shard, now)
+		shard.mu.Unlock()
+		if evicted {
+			return true
+		}
+	}
+	return false
 }
 
 func scoreEvents(events []event) int {
@@ -615,14 +723,6 @@ func (w *statusWriter) ReadFrom(reader io.Reader) (int64, error) {
 		return readerFrom.ReadFrom(reader)
 	}
 	return io.Copy(struct{ io.Writer }{w.ResponseWriter}, reader)
-}
-
-func (w *statusWriter) CloseNotify() <-chan bool {
-	if notifier, ok := w.ResponseWriter.(http.CloseNotifier); ok {
-		return notifier.CloseNotify()
-	}
-	channel := make(chan bool)
-	return channel
 }
 
 func (w *statusWriter) Unwrap() http.ResponseWriter {

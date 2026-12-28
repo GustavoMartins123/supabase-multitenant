@@ -39,7 +39,10 @@ class RealtimeHttpBroadcastTests(unittest.TestCase):
             "location ^~ /realtime/v1/websocket", 1)[0]
         self.assertIn("auth_request /_internal/opaque-key-authorize;", block)
         self.assertIn("set $opaque_target_service realtime;", block)
-        self.assertIn("proxy_pass http://$realtime_upstream/api/broadcast$is_args$args;", block)
+        self.assertIn("rewrite ^ /api/broadcast break;", block)
+        self.assertIn("proxy_pass http://realtime_backend;", block)
+        self.assertIn("proxy_http_version 1.1;", block)
+        self.assertIn('proxy_set_header Connection "";', block)
         self.assertIn('proxy_set_header Host "{{project_uuid}}.localhost";', block)
         self.assertIn("proxy_set_header apikey $opaque_upstream_apikey;", block)
         self.assertIn("proxy_set_header Authorization $opaque_upstream_authorization;", block)

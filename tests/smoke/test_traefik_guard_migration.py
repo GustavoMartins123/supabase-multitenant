@@ -107,6 +107,110 @@ class FileProviderRendererTests(unittest.TestCase):
         self.assertIn('http://client-configuration:18011', result)
         self.assertNotIn("X-Shared-Token", result)
 
+    def test_renderer_isolates_invalid_and_duplicate_projects(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = pathlib.Path(temp.name) / "fixture"
+        projects = root / "projects"
+        root_env = root / "server.env"
+        middlewares = root / "middlewares.yml"
+        output = root / "dynamic" / "routes.yml"
+        root.mkdir(parents=True, exist_ok=True)
+        root_env.write_text(
+            "PROJECTS_API_PORT=18000\n"
+            "ACCESS_ADMISSION_SECRET=" + "a" * 64 + "\n"
+            "ACCESS_TRUSTED_PROXY_CIDRS=\n",
+            encoding="utf-8",
+        )
+        middlewares.write_text("http:\n  middlewares: {}\n", encoding="utf-8")
+
+        def write_project(name: str, content: str) -> None:
+            proj = projects / name
+            proj.mkdir(parents=True, exist_ok=True)
+            (proj / ".env").write_text(content, encoding="utf-8")
+
+        write_project(
+            "healthy_proj",
+            "PROJECT_ID=healthy_proj\n"
+            "PROJECT_UUID=11111111-2222-3333-4444-555555555555\n"
+            "PROJECT_PUBLIC_REF=abcdefghijklmnopqrst\n"
+            "API_GATEWAY_TOKEN_PROJETO=" + "b" * 64 + "\n",
+        )
+        write_project(
+            "broken_missing_ref",
+            "PROJECT_ID=broken_missing_ref\n"
+            "PROJECT_UUID=22222222-2222-3333-4444-555555555555\n"
+            "API_GATEWAY_TOKEN_PROJETO=" + "c" * 64 + "\n",
+        )
+        write_project(
+            "broken_dup_key",
+            "PROJECT_ID=broken_dup_key\n"
+            "PROJECT_UUID=33333333-3333-3333-4444-555555555555\n"
+            "PROJECT_PUBLIC_REF=bbbbbbbbbbbbbbbbbbbb\n"
+            "PROJECT_PUBLIC_REF=bbbbbbbbbbbbbbbbbbbb\n"
+            "API_GATEWAY_TOKEN_PROJETO=" + "d" * 64 + "\n",
+        )
+        write_project(
+            "broken_bad_token",
+            "PROJECT_ID=broken_bad_token\n"
+            "PROJECT_UUID=44444444-2222-3333-4444-555555555555\n"
+            "PROJECT_PUBLIC_REF=cccccccccccccccccccc\n"
+            "API_GATEWAY_TOKEN_PROJETO=short\n",
+        )
+        write_project(
+            "collide_one",
+            "PROJECT_ID=collide_one\n"
+            "PROJECT_UUID=55555555-2222-3333-4444-555555555555\n"
+            "PROJECT_PUBLIC_REF=zzzzzzzzzzzzzzzzzzzz\n"
+            "API_GATEWAY_TOKEN_PROJETO=" + "e" * 64 + "\n",
+        )
+        write_project(
+            "collide_two",
+            "PROJECT_ID=collide_two\n"
+            "PROJECT_UUID=66666666-2222-3333-4444-555555555555\n"
+            "PROJECT_PUBLIC_REF=zzzzzzzzzzzzzzzzzzzz\n"
+            "API_GATEWAY_TOKEN_PROJETO=" + "f" * 64 + "\n",
+        )
+
+        import io
+        stderr = io.StringIO()
+        arguments = [
+            "render_dynamic_config.py",
+            "--root-env",
+            str(root_env),
+            "--projects-dir",
+            str(projects),
+            "--middlewares-file",
+            str(middlewares),
+            "--output",
+            str(output),
+        ]
+        with mock.patch("sys.argv", arguments), mock.patch("sys.stderr", stderr):
+            self.assertEqual(0, module.main())
+
+        rendered = output.read_text(encoding="utf-8")
+        self.assertIn("project-healthy_proj:", rendered)
+        for skipped in (
+            "broken_missing_ref",
+            "broken_dup_key",
+            "broken_bad_token",
+            "collide_one",
+            "collide_two",
+        ):
+            self.assertNotIn(f"project-{skipped}:", rendered)
+        self.assertIn("zzzzzzzzzzzzzzzzzzzz", stderr.getvalue())
+
+        root_env.write_text(
+            "PROJECTS_API_PORT=18000\n"
+            "ACCESS_ADMISSION_SECRET=invalid\n"
+            "ACCESS_TRUSTED_PROXY_CIDRS=\n",
+            encoding="utf-8",
+        )
+        with mock.patch("sys.argv", arguments):
+            with self.assertRaises(SystemExit):
+                module.main()
+        self.assertIn("routers: {}", output.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

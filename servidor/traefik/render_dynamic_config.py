@@ -8,6 +8,7 @@ import ipaddress
 import os
 import pathlib
 import re
+import sys
 import tempfile
 import time
 import uuid
@@ -148,36 +149,54 @@ def render(
         "scannerBanTime": settings.get("TRAEFIK_GUARD_SCANNER_BAN_TIME", "1h"),
     }
 
-    projects: list[tuple[str, str, str]] = []
-    seen_refs: set[str] = set()
+    candidate_projects: list[tuple[str, str, str, str]] = []
+    ref_counts: dict[str, int] = {}
     if projects_dir.is_dir():
         for project_dir in sorted(projects_dir.iterdir(), key=lambda path: path.name):
             if not project_dir.is_dir() or not PROJECT_RE.fullmatch(project_dir.name):
                 continue
             env_path = project_dir / ".env"
-            if project_dir.is_symlink() or env_path.is_symlink():
-                raise ValueError(f"Symlink de projeto recusado: {project_dir.name}")
-            if not env_path.exists():
-                continue
-            project_env = read_env(env_path, strict_identity=True)
-            project_id = project_env.get("PROJECT_ID", "")
-            project_uuid = project_env.get("PROJECT_UUID", "")
-            public_ref = project_env.get("PROJECT_PUBLIC_REF", "")
-            if project_id != project_dir.name or not PROJECT_RE.fullmatch(project_id):
-                raise ValueError(f"PROJECT_ID invalido: {project_dir.name}")
             try:
-                if str(uuid.UUID(project_uuid)) != project_uuid:
-                    raise ValueError("UUID nao canonico")
-            except ValueError as exc:
-                raise ValueError(f"PROJECT_UUID invalido: {project_id}") from exc
-            if not PUBLIC_REF_RE.fullmatch(public_ref) or public_ref in seen_refs:
-                raise ValueError(f"PROJECT_PUBLIC_REF invalido ou duplicado: {project_id}")
-            seen_refs.add(public_ref)
-            token = project_env["API_GATEWAY_TOKEN_PROJETO"]
-            if not re.fullmatch(r"[a-f0-9]{64}", token):
-                raise ValueError(f"Gateway token invalido: {project_id}")
-            gateway_tokens[project_id] = token
-            projects.append((project_id, project_uuid, public_ref))
+                if project_dir.is_symlink() or env_path.is_symlink():
+                    raise ValueError(f"Symlink de projeto recusado: {project_dir.name}")
+                if not env_path.exists():
+                    continue
+                project_env = read_env(env_path, strict_identity=True)
+                project_id = project_env.get("PROJECT_ID", "")
+                project_uuid = project_env.get("PROJECT_UUID", "")
+                public_ref = project_env.get("PROJECT_PUBLIC_REF", "")
+                if project_id != project_dir.name or not PROJECT_RE.fullmatch(project_id):
+                    raise ValueError(f"PROJECT_ID invalido: {project_dir.name}")
+                try:
+                    if str(uuid.UUID(project_uuid)) != project_uuid:
+                        raise ValueError("UUID nao canonico")
+                except ValueError as exc:
+                    raise ValueError(f"PROJECT_UUID invalido: {project_id}") from exc
+                if not PUBLIC_REF_RE.fullmatch(public_ref):
+                    raise ValueError(f"PROJECT_PUBLIC_REF invalido: {project_id}")
+                token = project_env["API_GATEWAY_TOKEN_PROJETO"]
+                if not re.fullmatch(r"[a-f0-9]{64}", token):
+                    raise ValueError(f"Gateway token invalido: {project_id}")
+            except (ValueError, OSError, KeyError) as exc:
+                print(
+                    f"Projeto ignorado na renderizacao de rotas ({project_dir.name}): {exc}",
+                    file=sys.stderr,
+                )
+                continue
+            ref_counts[public_ref] = ref_counts.get(public_ref, 0) + 1
+            candidate_projects.append((project_id, project_uuid, public_ref, token))
+
+    projects: list[tuple[str, str, str]] = []
+    for project_id, project_uuid, public_ref, token in candidate_projects:
+        if ref_counts[public_ref] > 1:
+            print(
+                f"Projeto ignorado na renderizacao de rotas ({project_id}): "
+                f"PROJECT_PUBLIC_REF duplicado ({public_ref})",
+                file=sys.stderr,
+            )
+            continue
+        gateway_tokens[project_id] = token
+        projects.append((project_id, project_uuid, public_ref))
 
     lines = [
         "# Gerado por render_dynamic_config.py. Nao edite manualmente.",

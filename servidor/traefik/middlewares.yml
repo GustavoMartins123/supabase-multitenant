@@ -10,7 +10,7 @@ http:
         - malicious-paths-chain
       service: forbidden-service
     block-bad-useragents:
-      rule: "HeaderRegexp(`User-Agent`, `.*[Bb]ot.*|.*[Ss]canner.*|.*[Cc]rawler.*|.*[Ss]pider.*|.*[Cc]url.*|.*[Ww]get.*|.*ruby.*|.*perl.*|.*masscan.*|.*nmap.*|^-?$`)"
+      rule: "HeaderRegexp(`User-Agent`, `([Bb]ot|[Ss]canner|[Cc]rawler|[Ss]pider|[Cc]url|[Ww]get|ruby|perl|masscan|nmap)|^-?$`)"
       entryPoints:
         - web
         - websecure
@@ -97,7 +97,7 @@ http:
           cachesize: 2000
           silentStartUp: false
           allowLocalRequests: true
-          logApiRequests: true
+          logApiRequests: false
           api: http://geoip-api:8000/v1/ip/country/{ip}
           apiTimeoutMs: 1000
           allowUnknownCountries: false

@@ -129,9 +129,11 @@ class PlatformBottleneckProbeContract(unittest.TestCase):
         end = nginx.index("location /storage/v1/", start)
         block = nginx[start:end]
         self.assertIn(
-            "proxy_pass http://$realtime_upstream/socket/websocket?$opaque_realtime_upstream_args;",
+            "proxy_pass http://realtime_backend/socket/websocket?$opaque_realtime_upstream_args;",
             block,
         )
+        self.assertIn("proxy_http_version 1.1;", block)
+        self.assertIn("proxy_set_header Connection $connection_upgrade;", block)
         self.assertNotIn("rewrite ^/realtime/v1/websocket$", block)
 
     def test_internal_hmac_matches_the_published_contract(self) -> None:
