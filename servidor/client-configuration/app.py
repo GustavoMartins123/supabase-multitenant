@@ -31,11 +31,20 @@ def public_base_url(server_url: str, server_proto: str) -> str:
 @asynccontextmanager
 async def lifespan(app):
     dsn = os.environ['DB_DSN']
+    total_pool_max = int(os.environ.get('DB_POOL_TOTAL_MAX', '10'))
+    workers = int(os.environ.get('UVICORN_WORKERS', '1'))
+    if total_pool_max < 1 or workers < 1:
+        raise RuntimeError('Invalid pool or worker configuration')
+    pool_max = max(1, total_pool_max // workers)
     app.state.public_origin = public_base_url(os.environ['SERVER_URL'], os.environ['SERVER_PROTO'])
-    app.state.pool = await asyncpg.create_pool(dsn, min_size=1, max_size=8, command_timeout=3,
+    app.state.pool = await asyncpg.create_pool(dsn, min_size=1, max_size=pool_max, command_timeout=3,
         server_settings={'default_transaction_read_only': 'on', 'statement_timeout': '3000'})
     app.state.admission_secret = os.environ['ACCESS_ADMISSION_SECRET']
-    app.state.admission_http = httpx.AsyncClient(timeout=3, follow_redirects=False)
+    app.state.admission_http = httpx.AsyncClient(
+        timeout=3,
+        follow_redirects=False,
+        limits=httpx.Limits(max_connections=None, max_keepalive_connections=None, keepalive_expiry=60),
+    )
     try:
         async with app.state.pool.acquire() as conn:
             if await conn.fetchval('SELECT current_user') != 'client_configuration_reader':

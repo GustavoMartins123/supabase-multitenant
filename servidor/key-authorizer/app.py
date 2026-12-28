@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import os
 import re
+import time
 import urllib.parse
 
 import asyncpg
@@ -15,7 +16,7 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from opaque_keys import ALLOWED_SERVICES, OpaqueKeyError, parse_opaque_key, should_preserve_authorization
+from opaque_keys import OpaqueKeyError, parse_opaque_key, should_preserve_authorization
 from admission import AdmissionEngine, AdmissionRequest, query_key, route
 from access_policy import AccessPolicy
 
@@ -23,6 +24,7 @@ PROJECT_RE = re.compile(r'^[a-z_][a-z0-9_]{2,39}$')
 GATEWAY_TOKEN_RE = re.compile(r'^[a-f0-9]{64}$')
 FUNCTION_SLUG_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_-]{0,63}$')
 RESERVED_FUNCTION_SLUGS = frozenset({'main', 'secrets', 'logs', 'gc', 'config', 'health', 'versions'})
+LAST_USED_REFRESH_SECONDS = 300.0
 DB_DSN = os.environ['DB_DSN']
 ADMISSION_SECRET = os.environ['ACCESS_ADMISSION_SECRET']
 if not GATEWAY_TOKEN_RE.fullmatch(ADMISSION_SECRET):
@@ -30,6 +32,14 @@ if not GATEWAY_TOKEN_RE.fullmatch(ADMISSION_SECRET):
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 _pool = None
 _engine = None
+_last_used_recorded: dict[object, float] = {}
+_INTERNAL_FUNCTIONS_POLICY = AccessPolicy(
+    geo_mode='unrestricted',
+    allowed_countries=None,
+    allowed_networks=[],
+    rate_limit={'requests_per_second': 20, 'burst': 40},
+    request_quota=None,
+)
 
 def _forbidden() -> HTTPException:
     return HTTPException(
@@ -102,7 +112,13 @@ def _candidate_key(
 @app.on_event('startup')
 async def startup():
     global _pool, _engine
-    _pool = await asyncpg.create_pool(DB_DSN, min_size=2, max_size=20, command_timeout=3)
+    total_pool_max = int(os.environ.get('DB_POOL_TOTAL_MAX', '32'))
+    workers = int(os.environ.get('UVICORN_WORKERS', '1'))
+    if total_pool_max < 1 or workers < 1:
+        raise RuntimeError('Invalid pool or worker configuration')
+    pool_max = max(1, total_pool_max // workers)
+    pool_min = min(2, pool_max)
+    _pool = await asyncpg.create_pool(DB_DSN, min_size=pool_min, max_size=pool_max, command_timeout=3)
     redis = Redis(host='traffic-redis', port=6379, password=os.environ['ACCESS_RATE_REDIS_PASSWORD'],
         decode_responses=True, socket_timeout=2, socket_connect_timeout=2, retry_on_timeout=False)
     _engine = AdmissionEngine(_pool, redis, os.environ['ACCESS_ADMIN_CIDRS'])
@@ -177,17 +193,29 @@ def extract_function_slug(uri_path: str, public_ref: str | None) -> str | None:
 
 
 async def key_identity(conn, project, body, service, missing, required, *, internal_only: bool = False):
-    await ensure_functions_enabled(conn, project, service)
     _, _, _, parts = route(body.uri, project['public_ref'])
     allow_missing = missing
-    if service == 'functions' and not allow_missing and not internal_only:
-        slug = extract_function_slug(parts.path, project['public_ref'])
-        if slug and await conn.fetchval(
-            '''SELECT 1 FROM project_edge_function_configs
-               WHERE project_id=$1 AND function_name=$2 AND published=true AND verify_jwt=false''',
-            project['id'], slug,
-        ):
-            allow_missing = True
+    if service == 'functions':
+        slug = extract_function_slug(parts.path, project['public_ref']) if (not allow_missing and not internal_only) else None
+        if slug:
+            fn_row = await conn.fetchrow(
+                '''SELECT ef.enabled,
+                          EXISTS (
+                              SELECT 1 FROM project_edge_function_configs cfg
+                              WHERE cfg.project_id = ef.project_id
+                                AND cfg.function_name = $2
+                                AND cfg.published = true
+                                AND cfg.verify_jwt = false
+                          ) AS allow_missing
+                   FROM project_edge_functions ef
+                   WHERE ef.project_id = $1''',
+                project['id'], slug,
+            )
+            if fn_row is None or not fn_row['enabled']:
+                raise HTTPException(404, 'Edge Functions are disabled')
+            allow_missing = bool(fn_row['allow_missing'])
+        else:
+            await ensure_functions_enabled(conn, project, service)
     try:
         api_key = _candidate_key(body.api_key, query_key(parts.query), parts.query, allow_missing=allow_missing)
     except OpaqueKeyError:
@@ -251,13 +279,40 @@ async def key_identity(conn, project, body, service, missing, required, *, inter
 async def discovery_identity(conn, body):
     service, _, _, parts = route(body.uri, None)
     ref = parts.path.removeprefix('/config/')
-    slot = await conn.fetchrow("SELECT id,project_id FROM project_api_key_slots WHERE application_ref=$1 AND kind='publishable'", ref)
-    if slot is None:
+    row = await conn.fetchrow(
+        '''SELECT s.id AS slot_id, s.project_id, c.available, c.key_id
+           FROM project_api_key_slots s
+           LEFT JOIN public_client_configurations c ON c.application_ref = s.application_ref
+           WHERE s.application_ref = $1 AND s.kind = 'publishable' ''',
+        ref,
+    )
+    if row is None:
         raise HTTPException(404, 'Application configuration not found')
-    row = await conn.fetchrow('SELECT available,key_id FROM public_client_configurations WHERE application_ref=$1', ref)
-    if row is None or not row['available'] or row['key_id'] is None:
+    if not row['available'] or row['key_id'] is None:
         raise HTTPException(410, 'Application configuration unavailable')
-    return {'id': slot['project_id']}, {'id': row['key_id'], 'slot_id':slot['id'], 'administrative':False}, service
+    return {'id': row['project_id']}, {'id': row['key_id'], 'slot_id': row['slot_id'], 'administrative': False}, service
+
+
+async def _record_last_used(key_id) -> None:
+    now_mono = time.monotonic()
+    while _last_used_recorded:
+        oldest_key, oldest_ts = next(iter(_last_used_recorded.items()))
+        if now_mono - oldest_ts >= LAST_USED_REFRESH_SECONDS:
+            del _last_used_recorded[oldest_key]
+        else:
+            break
+    if key_id in _last_used_recorded:
+        return
+    _last_used_recorded[key_id] = now_mono
+    try:
+        async with _pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE project_api_keys SET last_used_at=now() WHERE id=$1 AND (last_used_at IS NULL OR last_used_at < now()-interval '5 minutes')",
+                key_id,
+            )
+    except BaseException:
+        _last_used_recorded.pop(key_id, None)
+        raise
 
 
 @app.post('/v1/admit', status_code=204)
@@ -277,12 +332,15 @@ async def admit(body: AdmissionRequest, x_admission_secret: str = Header()):
         else:
             project = await project_identity(conn, body.project_ref, body.gateway_token)
             service, missing, required, _ = route(body.uri, project['public_ref'])
-            await ensure_functions_enabled(conn, project, service)
             identity, _, _ = await key_identity(conn, project, body, service, missing, required)
             if identity and identity['functions_internal']:
                 raise _forbidden()
             discovery = False
-    ticket = await _engine.issue(body, identity, project, service, discovery)
+        slot_id = identity['slot_id'] if identity else None
+        prefetched_policies = await _engine.policies(conn, project['id'], slot_id)
+    ticket = await _engine.issue(
+        body, identity, project, service, discovery, prefetched_policies=prefetched_policies
+    )
     return Response(status_code=204, headers={'X-Gateway-Admission':ticket} if ticket else {})
 
 
@@ -309,8 +367,7 @@ async def authorize(request: Request):
         _, revisions = await _engine.policies(conn, project['id'], key['slot_id'] if key else None)
     await _engine.redeem(h.get('x-gateway-admission',''), body, project, key, revisions)
     if key and not key['administrative']:
-        async with _pool.acquire() as conn:
-            await conn.execute("UPDATE project_api_keys SET last_used_at=now() WHERE id=$1 AND (last_used_at IS NULL OR last_used_at < now()-interval '5 minutes')", key['id'])
+        await _record_last_used(key['id'])
     headers = {'Cache-Control':'no-store','X-Opaque-Key-Present':'1' if key else '0',
         'X-Opaque-Preserve-Authorization':'1' if preserve else '0','X-Opaque-Keyset-Version':str(project['api_keyset_version'])}
     if parsed:
@@ -350,9 +407,7 @@ async def functions_authorize(request: Request):
         key, parsed, preserve = await key_identity(conn, project, body, service, missing, required, internal_only=True)
         if not key or not key['functions_internal']:
             raise _forbidden()
-    await _engine.rate([str(project['id']) + ':functions-internal'], [AccessPolicy(
-        geo_mode='unrestricted', allowed_countries=None, allowed_networks=[],
-        rate_limit={'requests_per_second':20, 'burst':40}, request_quota=None)])
+    await _engine.rate([str(project['id']) + ':functions-internal'], [_INTERNAL_FUNCTIONS_POLICY])
     return Response(status_code=204, headers={'Cache-Control':'no-store', 'X-Opaque-Key-Present':'1',
         'X-Opaque-Preserve-Authorization':'1' if preserve else '0',
         'X-Opaque-Keyset-Version':str(project['api_keyset_version']),

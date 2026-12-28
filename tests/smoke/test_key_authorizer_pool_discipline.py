@@ -62,6 +62,13 @@ class FakeConnection:
 
     async def fetchrow(self, query, *args):
         await asyncio.sleep(0)
+        if "project_access_policies" in query and "slot_access_policies" in query:
+            return {
+                "project_policy": POLICY,
+                "project_revision": 1,
+                "slot_policy": None if self.pool.slot_policy_missing else SLOT_POLICY,
+                "slot_revision": None if self.pool.slot_policy_missing else 2,
+            }
         if "project_access_policies" in query:
             return {"policy": POLICY, "revision": 1}
         if "slot_access_policies" in query:
@@ -129,6 +136,14 @@ class FakeRedis:
 
     async def eval(self, script, numkeys, *args):
         self.held_during_io.append(self.pool.held)
+        if script == admission.REDEEM_SCRIPT:
+            epoch_key, ticket_key, expected_epoch = args
+            if self.store.get(epoch_key) != expected_epoch:
+                return [-1, ""]
+            raw = self.store.pop(ticket_key, None)
+            if raw is None:
+                return [0, ""]
+            return [1, raw]
         return [1, 0]
 
 
@@ -136,6 +151,7 @@ class PoolDisciplineTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         import httpx
 
+        authorizer._last_used_recorded.clear()
         self.epoch = str(uuid.uuid4())
         self.pool = FakePool(size=2)
         self.redis = FakeRedis(self.pool, self.epoch)
@@ -211,7 +227,7 @@ class PoolDisciplineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(r.headers["X-Opaque-Key-Id"] == str(self.key["id"]) for r in responses))
         self.assertLessEqual(self.pool.peak, 2)
         self.assertEqual(self.pool.held, 0)
-        self.assertEqual(sum("last_used_at" in q for q in self.pool.connection.executed), 25)
+        self.assertEqual(sum("last_used_at" in q for q in self.pool.connection.executed), 1)
         self.assertFalse([k for k in self.redis.store if k.startswith("access:ticket:")])
 
     async def test_redis_redemption_runs_without_a_held_connection(self):
@@ -254,6 +270,96 @@ class PoolDisciplineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.pool.peak, 0)
         denied = await self.client.post("/v1/admit", json=body, headers={"x-admission-secret": "5" * 64})
         self.assertEqual(denied.status_code, 403)
+
+    async def test_redeem_lua_script_rejects_replay_and_epoch_mismatch(self):
+        ticket = self.ticket()
+        first = await self.authorize(ticket)
+        self.assertEqual(first.status_code, 204)
+        replay = await self.authorize(ticket)
+        self.assertEqual(replay.status_code, 403)
+        second = self.ticket()
+        self.redis.store["access:epoch"] = str(uuid.uuid4())
+        mismatch = await self.authorize(second)
+        self.assertEqual(mismatch.status_code, 503)
+        self.assertIn("access:ticket:" + second, self.redis.store)
+
+    def test_bucket_lifetime_adapts_to_refill_window(self):
+        fast = types.SimpleNamespace(requests_per_second=100, burst=200)
+        slow = types.SimpleNamespace(requests_per_second=2, burst=15)
+        self.assertEqual(admission._bucket_lifetime(fast), 5)
+        self.assertEqual(admission._bucket_lifetime(slow), 16)
+
+    def test_worker_count_respects_pool_budget_and_override(self):
+        start_mod = _load("key_authorizer_start", AUTHORIZER / "start.py")
+        with mock.patch.dict(os.environ, {"UVICORN_WORKERS": ""}, clear=False):
+            with mock.patch.object(start_mod, "_available_cpus", return_value=64):
+                self.assertEqual(start_mod._worker_count(32), 8)
+            with mock.patch.object(start_mod, "_available_cpus", return_value=2):
+                self.assertEqual(start_mod._worker_count(32), 2)
+        with mock.patch.dict(os.environ, {"UVICORN_WORKERS": "6"}, clear=False):
+            self.assertEqual(start_mod._worker_count(32), 6)
+        with mock.patch.dict(os.environ, {"UVICORN_WORKERS": "99"}, clear=False):
+            self.assertEqual(start_mod._worker_count(32), 32)
+
+    async def test_last_used_debounce_evicts_expired_keys(self):
+        stale_key = uuid.uuid4()
+        fresh_key = uuid.uuid4()
+        now = [1000.0]
+        with mock.patch.object(authorizer.time, "monotonic", side_effect=lambda: now[0]):
+            await authorizer._record_last_used(stale_key)
+            now[0] = 1000.0 + authorizer.LAST_USED_REFRESH_SECONDS
+            await authorizer._record_last_used(fresh_key)
+            self.assertNotIn(stale_key, authorizer._last_used_recorded)
+            self.assertIn(fresh_key, authorizer._last_used_recorded)
+            now[0] += 10.0
+            await authorizer._record_last_used(fresh_key)
+            self.assertEqual(sum("last_used_at" in q for q in self.pool.connection.executed), 2)
+
+    async def test_policy_cache_evicts_missing_and_expired_scopes_without_network_cache(self):
+        self.assertFalse(hasattr(self.engine, "_network_cache"))
+        project_id = self.project["id"]
+        slot_id = self.key["slot_id"]
+        now = [2000.0]
+        with mock.patch.object(admission.time, "monotonic", side_effect=lambda: now[0]):
+            async with self.pool.acquire() as conn:
+                policies, _, networks = await self.engine._policies_with_networks(
+                    conn, project_id, slot_id
+                )
+            self.assertIn(("project", project_id), self.engine._policy_cache)
+            self.assertIn(("slot", slot_id), self.engine._policy_cache)
+            self.assertEqual(len(networks), 2)
+
+            self.pool.slot_policy_missing = True
+            with self.assertRaises(authorizer.HTTPException):
+                async with self.pool.acquire() as conn:
+                    await self.engine._policies_with_networks(conn, project_id, slot_id)
+            self.assertNotIn(("slot", slot_id), self.engine._policy_cache)
+
+            self.pool.slot_policy_missing = False
+            now[0] += admission.TICKET_TTL_SECONDS
+            fresh_project = uuid.uuid4()
+            async with self.pool.acquire() as conn:
+                await self.engine._policies_with_networks(conn, fresh_project, None)
+            self.assertNotIn(("project", project_id), self.engine._policy_cache)
+            self.assertIn(("project", fresh_project), self.engine._policy_cache)
+
+            restricted = admission.parse_policy(
+                {
+                    **POLICY,
+                    "geo_mode": "restrict",
+                    "allowed_countries": ["BR"],
+                    "allowed_networks": ["203.0.113.0/24"],
+                },
+                "project",
+            )
+            compiled = tuple(
+                admission.ipaddress.ip_network(v, strict=True) for v in restricted.allowed_networks
+            )
+            with mock.patch.object(
+                self.engine, "country", side_effect=AssertionError("geoip should not be called")
+            ):
+                await self.engine._call_geographic([restricted], "203.0.113.5", [compiled])
+            self.assertIsNone(admission._current_networks.get())
 
 
 if __name__ == "__main__":

@@ -9,7 +9,8 @@ COPY ./api-internal/app/access_policy.py ./access_policy.py
 COPY ./api-internal/app/data ./data
 COPY ./key-authorizer/admission.py ./admission.py
 COPY ./key-authorizer/app.py ./app.py
+COPY ./key-authorizer/start.py ./start.py
 
 USER 65532:65532
 EXPOSE 18010
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "18010", "--no-proxy-headers", "--no-server-header", "--no-access-log"]
+CMD ["python", "start.py"]
