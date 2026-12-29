@@ -65,6 +65,8 @@ services:
       # Use named volume to persist pgsodium decryption key between restarts
       - db-config:/etc/postgresql-custom
       - ./volumes/db/platform-capacity.conf:/etc/postgresql-custom/conf.d/10-platform-capacity.conf:Z
+      - ./volumes/db/archive-wal.sh:/usr/local/bin/archive-wal.sh:ro
+      - db-wal-archive:/var/lib/postgresql/wal-archive
     healthcheck:
       test:
         [
@@ -92,6 +94,14 @@ services:
       JWT_EXP: ${JWT_EXPIRY}
       PG_OOM_ADJUST_FILE: /proc/self/oom_score_adj
       PG_OOM_ADJUST_VALUE: "0"
+      POSTGRES_WAL_ARCHIVE_RETENTION_HOURS: ${POSTGRES_WAL_ARCHIVE_RETENTION_HOURS:-168}
+      SUPABASE_NETWORK_SUBNET: ${SUPABASE_NETWORK_SUBNET}
+      FUNCTIONS_DB_SUBNET: ${FUNCTIONS_DB_SUBNET:-172.51.2.0/28}
+      ANALYTICS_INTERNAL_SUBNET: ${ANALYTICS_INTERNAL_SUBNET:-172.55.0.0/27}
+      STORAGE_CONTROL_SUBNET: ${STORAGE_CONTROL_SUBNET:-172.55.0.32/27}
+      CLIENT_CONFIGURATION_DATA_SUBNET: ${CLIENT_CONFIGURATION_DATA_SUBNET:-172.55.0.64/27}
+      PG_HBA_ALLOWED_CIDRS: ${PG_HBA_ALLOWED_CIDRS:-}
+      PG_HBA_DENY_CIDRS: ${PG_HBA_DENY_CIDRS:-}
     shm_size: ${POSTGRES_SHM_SIZE}
     command:
       - postgres
@@ -157,6 +167,8 @@ services:
       - autovacuum_analyze_scale_factor=0.05
       - -c
       - archive_mode=${POSTGRES_ARCHIVE_MODE:-off}
+      - -c
+      - 'archive_command=/usr/local/bin/archive-wal.sh %p %f'
       - -c
       - wal_keep_size=1GB
       - -c
@@ -504,6 +516,11 @@ services:
     container_name: supabase-analytics
     oom_score_adj: 800
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     env_file:
       - .analytics.env
     networks:
@@ -538,6 +555,11 @@ services:
     container_name: supabase-vector-global
     oom_score_adj: 800
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     volumes:
       - ./volumes/logs/vector.yml:/etc/vector/vector.yml:ro,z
     env_file:
@@ -561,7 +583,11 @@ services:
 networks:
   client-configuration-data:
     name: client-configuration-data
+    driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: ${CLIENT_CONFIGURATION_DATA_SUBNET:-172.55.0.64/27}
   rede-supabase:
     name: rede-supabase
     driver: bridge
@@ -574,10 +600,16 @@ networks:
     name: supabase-analytics-internal
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: ${ANALYTICS_INTERNAL_SUBNET:-172.55.0.0/27}
   storage-control:
     name: supabase-storage-control
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: ${STORAGE_CONTROL_SUBNET:-172.55.0.32/27}
   imgproxy-internal:
     name: supabase-imgproxy-internal
     driver: bridge
@@ -603,7 +635,7 @@ networks:
     internal: true
     ipam:
       config:
-        - subnet: 172.51.2.0/28
+        - subnet: ${FUNCTIONS_DB_SUBNET:-172.51.2.0/28}
   project-gateways:
     name: supabase-project-gateways
     driver: bridge
@@ -621,3 +653,4 @@ networks:
         - subnet: 172.53.0.0/22
 volumes:
   db-config:
+  db-wal-archive:

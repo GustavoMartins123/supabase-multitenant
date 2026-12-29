@@ -25,7 +25,7 @@ BACKUP_ID="$(echo "$BACKUP_ID" | tr '[:upper:]' '[:lower:]')"
 [[ "$PROJECT" =~ $NAME_RE ]] || die "Projeto invalido"
 [[ "$BACKUP_ID" =~ $UUID_RE ]] || die "backup_id invalido"
 
-for command in docker jq openssl tar gzip; do
+for command in docker jq openssl python3 tar gzip; do
   command -v "$command" >/dev/null || die "Comando obrigatorio ausente: $command"
 done
 
@@ -37,12 +37,21 @@ DB="_supabase_$PROJECT"
 
 set -a
 source "$PROJECT_ROOT/.env"
+set +a
+SERVER_PROJECT_SECRETS_MASTER_KEY="${PROJECT_SECRETS_MASTER_KEY:-}"
+SERVER_PROJECT_SECRETS_PREVIOUS_MASTER_KEYS="${PROJECT_SECRETS_PREVIOUS_MASTER_KEYS:-}"
+set -a
 source "$PROJECT_DIR/.env"
 set +a
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+PROJECT_SECRETS_MASTER_KEY="$SERVER_PROJECT_SECRETS_MASTER_KEY"
+PROJECT_SECRETS_PREVIOUS_MASTER_KEYS="$SERVER_PROJECT_SECRETS_PREVIOUS_MASTER_KEYS"
+unset SERVER_PROJECT_SECRETS_MASTER_KEY SERVER_PROJECT_SECRETS_PREVIOUS_MASTER_KEYS
+export PROJECT_SECRETS_MASTER_KEY PROJECT_SECRETS_PREVIOUS_MASTER_KEYS
 for variable in JWT_SECRET PROJECT_UUID SERVICE_ROLE_KEY_PROJETO \
   S3_PROTOCOL_CREDENTIAL_ID S3_PROTOCOL_ACCESS_KEY_ID \
-  S3_PROTOCOL_ACCESS_KEY_SECRET S3_PROTOCOL_ENABLED VECTOR_BUCKETS_ENABLED; do
+  S3_PROTOCOL_ACCESS_KEY_SECRET S3_PROTOCOL_ENABLED VECTOR_BUCKETS_ENABLED \
+  PROJECT_SECRETS_MASTER_KEY; do
   [[ -n "${!variable:-}" ]] || die "$variable ausente"
 done
 PROJECT_UUID="$(echo "$PROJECT_UUID" | tr '[:upper:]' '[:lower:]')"
@@ -144,7 +153,7 @@ docker exec supabase-db psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres -c
 backup_progress services_stopped
 
 say "Capturando banco e storage..."
-backup_capture "$PROJECT" "$DEST_DIR"
+BACKUP_CAPTURE_CONFIG=1 BACKUP_KIND=manual backup_capture "$PROJECT" "$DEST_DIR"
 
 say "Religando servicos do projeto..."
 resume_storage_tenant || die "Backup concluido, mas falhou ao reativar o tenant Storage"

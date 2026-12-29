@@ -82,7 +82,8 @@ class Sec11TopologyAndHardeningTests(unittest.TestCase):
         # goes through storage-vector-proxy on storage-control instead.
         db_block = _service_block(main_compose, "db")
         self.assertNotIn("project-gateways", db_block)
-        self.assertNotIn("PG_HBA_DENY_CIDRS", db_block)
+        self.assertNotIn("PROJECT_GATEWAYS_SUBNET", db_block)
+        self.assertIn("PG_HBA_DENY_CIDRS: ${PG_HBA_DENY_CIDRS:-}", db_block)
         self.assertIn("storage-control", db_block)
 
         vector_proxy_block = _service_block(main_compose, "storage-vector-proxy")
