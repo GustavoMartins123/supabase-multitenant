@@ -15,6 +15,7 @@ from typing import Any
 
 import asyncpg
 
+from app.database import advisory_lock_session
 from app.validation import validate_project_id
 
 
@@ -346,24 +347,9 @@ class ProjectActionQueue:
             print(f"[action_queue] worker de {project_name} morreu: {exc!r}")
 
     async def _run_with_project_lock(self, action: _QueuedAction) -> None:
-        pool = await _get_pool()
-        async with pool.acquire() as conn:
-            acquired: list[str] = []
-            try:
-                for project_id in action.lock_project_ids:
-                    lock_key = str(project_id)
-                    await conn.execute(
-                        "SELECT pg_advisory_lock(hashtextextended($1, 0))",
-                        lock_key,
-                    )
-                    acquired.append(lock_key)
-                await action.runner()
-            finally:
-                for lock_key in reversed(acquired):
-                    await conn.execute(
-                        "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
-                        lock_key,
-                    )
+        lock_keys = tuple(str(project_id) for project_id in action.lock_project_ids)
+        async with advisory_lock_session(lock_keys):
+            await action.runner()
 
     async def submit(
         self,

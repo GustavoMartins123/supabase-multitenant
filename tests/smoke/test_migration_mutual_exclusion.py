@@ -39,6 +39,7 @@ os.environ.setdefault("LOGFLARE_PRIVATE_ACCESS_TOKEN", "s" * 16)
 
 from fastapi import HTTPException  # noqa: E402
 
+import app.database as database  # noqa: E402
 import app.routers.opaque_keys as router  # noqa: E402
 
 
@@ -53,6 +54,42 @@ class FakeTransaction:
         return False
 
 
+class FakeLockConn:
+    def __init__(self, locks: set[str]) -> None:
+        self.locks = locks
+        self.held: set[str] = set()
+        self.closed = False
+        self.terminated = False
+
+    def is_closed(self) -> bool:
+        return self.closed
+
+    async def fetchval(self, query: str, *args: object) -> object:
+        name = str(args[0])
+        if "pg_try_advisory_lock" in query:
+            if name in self.locks:
+                return False
+            self.locks.add(name)
+            self.held.add(name)
+            return True
+        if "pg_advisory_unlock" in query:
+            if name in self.held:
+                self.held.discard(name)
+                self.locks.discard(name)
+                return True
+            return False
+        raise AssertionError(f"unexpected lock fetchval: {query}")
+
+    async def close(self) -> None:
+        self.closed = True
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.closed = True
+        self.locks.difference_update(self.held)
+        self.held.clear()
+
+
 class FakeConn:
     def __init__(self, pool: FakePool, state: dict) -> None:
         self.pool = pool
@@ -60,18 +97,6 @@ class FakeConn:
 
     def transaction(self) -> FakeTransaction:
         return FakeTransaction(self)
-
-    async def fetchval(self, query: str, *args: object) -> object:
-        if "pg_try_advisory_lock" in query:
-            name = str(args[0])
-            if name in self.pool.locks:
-                return False
-            self.pool.locks.add(name)
-            return True
-        if "pg_advisory_unlock" in query:
-            self.pool.locks.discard(str(args[0]))
-            return True
-        raise AssertionError(f"unexpected fetchval: {query}")
 
     async def fetchrow(self, query: str, *args: object) -> dict | None:
         if "FROM projects WHERE public_ref" in query:
@@ -103,23 +128,32 @@ class FakePool:
         self.project_id = uuid.uuid4()
         self.state = state or {}
         self.released: list = []
+        self.in_use = 0
+        self.lock_conns: list[FakeLockConn] = []
 
     def acquire(self) -> FakeAcquire:
-        return FakeAcquire(FakeConn(self, self.state))
+        return FakeAcquire(self, FakeConn(self, self.state))
 
     async def release(self, conn: FakeConn) -> None:
+        self.in_use -= 1
         self.released.append(conn)
 
 
 class FakeAcquire:
-    def __init__(self, conn: FakeConn) -> None:
+    def __init__(self, pool: FakePool, conn: FakeConn) -> None:
+        self._pool = pool
         self._conn = conn
 
-    def __await__(self):
-        async def _self() -> FakeConn:
-            return self._conn
+    async def __aenter__(self) -> FakeConn:
+        self._pool.in_use += 1
+        return self._conn
 
-        return _self().__await__()
+    async def __aexit__(self, *exc: object) -> bool:
+        await self._pool.release(self._conn)
+        return False
+
+    def __await__(self):
+        return self.__aenter__().__await__()
 
 
 READY_STATE = {
@@ -136,12 +170,20 @@ class MigrationMutualExclusionTest(unittest.IsolatedAsyncioTestCase):
         self.user_id = uuid.uuid4()
         self.aborted: list = []
         self.host_calls: list = []
+        self.active_pool: FakePool | None = None
+
+        async def _open_lock() -> FakeLockConn:
+            assert self.active_pool is not None
+            conn = FakeLockConn(self.active_pool.locks)
+            self.active_pool.lock_conns.append(conn)
+            return conn
 
         async def _resolve(*args: object, **kwargs: object) -> dict:
             return {"db_user_id": self.user_id}
 
         async def _auth(*args: object, **kwargs: object):
-            return {"db_user_id": self.user_id}, {"id": uuid.uuid4()}
+            assert self.active_pool is not None
+            return {"db_user_id": self.user_id}, {"id": self.active_pool.project_id}
 
         async def _admin(*args: object, **kwargs: object) -> None:
             return None
@@ -153,11 +195,13 @@ class MigrationMutualExclusionTest(unittest.IsolatedAsyncioTestCase):
         async def _audit(*args: object, **kwargs: object) -> None:
             return None
 
-        async def _host(pool: object, **kwargs: object) -> dict:
+        async def _host(pool: FakePool, **kwargs: object) -> dict:
+            self.assertEqual(pool.in_use, 0)
             self.host_calls.append(kwargs)
             return {"status": "done"}
 
         patches = [
+            mock.patch.object(database, "open_advisory_lock_connection", _open_lock),
             mock.patch.object(router, "resolve_authenticated_user", _resolve),
             mock.patch.object(router, "_authorize_project_admin", _auth),
             mock.patch.object(router, "ensure_project_admin_access", _admin),
@@ -185,6 +229,7 @@ class MigrationMutualExclusionTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         pool = FakePool()
+        self.active_pool = pool
         pool.locks.add(f"opaque-api-key-migration:{pool.project_id}")
         with self.assertRaises(HTTPException) as ctx:
             await router.abort_opaque_api_key_migration(
@@ -192,21 +237,29 @@ class MigrationMutualExclusionTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(self.aborted, [])
+        self.assertEqual(pool.in_use, 0)
+        self.assertEqual(len(pool.lock_conns), 1)
+        self.assertTrue(pool.lock_conns[0].closed)
 
     async def test_free_abort_runs_and_releases_the_lock(self) -> None:
         pool = FakePool()
+        self.active_pool = pool
         body = await router.abort_opaque_api_key_migration(
             "aaaaaaaaaaaaaaaaaaaa", object(), pool
         )
         self.assertEqual(body["status"], "legacy")
         self.assertEqual(len(self.aborted), 1)
         self.assertEqual(pool.locks, set())
+        self.assertEqual(pool.in_use, 0)
         self.assertEqual(len(pool.released), 1)
+        self.assertEqual(len(pool.lock_conns), 1)
+        self.assertTrue(pool.lock_conns[0].closed)
 
     async def test_second_cutover_gets_409_without_touching_gateway(
         self,
     ) -> None:
         pool = FakePool(dict(READY_STATE))
+        self.active_pool = pool
         pool.locks.add(f"opaque-api-key-migration:{pool.project_id}")
         with self.assertRaises(HTTPException) as ctx:
             await router.cutover_opaque_api_key_migration(
@@ -214,9 +267,12 @@ class MigrationMutualExclusionTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(self.host_calls, [])
+        self.assertEqual(pool.in_use, 0)
+        self.assertTrue(pool.lock_conns[0].closed)
 
     async def test_retry_after_failure_proceeds_to_stage(self) -> None:
         pool = FakePool(dict(READY_STATE))
+        self.active_pool = pool
         body = await router.cutover_opaque_api_key_migration(
             "aaaaaaaaaaaaaaaaaaaa", object(), pool
         )
@@ -228,6 +284,8 @@ class MigrationMutualExclusionTest(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(stages), 1)
         self.assertEqual(pool.locks, set())
+        self.assertEqual(pool.in_use, 0)
+        self.assertTrue(pool.lock_conns[0].closed)
 
 
 if __name__ == "__main__":

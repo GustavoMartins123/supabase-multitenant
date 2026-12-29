@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.control_plane_service import audit_studio_action
-from app.database import get_pool
+from app.database import advisory_lock_session, get_pool
 from app.dependencies import (
     ensure_project_admin_access,
     ensure_project_member_access,
@@ -359,47 +359,40 @@ async def abort_opaque_api_key_migration(
     auth_user, project = await _authorize_project_admin(
         request, pool, project_ref
     )
-    conn = await pool.acquire()
-    owns_lock = False
-    project = None
-    try:
-        project = await get_public_project_row(conn, project_ref)
-        await ensure_project_admin_access(
-            conn,
-            project_id=project["id"],
-            auth_user=auth_user,
-            message="Project admin permission changed during migration abort",
-        )
-        lock_name = _migration_lock_name(project["id"])
-        owns_lock = await conn.fetchval(
-            "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
-            lock_name,
-        )
+    lock_name = _migration_lock_name(project["id"])
+    async with advisory_lock_session((lock_name,), try_lock=True) as owns_lock:
         if not owns_lock:
             raise HTTPException(
                 409, "Opaque API key migration is already running"
             )
         try:
-            async with conn.transaction():
-                project = await get_public_project_row(conn, project_ref)
-                await ensure_project_admin_access(
-                    conn,
-                    project_id=project["id"],
-                    auth_user=auth_user,
-                    message="Project admin permission changed during migration abort",
-                )
-                version = await abort_prepared_project_opaque_keys(
-                    conn, project_id=project["id"]
-                )
-                await audit_studio_action(
-                    conn,
-                    project_id=project["id"],
-                    actor_user_id=auth_user["db_user_id"],
-                    action="opaque_api_key_migration_aborted",
-                    target_type="project",
-                    target_id=project_ref,
-                    new_value={"api_keyset_version": version},
-                )
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    current_project = await get_public_project_row(
+                        conn, project_ref
+                    )
+                    if current_project["id"] != project["id"]:
+                        raise HTTPException(
+                            409, "Project identity changed during migration abort"
+                        )
+                    await ensure_project_admin_access(
+                        conn,
+                        project_id=current_project["id"],
+                        auth_user=auth_user,
+                        message="Project admin permission changed during migration abort",
+                    )
+                    version = await abort_prepared_project_opaque_keys(
+                        conn, project_id=current_project["id"]
+                    )
+                    await audit_studio_action(
+                        conn,
+                        project_id=current_project["id"],
+                        actor_user_id=auth_user["db_user_id"],
+                        action="opaque_api_key_migration_aborted",
+                        target_type="project",
+                        target_id=project_ref,
+                        new_value={"api_keyset_version": version},
+                    )
         except OpaqueKeyLifecycleError as exc:
             raise HTTPException(409, str(exc)) from exc
         return {
@@ -407,15 +400,6 @@ async def abort_opaque_api_key_migration(
             "status": "legacy",
             "api_keyset_version": version,
         }
-    finally:
-        try:
-            if owns_lock and project is not None:
-                await conn.fetchval(
-                    "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
-                    _migration_lock_name(project["id"]),
-                )
-        finally:
-            await pool.release(conn)
 
 
 class CreateApiKeySlot(OpaqueKeyRequest):
@@ -502,10 +486,7 @@ async def prepare_opaque_api_key_migration(
 
     project_ref = validate_project_ref(project_ref)
     auth_user = await resolve_authenticated_user(request, pool)
-    conn = await pool.acquire()
-    owns_lock = False
-    project = None
-    try:
+    async with pool.acquire() as conn:
         project = await get_public_project_row(conn, project_ref)
         await ensure_project_admin_access(
             conn,
@@ -513,20 +494,18 @@ async def prepare_opaque_api_key_migration(
             auth_user=auth_user,
             message="Apenas admin do projeto pode preparar a migracao de API keys",
         )
-        lock_name = _migration_lock_name(project["id"])
-        owns_lock = await conn.fetchval(
-            "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
-            lock_name,
-        )
+    lock_name = _migration_lock_name(project["id"])
+    async with advisory_lock_session((lock_name,), try_lock=True) as owns_lock:
         if not owns_lock:
             raise HTTPException(409, "Opaque API key migration is already running")
-        state = await conn.fetchrow(
-            """
-            SELECT opaque_keys_prepared_at, opaque_keys_activated_at
-            FROM projects WHERE id = $1
-            """,
-            project["id"],
-        )
+        async with pool.acquire() as conn:
+            state = await conn.fetchrow(
+                """
+                SELECT opaque_keys_prepared_at, opaque_keys_activated_at
+                FROM projects WHERE id = $1
+                """,
+                project["id"],
+            )
         if state["opaque_keys_activated_at"] is not None:
             raise HTTPException(409, "Opaque API keys are already active")
         if state["opaque_keys_prepared_at"] is not None:
@@ -555,38 +534,45 @@ async def prepare_opaque_api_key_migration(
         gateway_token = physical_keys["gateway_token"]
 
         try:
-            async with conn.transaction():
-                current_project = await get_public_project_row(conn, project_ref)
-                await ensure_project_admin_access(
-                    conn,
-                    project_id=current_project["id"],
-                    auth_user=auth_user,
-                    message="Project admin permission changed during migration",
-                )
-                publishable, secret = await prepare_project_opaque_key_migration(
-                    conn,
-                    project_id=current_project["id"],
-                    created_by=auth_user["db_user_id"],
-                    gateway_token=gateway_token,
-                )
-                await audit_studio_action(
-                    conn,
-                    project_id=current_project["id"],
-                    actor_user_id=auth_user["db_user_id"],
-                    action="opaque_api_key_migration_prepared",
-                    target_type="project",
-                    target_id=project_ref,
-                    new_value={
-                        "key_ids": [
-                            str(publishable.key_id),
-                            str(secret.key_id),
-                        ],
-                        "token_hints": [
-                            publishable.token_hint,
-                            secret.token_hint,
-                        ],
-                    },
-                )
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    current_project = await get_public_project_row(
+                        conn, project_ref
+                    )
+                    if current_project["id"] != project["id"]:
+                        raise HTTPException(
+                            409, "Project identity changed during migration"
+                        )
+                    await ensure_project_admin_access(
+                        conn,
+                        project_id=current_project["id"],
+                        auth_user=auth_user,
+                        message="Project admin permission changed during migration",
+                    )
+                    publishable, secret = await prepare_project_opaque_key_migration(
+                        conn,
+                        project_id=current_project["id"],
+                        created_by=auth_user["db_user_id"],
+                        gateway_token=gateway_token,
+                    )
+                    await audit_studio_action(
+                        conn,
+                        project_id=current_project["id"],
+                        actor_user_id=auth_user["db_user_id"],
+                        action="opaque_api_key_migration_prepared",
+                        target_type="project",
+                        target_id=project_ref,
+                        new_value={
+                            "key_ids": [
+                                str(publishable.key_id),
+                                str(secret.key_id),
+                            ],
+                            "token_hints": [
+                                publishable.token_hint,
+                                secret.token_hint,
+                            ],
+                        },
+                    )
         except OpaqueKeyLifecycleError as exc:
             raise HTTPException(409, str(exc)) from exc
         return {
@@ -597,15 +583,6 @@ async def prepare_opaque_api_key_migration(
                 "claim both keys, install them, and confirm both installations"
             ),
         }
-    finally:
-        try:
-            if owns_lock and project is not None:
-                await conn.fetchval(
-                    "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
-                    _migration_lock_name(project["id"]),
-                )
-        finally:
-            await pool.release(conn)
 
 
 @router.post(
@@ -621,10 +598,7 @@ async def cutover_opaque_api_key_migration(
 
     project_ref = validate_project_ref(project_ref)
     auth_user = await resolve_authenticated_user(request, pool)
-    conn = await pool.acquire()
-    owns_lock = False
-    project = None
-    try:
+    async with pool.acquire() as conn:
         project = await get_public_project_row(conn, project_ref)
         await ensure_project_admin_access(
             conn,
@@ -632,57 +606,64 @@ async def cutover_opaque_api_key_migration(
             auth_user=auth_user,
             message="Apenas admin do projeto pode concluir a migracao de API keys",
         )
-        lock_name = _migration_lock_name(project["id"])
-        owns_lock = await conn.fetchval(
-            "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
-            lock_name,
-        )
+    lock_name = _migration_lock_name(project["id"])
+    async with advisory_lock_session((lock_name,), try_lock=True) as owns_lock:
         if not owns_lock:
             raise HTTPException(409, "Opaque API key migration is already running")
-        state = await conn.fetchrow(
-            """
-            SELECT opaque_keys_prepared_at, opaque_keys_activated_at,
-                   opaque_gateway_cutover_started_at,
-                   opaque_gateway_ready_at, api_keyset_version
-            FROM projects WHERE id = $1
-            """,
-            project["id"],
-        )
-        if state["opaque_keys_prepared_at"] is None:
-            raise HTTPException(409, "Opaque API key migration is not prepared")
-        if state["opaque_gateway_ready_at"] is not None:
-            raise HTTPException(409, "Opaque API key migration is already complete")
-
-        needs_activation = state["opaque_keys_activated_at"] is None
         try:
-            async with conn.transaction():
-                current_project = await get_public_project_row(conn, project_ref)
-                await ensure_project_admin_access(
-                    conn,
-                    project_id=current_project["id"],
-                    auth_user=auth_user,
-                    message="Project admin permission changed during cutover",
-                )
-                if needs_activation:
-                    await validate_prepared_project_opaque_keys(
-                        conn, project_id=current_project["id"]
-                    )
-                cutover_state = await conn.execute(
+            async with pool.acquire() as conn:
+                state = await conn.fetchrow(
                     """
-                    UPDATE projects
-                    SET opaque_gateway_cutover_started_at = COALESCE(
-                        opaque_gateway_cutover_started_at, now()
-                    )
-                    WHERE id = $1
-                      AND opaque_keys_prepared_at IS NOT NULL
-                      AND opaque_gateway_ready_at IS NULL
+                    SELECT opaque_keys_prepared_at, opaque_keys_activated_at,
+                           opaque_gateway_cutover_started_at,
+                           opaque_gateway_ready_at, api_keyset_version
+                    FROM projects WHERE id = $1
                     """,
-                    current_project["id"],
+                    project["id"],
                 )
-                if cutover_state != "UPDATE 1":
-                    raise OpaqueKeyLifecycleError(
-                        "opaque gateway cutover state conflicted"
+                if state["opaque_keys_prepared_at"] is None:
+                    raise HTTPException(
+                        409, "Opaque API key migration is not prepared"
                     )
+                if state["opaque_gateway_ready_at"] is not None:
+                    raise HTTPException(
+                        409, "Opaque API key migration is already complete"
+                    )
+                needs_activation = state["opaque_keys_activated_at"] is None
+                async with conn.transaction():
+                    current_project = await get_public_project_row(
+                        conn, project_ref
+                    )
+                    if current_project["id"] != project["id"]:
+                        raise HTTPException(
+                            409, "Project identity changed during cutover"
+                        )
+                    await ensure_project_admin_access(
+                        conn,
+                        project_id=current_project["id"],
+                        auth_user=auth_user,
+                        message="Project admin permission changed during cutover",
+                    )
+                    if needs_activation:
+                        await validate_prepared_project_opaque_keys(
+                            conn, project_id=current_project["id"]
+                        )
+                    cutover_state = await conn.execute(
+                        """
+                        UPDATE projects
+                        SET opaque_gateway_cutover_started_at = COALESCE(
+                            opaque_gateway_cutover_started_at, now()
+                        )
+                        WHERE id = $1
+                          AND opaque_keys_prepared_at IS NOT NULL
+                          AND opaque_gateway_ready_at IS NULL
+                        """,
+                        current_project["id"],
+                    )
+                    if cutover_state != "UPDATE 1":
+                        raise OpaqueKeyLifecycleError(
+                            "opaque gateway cutover state conflicted"
+                        )
         except OpaqueKeyLifecycleError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -702,26 +683,33 @@ async def cutover_opaque_api_key_migration(
 
         version = int(state["api_keyset_version"])
         if needs_activation:
-            async with conn.transaction():
-                current_project = await get_public_project_row(conn, project_ref)
-                await ensure_project_admin_access(
-                    conn,
-                    project_id=current_project["id"],
-                    auth_user=auth_user,
-                    message="Project admin permission changed during cutover",
-                )
-                version = await activate_prepared_project_opaque_keys(
-                    conn, project_id=current_project["id"]
-                )
-                await audit_studio_action(
-                    conn,
-                    project_id=current_project["id"],
-                    actor_user_id=auth_user["db_user_id"],
-                    action="opaque_api_key_migration_activated",
-                    target_type="project",
-                    target_id=project_ref,
-                    new_value={"api_keyset_version": version},
-                )
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    current_project = await get_public_project_row(
+                        conn, project_ref
+                    )
+                    if current_project["id"] != project["id"]:
+                        raise HTTPException(
+                            409, "Project identity changed during cutover"
+                        )
+                    await ensure_project_admin_access(
+                        conn,
+                        project_id=current_project["id"],
+                        auth_user=auth_user,
+                        message="Project admin permission changed during cutover",
+                    )
+                    version = await activate_prepared_project_opaque_keys(
+                        conn, project_id=current_project["id"]
+                    )
+                    await audit_studio_action(
+                        conn,
+                        project_id=current_project["id"],
+                        actor_user_id=auth_user["db_user_id"],
+                        action="opaque_api_key_migration_activated",
+                        target_type="project",
+                        target_id=project_ref,
+                        new_value={"api_keyset_version": version},
+                    )
 
         started = await run_host_agent_command(
             pool,
@@ -739,44 +727,36 @@ async def cutover_opaque_api_key_migration(
                 ),
             )
 
-        async with conn.transaction():
-            result = await conn.execute(
-                """
-                UPDATE projects
-                SET opaque_gateway_ready_at = now()
-                WHERE id = $1
-                  AND opaque_keys_activated_at IS NOT NULL
-                  AND opaque_gateway_cutover_started_at IS NOT NULL
-                  AND opaque_gateway_ready_at IS NULL
-                """,
-                project["id"],
-            )
-            if result != "UPDATE 1":
-                raise RuntimeError("Opaque gateway readiness state conflicted")
-            await audit_studio_action(
-                conn,
-                project_id=project["id"],
-                actor_user_id=auth_user["db_user_id"],
-                action="opaque_api_key_migration_completed",
-                target_type="project",
-                target_id=project_ref,
-                new_value={"api_keyset_version": version},
-            )
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                result = await conn.execute(
+                    """
+                    UPDATE projects
+                    SET opaque_gateway_ready_at = now()
+                    WHERE id = $1
+                      AND opaque_keys_activated_at IS NOT NULL
+                      AND opaque_gateway_cutover_started_at IS NOT NULL
+                      AND opaque_gateway_ready_at IS NULL
+                    """,
+                    project["id"],
+                )
+                if result != "UPDATE 1":
+                    raise RuntimeError("Opaque gateway readiness state conflicted")
+                await audit_studio_action(
+                    conn,
+                    project_id=project["id"],
+                    actor_user_id=auth_user["db_user_id"],
+                    action="opaque_api_key_migration_completed",
+                    target_type="project",
+                    target_id=project_ref,
+                    new_value={"api_keyset_version": version},
+                )
         return {
             "project": project_ref,
             "status": "active",
             "gateway_mode": "opaque-only",
             "api_keyset_version": version,
         }
-    finally:
-        try:
-            if owns_lock and project is not None:
-                await conn.fetchval(
-                    "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
-                    _migration_lock_name(project["id"]),
-                )
-        finally:
-            await pool.release(conn)
 
 
 def _issued_response(issued, keyset_version: int, *, status_code: int) -> JSONResponse:
