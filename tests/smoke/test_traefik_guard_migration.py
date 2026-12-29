@@ -216,6 +216,156 @@ class FileProviderRendererTests(unittest.TestCase):
                 module.main()
         self.assertIn("routers: {}", output.read_text(encoding="utf-8"))
 
+    def test_watch_mode_preserves_last_good_routes_on_transient_error_and_recovers(self) -> None:
+        import io
+        import json
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = pathlib.Path(temp.name) / "fixture"
+        projects = root / "projects"
+        healthy = projects / "healthy_proj"
+        healthy.mkdir(parents=True, exist_ok=True)
+        root_env = root / "server.env"
+        middlewares = root / "middlewares.yml"
+        output = root / "dynamic" / "routes.yml"
+        valid_env = (
+            "PROJECTS_API_PORT=18000\n"
+            "ACCESS_ADMISSION_SECRET=" + "a" * 64 + "\n"
+            "ACCESS_TRUSTED_PROXY_CIDRS=\n"
+        )
+        root_env.write_text(valid_env, encoding="utf-8")
+        middlewares.write_text("http:\n  middlewares: {}\n", encoding="utf-8")
+        (healthy / ".env").write_text(
+            "PROJECT_ID=healthy_proj\n"
+            "PROJECT_UUID=11111111-2222-3333-4444-555555555555\n"
+            "PROJECT_PUBLIC_REF=abcdefghijklmnopqrst\n"
+            "API_GATEWAY_TOKEN_PROJETO=" + "b" * 64 + "\n",
+            encoding="utf-8",
+        )
+        arguments = [
+            "render_dynamic_config.py",
+            "--watch",
+            "--interval",
+            "0.5",
+            "--root-env",
+            str(root_env),
+            "--projects-dir",
+            str(projects),
+            "--middlewares-file",
+            str(middlewares),
+            "--output",
+            str(output),
+        ]
+
+        class StopWatch(BaseException):
+            pass
+
+        ticks = {"count": 0}
+        saved_routes = {}
+        saved_middlewares = {}
+        original_read_text = pathlib.Path.read_text
+        fail_middlewares = {"enabled": False}
+
+        def fake_read_text(path_obj: pathlib.Path, *args, **kwargs):
+            if fail_middlewares["enabled"] and path_obj == middlewares:
+                raise OSError("temporary unreadable middlewares")
+            return original_read_text(path_obj, *args, **kwargs)
+
+        def fake_sleep(_seconds: float) -> None:
+            ticks["count"] += 1
+            if ticks["count"] == 1:
+                saved_routes["v1"] = output.read_text(encoding="utf-8")
+                saved_middlewares["v1"] = (output.parent / "00-middlewares.yml").read_text(encoding="utf-8")
+                self.assertIn("project-healthy_proj:", saved_routes["v1"])
+                root_env.write_text("ACCESS_ADMISSION_SECRET=mid-edit\n", encoding="utf-8")
+            elif ticks["count"] == 2:
+                self.assertEqual(output.read_text(encoding="utf-8"), saved_routes["v1"])
+                self.assertEqual(
+                    (output.parent / "00-middlewares.yml").read_text(encoding="utf-8"),
+                    saved_middlewares["v1"],
+                )
+                root_env.write_text(valid_env, encoding="utf-8")
+                fail_middlewares["enabled"] = True
+            elif ticks["count"] == 3:
+                self.assertEqual(output.read_text(encoding="utf-8"), saved_routes["v1"])
+                fail_middlewares["enabled"] = False
+                second = projects / "second_proj"
+                second.mkdir(parents=True, exist_ok=True)
+                (second / ".env").write_text(
+                    "PROJECT_ID=second_proj\n"
+                    "PROJECT_UUID=22222222-2222-3333-4444-555555555555\n"
+                    "PROJECT_PUBLIC_REF=bcdefghijklmnopqrstu\n"
+                    "API_GATEWAY_TOKEN_PROJETO=" + "c" * 64 + "\n",
+                    encoding="utf-8",
+                )
+            else:
+                raise StopWatch()
+
+        stderr = io.StringIO()
+        with (
+            mock.patch("sys.argv", arguments),
+            mock.patch("sys.stderr", stderr),
+            mock.patch.object(module.time, "sleep", side_effect=fake_sleep),
+            mock.patch.object(pathlib.Path, "read_text", autospec=True, side_effect=fake_read_text),
+        ):
+            with self.assertRaises(StopWatch):
+                module.main()
+
+        recovered = output.read_text(encoding="utf-8")
+        self.assertIn("project-healthy_proj:", recovered)
+        self.assertIn("project-second_proj:", recovered)
+        events = [json.loads(line) for line in stderr.getvalue().splitlines() if line.strip()]
+        failed_events = [ev for ev in events if ev["event"] == "route_render_failed"]
+        self.assertEqual(len(failed_events), 2)
+        self.assertTrue(all(ev["preserved_existing"] for ev in failed_events))
+        self.assertTrue(any(ev["event"] == "route_render_recovered" for ev in events))
+
+    def test_watch_mode_leaves_output_absent_when_no_prior_file_exists(self) -> None:
+        import io
+        import json
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = pathlib.Path(temp.name) / "fixture"
+        projects = root / "projects"
+        projects.mkdir(parents=True, exist_ok=True)
+        root_env = root / "server.env"
+        middlewares = root / "middlewares.yml"
+        output = root / "dynamic" / "routes.yml"
+        root_env.write_text("ACCESS_ADMISSION_SECRET=invalid\n", encoding="utf-8")
+        middlewares.write_text("http:\n  middlewares: {}\n", encoding="utf-8")
+        arguments = [
+            "render_dynamic_config.py",
+            "--watch",
+            "--root-env",
+            str(root_env),
+            "--projects-dir",
+            str(projects),
+            "--middlewares-file",
+            str(middlewares),
+            "--output",
+            str(output),
+        ]
+
+        class StopWatch(BaseException):
+            pass
+
+        stderr = io.StringIO()
+        with (
+            mock.patch("sys.argv", arguments),
+            mock.patch("sys.stderr", stderr),
+            mock.patch.object(module.time, "sleep", side_effect=StopWatch()),
+        ):
+            with self.assertRaises(StopWatch):
+                module.main()
+
+        self.assertFalse(output.exists())
+        events = [json.loads(line) for line in stderr.getvalue().splitlines() if line.strip()]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "route_render_failed")
+        self.assertFalse(events[0]["preserved_existing"])
+
 
 if __name__ == "__main__":
     unittest.main()

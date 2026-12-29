@@ -38,6 +38,8 @@ http {
     proxy_buffer_size 16k;
     proxy_buffers 8 16k;
     proxy_busy_buffers_size 32k;
+    proxy_max_temp_file_size 0;
+    proxy_request_buffering off;
     
     server_names_hash_bucket_size 128;
 
@@ -677,6 +679,8 @@ http {
             proxy_pass http://storage_backend;
             proxy_http_version 1.1;
             proxy_set_header Connection "";
+            proxy_request_buffering off;
+            proxy_buffering off;
             proxy_set_header Host $http_host;
             proxy_set_header X-Forwarded-Host "{{project_uuid}}.storage.internal";
             proxy_set_header X-Forwarded-Prefix "";

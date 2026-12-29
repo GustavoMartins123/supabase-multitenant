@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import json
 import os
 import pathlib
 import re
@@ -266,13 +267,13 @@ def render(
     ref_counts: dict[str, int] = {}
     if projects_dir.is_dir():
         for project_dir in sorted(projects_dir.iterdir(), key=lambda path: path.name):
-            if not project_dir.is_dir() or not PROJECT_RE.fullmatch(project_dir.name):
+            if not PROJECT_RE.fullmatch(project_dir.name):
                 continue
             env_path = project_dir / ".env"
             try:
                 if project_dir.is_symlink() or env_path.is_symlink():
                     raise ValueError(f"Symlink de projeto recusado: {project_dir.name}")
-                if not env_path.exists():
+                if not project_dir.is_dir() or not env_path.exists():
                     continue
                 project_env = read_env(env_path, strict_identity=True)
                 project_id = project_env.get("PROJECT_ID", "")
@@ -529,9 +530,17 @@ def render(
     return "\n".join(lines) + "\n"
 
 
+def _log_watcher_event(level: str, event: str, **fields: object) -> None:
+    payload = {"level": level, "event": event, **fields}
+    print(json.dumps(payload, sort_keys=True), file=sys.stderr, flush=True)
+
+
 def write_atomic(output: pathlib.Path, content: str) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
-    current = output.read_text(encoding="utf-8") if output.exists() else None
+    try:
+        current = output.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        current = None
     if current == content:
         return
     fd, temporary_name = tempfile.mkstemp(prefix=f".{output.name}.", dir=output.parent)
@@ -558,6 +567,7 @@ def main() -> int:
     parser.add_argument("--interval", type=float, default=2.0)
     args = parser.parse_args()
 
+    degraded = False
     while True:
         try:
             content = render(args.root_env, args.projects_dir, args.tls_cert_dir)
@@ -570,9 +580,29 @@ def main() -> int:
                 middlewares_content,
             )
             write_atomic(args.output, content)
+            if degraded:
+                _log_watcher_event(
+                    "info",
+                    "route_render_recovered",
+                    output=str(args.output),
+                )
+                degraded = False
         except (ValueError, OSError, KeyError) as exc:
-            write_atomic(args.output, "http:\n  routers: {}\n  middlewares: {}\n  services: {}\n")
-            raise SystemExit(f"Configuracao de rotas retirada: {exc}") from exc
+            if not args.watch:
+                write_atomic(args.output, "http:\n  routers: {}\n  middlewares: {}\n  services: {}\n")
+                raise SystemExit(f"Configuracao de rotas retirada: {exc}") from exc
+            degraded = True
+            try:
+                preserved_existing = args.output.is_file()
+            except OSError:
+                preserved_existing = False
+            _log_watcher_event(
+                "error",
+                "route_render_failed",
+                output=str(args.output),
+                preserved_existing=preserved_existing,
+                error=str(exc),
+            )
         if not args.watch:
             return 0
         time.sleep(max(args.interval, 0.5))

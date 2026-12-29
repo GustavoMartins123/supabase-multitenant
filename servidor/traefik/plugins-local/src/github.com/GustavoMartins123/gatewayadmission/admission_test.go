@@ -43,6 +43,23 @@ func TestPreflightNeverReachesEvaluatorOrUpstream(t *testing.T) {
 		w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("unexpected preflight response: %d %v", w.Code, w.Header())
 	}
+	allowHeaders := make(map[string]bool)
+	for _, h := range strings.Split(w.Header().Get("Access-Control-Allow-Headers"), ",") {
+		allowHeaders[strings.ToLower(strings.TrimSpace(h))] = true
+	}
+	for _, required := range []string{
+		"Authorization", "Content-Type", "apikey", "X-Client-Info", "X-Supabase-Auth",
+		"x-supabase-api-version", "Prefer", "Range", "Content-Profile", "Accept-Profile",
+		"Tus-Resumable", "Tus-Version", "Tus-Max-Size", "Tus-Extension",
+		"Upload-Length", "Upload-Metadata", "Upload-Offset", "Upload-Concat",
+		"Upload-Defer-Length", "x-upsert", "X-Requested-With",
+		"x-amz-date", "x-amz-content-sha256", "x-amz-security-token",
+		"x-amz-target", "x-amz-user-agent",
+	} {
+		if !allowHeaders[strings.ToLower(required)] {
+			t.Fatalf("missing required preflight header %q in %q", required, w.Header().Get("Access-Control-Allow-Headers"))
+		}
+	}
 
 	r = httptest.NewRequest("OPTIONS", "/abc/rest/v1/items", nil)
 	r.RemoteAddr = "10.0.0.1:12"
@@ -83,20 +100,34 @@ func TestInvalidProxyNetworks(t *testing.T) {
 
 func TestProxyChain(t *testing.T) {
 	m := middleware(t, http.NotFoundHandler())
+	longTrusted := make([]string, 40)
+	for i := range longTrusted {
+		longTrusted[i] = "10.0.0.1"
+	}
 	for _, tc := range []struct {
-		peer, chain, want string
-		invalid           bool
+		peer    string
+		headers []string
+		want    string
+		invalid bool
 	}{
-		{"10.0.0.2:12", "8.8.8.8", "10.0.0.2", false},
-		{"10.0.0.1:12", "8.8.8.8", "8.8.8.8", false},
-		{"10.0.0.1:12", "8.8.8.8, 200.160.2.3", "200.160.2.3", false},
-		{"10.0.0.1:12", "", "", true},
-		{"10.0.0.1:12", "bad, 8.8.8.8", "", true},
-		{"10.0.0.1:12", "::ffff:8.8.8.8", "8.8.8.8", false},
+		{"10.0.0.2:12", []string{"8.8.8.8"}, "10.0.0.2", false},
+		{"10.0.0.1:12", []string{"8.8.8.8"}, "8.8.8.8", false},
+		{"10.0.0.1:12", []string{"8.8.8.8, 200.160.2.3"}, "200.160.2.3", false},
+		{"10.0.0.1:12", []string{"8.8.8.8", "200.160.2.3, 10.0.0.1"}, "200.160.2.3", false},
+		{"10.0.0.1:12", []string{"203.0.113.9, 10.0.0.1", "10.0.0.1"}, "203.0.113.9", false},
+		{"10.0.0.1:12", []string{"198.51.100.7, " + strings.Join(longTrusted, ", ")}, "198.51.100.7", false},
+		{"10.0.0.1:12", []string{}, "", true},
+		{"10.0.0.1:12", []string{""}, "", true},
+		{"10.0.0.1:12", []string{"8.8.8.8", ""}, "", true},
+		{"10.0.0.1:12", []string{"bad, 8.8.8.8"}, "", true},
+		{"10.0.0.1:12", []string{"bad", "200.160.2.3"}, "", true},
+		{"10.0.0.1:12", []string{"::ffff:8.8.8.8"}, "8.8.8.8", false},
 	} {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.RemoteAddr = tc.peer
-		r.Header.Set("X-Forwarded-For", tc.chain)
+		for _, value := range tc.headers {
+			r.Header.Add("X-Forwarded-For", value)
+		}
 		got, err := m.clientIP(r)
 		if (err != nil) != tc.invalid || got != tc.want {
 			t.Fatalf("%+v: %q %v", tc, got, err)
@@ -108,7 +139,10 @@ func TestScrubbingAndStatus(t *testing.T) {
 	called := false
 	m := middleware(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
-		if r.Header.Get("X-Gateway-Admission") != strings.Repeat("b", 43) || r.Header.Get("X-Country-Code") != "" || r.Header.Get("X-Opaque-Key-Id") != "" {
+		if r.Header.Get("X-Gateway-Admission") != strings.Repeat("b", 43) ||
+			r.Header.Get("X-Country-Code") != "" ||
+			r.Header.Get("X-Opaque-Key-Id") != "" ||
+			r.Header.Get("X-Edge-Gateway-Token") != "" {
 			t.Fatal("unsafe identity headers")
 		}
 		w.WriteHeader(200)
@@ -126,7 +160,7 @@ func TestScrubbingAndStatus(t *testing.T) {
 	r := httptest.NewRequest("POST", "/abc?q=1", nil)
 	r.RemoteAddr = "10.0.0.1:12"
 	r.Header.Set("X-Forwarded-For", "8.8.8.8, 200.160.2.3")
-	for _, h := range []string{"X-Gateway-Admission", "X-Country-Code", "X-Opaque-Key-Id"} {
+	for _, h := range []string{"X-Gateway-Admission", "X-Country-Code", "X-Opaque-Key-Id", "X-Edge-Gateway-Token"} {
 		r.Header.Set(h, "forged")
 	}
 	w := httptest.NewRecorder()

@@ -227,6 +227,134 @@ class GeoIPLookupReloadTests(unittest.TestCase):
             self.mod._reload_database()
             self.assertEqual(attempts, 1)
 
+    def test_old_reader_is_closed_on_reload_corrupt_and_delete(self):
+        closed = []
+
+        def make_reader(label: str, db_type: str = "GeoLite2-Country", country: str = "US"):
+            return types.SimpleNamespace(
+                metadata=lambda: types.SimpleNamespace(database_type=db_type),
+                get=lambda _ip: {"country": {"iso_code": country}},
+                close=lambda: closed.append(label),
+            )
+
+        readers = iter([make_reader("r1", country="US"), make_reader("r2", country="BR")])
+        with mock.patch.object(self.mod, "_open_snapshot", side_effect=lambda _s: next(readers)):
+            self.mod._reload_database()
+            self.assertEqual(self.mod.lookup("8.8.8.8")["country"]["iso_code"], "US")
+            self.assertEqual(closed, [])
+
+            self.replace_file(self.valid_bytes + b"-v2")
+            self.assertEqual(self.mod.lookup("8.8.8.8")["country"]["iso_code"], "BR")
+            self.assertEqual(closed, ["r1"])
+
+        with mock.patch.object(
+            self.mod,
+            "_open_snapshot",
+            side_effect=lambda _s: make_reader("r3", db_type="GeoLite2-City"),
+        ):
+            self.replace_file(self.wrong_type_bytes)
+            with self.assertRaises(HTTPException) as ctx:
+                self.mod.lookup("8.8.8.8")
+            self.assertEqual(ctx.exception.status_code, 503)
+            self.assertEqual(closed, ["r1", "r3", "r2"])
+
+        readers2 = iter([make_reader("r4", country="DE")])
+        with mock.patch.object(self.mod, "_open_snapshot", side_effect=lambda _s: next(readers2)):
+            self.replace_file(self.valid_bytes)
+            self.assertEqual(self.mod.lookup("8.8.8.8")["country"]["iso_code"], "DE")
+
+        self.db.unlink()
+        with self.assertRaises(HTTPException) as ctx:
+            self.mod.lookup("8.8.8.8")
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertEqual(closed, ["r1", "r3", "r2", "r4"])
+
+    def test_in_flight_lookup_delays_close_until_release(self):
+        entered = threading.Event()
+        release = threading.Event()
+        closed = []
+
+        class BlockingReader:
+            def __init__(self, label: str, country: str, block: bool):
+                self._label = label
+                self._country = country
+                self._block = block
+
+            def metadata(self):
+                return types.SimpleNamespace(database_type="GeoLite2-Country")
+
+            def get(self, _ip):
+                if self._block:
+                    entered.set()
+                    release.wait(timeout=5)
+                return {"country": {"iso_code": self._country}}
+
+            def close(self):
+                closed.append(self._label)
+
+        r1 = BlockingReader("r1", "US", block=True)
+        r2 = BlockingReader("r2", "BR", block=False)
+        readers = iter([r1, r2])
+        result = []
+        errors = []
+
+        def run_lookup():
+            try:
+                result.append(self.mod.lookup("8.8.8.8")["country"]["iso_code"])
+            except BaseException as exc:
+                errors.append(exc)
+
+        with mock.patch.object(self.mod, "_open_snapshot", side_effect=lambda _s: next(readers)):
+            self.mod._reload_database()
+            worker = threading.Thread(target=run_lookup)
+            worker.start()
+            self.assertTrue(entered.wait(timeout=5))
+
+            self.replace_file(self.valid_bytes + b"-next")
+            self.mod._reload_database()
+            self.assertEqual(closed, [])
+
+            release.set()
+            worker.join(timeout=5)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(result, ["US"])
+        self.assertEqual(closed, ["r1"])
+        self.assertEqual(self.mod.lookup("8.8.8.8")["country"]["iso_code"], "BR")
+
+    def test_transient_oserror_preserves_healthy_reader_and_recovers(self):
+        closed = []
+
+        def make_reader(label: str, country: str):
+            return types.SimpleNamespace(
+                metadata=lambda: types.SimpleNamespace(database_type="GeoLite2-Country"),
+                get=lambda _ip: {"country": {"iso_code": country}},
+                close=lambda: closed.append(label),
+            )
+
+        with mock.patch.object(self.mod, "_open_snapshot", return_value=make_reader("r1", "US")):
+            self.mod._reload_database()
+            self.assertEqual(self.mod.lookup("8.8.8.8")["country"]["iso_code"], "US")
+
+        self.replace_file(self.valid_bytes + b"-rotated")
+        with mock.patch.object(self.mod, "_open_snapshot", side_effect=PermissionError("transient")):
+            with self.assertLogs(self.mod.logger.name, level="WARNING") as logs:
+                self.assertEqual(self.mod.lookup("8.8.8.8")["country"]["iso_code"], "US")
+        self.assertEqual(closed, [])
+        self.assertTrue(any("keeping previous reader" in msg for msg in logs.output))
+
+        with mock.patch.object(self.mod, "_open_snapshot", return_value=make_reader("r2", "BR")):
+            self.assertEqual(self.mod.lookup("8.8.8.8")["country"]["iso_code"], "BR")
+        self.assertEqual(closed, ["r1"])
+
+    def test_transient_oserror_without_healthy_reader_returns_503(self):
+        with mock.patch.object(self.mod, "_open_snapshot", side_effect=OSError("io error")):
+            with self.assertLogs(self.mod.logger.name, level="WARNING"):
+                with self.assertRaises(HTTPException) as ctx:
+                    self.mod.lookup("8.8.8.8")
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertEqual(self.mod._state, (None, None))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -91,18 +91,20 @@ func (m *Middleware) clientIP(r *http.Request) (string, error) {
 		return peer.String(), nil
 	}
 	chain := r.Header.Values("X-Forwarded-For")
-	if len(chain) != 1 || chain[0] == "" {
+	if len(chain) == 0 {
 		return "", errors.New("trusted proxy chain missing")
 	}
-	hops := strings.Split(chain[0], ",")
-	if len(hops) > 32 {
-		return "", errors.New("proxy chain too long")
-	}
-	addresses := make([]net.IP, len(hops))
-	for i, value := range hops {
-		addresses[i] = net.ParseIP(strings.TrimSpace(value))
-		if addresses[i] == nil {
-			return "", errors.New("invalid forwarded address")
+	var addresses []net.IP
+	for _, header := range chain {
+		if strings.TrimSpace(header) == "" {
+			return "", errors.New("trusted proxy chain missing")
+		}
+		for _, value := range strings.Split(header, ",") {
+			address := net.ParseIP(strings.TrimSpace(value))
+			if address == nil {
+				return "", errors.New("invalid forwarded address")
+			}
+			addresses = append(addresses, address)
 		}
 	}
 	for i := len(addresses) - 1; i >= 0; i-- {
@@ -117,7 +119,7 @@ func (m *Middleware) clientIP(r *http.Request) (string, error) {
 func preflight(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, apikey, X-Client-Info, X-Supabase-Auth, x-supabase-api-version, tus-resumable, upload-length, upload-metadata, upload-offset, x-upsert")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, apikey, X-Client-Info, X-Supabase-Auth, x-supabase-api-version, Prefer, Range, Content-Profile, Accept-Profile, Tus-Resumable, Tus-Version, Tus-Max-Size, Tus-Extension, Upload-Length, Upload-Metadata, Upload-Offset, Upload-Concat, Upload-Defer-Length, x-upsert, X-Requested-With, x-amz-date, x-amz-content-sha256, x-amz-security-token, x-amz-target, x-amz-user-agent")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(204)
 }
@@ -145,7 +147,8 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		low := strings.ToLower(key)
 		if strings.HasPrefix(low, "x-gateway-") || strings.HasPrefix(low, "x-admission-") ||
 			strings.HasPrefix(low, "x-opaque-") || low == "x-api-key-id" || low == "x-country-code" ||
-			low == "x-project-gateway-token" || low == "x-project-ref" || low == "x-project-name" {
+			low == "x-project-gateway-token" || low == "x-edge-gateway-token" ||
+			low == "x-project-ref" || low == "x-project-name" {
 			r.Header.Del(key)
 		}
 	}

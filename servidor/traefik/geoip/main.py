@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 import ctypes
 import ipaddress
+import logging
 import os
 from pathlib import Path
 import re
@@ -37,7 +38,44 @@ _WATCH_MASK = (
 _INOTIFY_EVENT_HEADER = struct.Struct('iIII')
 _VALID_TYPES = frozenset({'GeoLite2-Country', 'GeoIP2-Country'})
 
-_state: tuple[object | None, tuple[int, int, int] | None] = (None, None)
+logger = logging.getLogger(__name__)
+
+
+class _ReaderHandle:
+    """Reference-counted reader handle closed once all in-flight lookups finish."""
+
+    def __init__(self, reader: object) -> None:
+        self._reader = reader
+        self._refs = 1
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def acquire(self) -> bool:
+        with self._lock:
+            if self._closed:
+                return False
+            self._refs += 1
+            return True
+
+    def release(self) -> None:
+        to_close = None
+        with self._lock:
+            self._refs -= 1
+            if self._refs == 0 and not self._closed:
+                self._closed = True
+                to_close = self._reader
+        if to_close is not None:
+            try:
+                to_close.close()
+            except Exception:
+                logger.warning('Failed to close retired GeoIP reader', exc_info=True)
+
+    def get(self, ip: str):
+        return self._reader.get(ip)
+
+
+_state: tuple[_ReaderHandle | None, tuple[int, int, int] | None] = (None, None)
+_state_lock = threading.Lock()
 _reload_lock = threading.Lock()
 _stop_event = threading.Event()
 _reload_event = threading.Event()
@@ -71,26 +109,65 @@ def _file_signature(path: Path) -> tuple[int, int, int] | None:
     return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
 
-def _reload_database(*, only_if_changed: bool = False) -> None:
+def _acquire_current_handle() -> tuple[_ReaderHandle | None, tuple[int, int, int] | None]:
+    with _state_lock:
+        handle, generation = _state
+        if handle is not None and not handle.acquire():
+            handle = None
+        return handle, generation
+
+
+def _swap_state(
+    new_handle: _ReaderHandle | None,
+    new_generation: tuple[int, int, int] | None,
+) -> None:
     global _state
+    with _state_lock:
+        previous_handle, _ = _state
+        _state = (new_handle, new_generation)
+    if previous_handle is not None and previous_handle is not new_handle:
+        previous_handle.release()
+
+
+def _reload_database(*, only_if_changed: bool = False) -> None:
     with _reload_lock:
-        current_reader, current_generation = _state
+        current_handle, current_generation = _state
         generation = _file_signature(DATABASE)
         if generation is None:
-            _state = (None, None)
+            _swap_state(None, None)
             return
-        if generation == current_generation and (only_if_changed or current_reader is not None):
+        if generation == current_generation and (only_if_changed or current_handle is not None):
             return
+        opened = None
         try:
             opened = _open_snapshot(DATABASE)
             if opened.metadata().database_type not in _VALID_TYPES:
-                opened.close()
                 raise ValueError('Invalid country database')
-            _state = (opened, generation)
-        except OSError:
-            _state = (None, None)
-        except (ValueError, maxminddb.errors.InvalidDatabaseError):
-            _state = (None, generation)
+            _swap_state(_ReaderHandle(opened), generation)
+            opened = None
+        except OSError as exc:
+            if opened is not None:
+                try:
+                    opened.close()
+                except Exception:
+                    logger.warning('Failed to close rejected GeoIP reader', exc_info=True)
+            if current_handle is not None:
+                logger.warning(
+                    'Transient error reloading GeoIP database %s; keeping previous reader: %s',
+                    DATABASE,
+                    exc,
+                )
+            else:
+                logger.warning('GeoIP database %s unavailable: %s', DATABASE, exc)
+                _swap_state(None, None)
+        except (ValueError, maxminddb.errors.InvalidDatabaseError) as exc:
+            if opened is not None:
+                try:
+                    opened.close()
+                except Exception:
+                    logger.warning('Failed to close invalid GeoIP reader', exc_info=True)
+            logger.warning('Invalid GeoIP database %s; failing closed: %s', DATABASE, exc)
+            _swap_state(None, generation)
 
 
 def _open_inotify_fd(directory: Path) -> int | None:
@@ -181,27 +258,35 @@ async def lifespan(_app):
             _watcher_thread.join(timeout=2)
             _watcher_thread = None
         signal.signal(signal.SIGHUP, previous_handler)
+        _swap_state(None, None)
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 def lookup(ip=None):
-    reader, generation = _state
-    current = _file_signature(DATABASE)
-    if current is None:
-        if reader is not None or generation is not None:
-            _reload_database(only_if_changed=True)
-        raise HTTPException(503, 'Country database unavailable')
-    if current != generation:
-        _reload_database(only_if_changed=True)
-        reader, _ = _state
-    if reader is None:
-        raise HTTPException(503, 'Country database unavailable')
+    handle, generation = _acquire_current_handle()
     try:
-        return reader.get(ip) if ip is not None else None
-    except (OSError, ValueError, maxminddb.errors.InvalidDatabaseError):
-        raise HTTPException(503, 'Country database unavailable') from None
+        current = _file_signature(DATABASE)
+        if current is None:
+            if handle is not None or generation is not None:
+                _reload_database(only_if_changed=True)
+            raise HTTPException(503, 'Country database unavailable')
+        if current != generation:
+            if handle is not None:
+                handle.release()
+                handle = None
+            _reload_database(only_if_changed=True)
+            handle, _ = _acquire_current_handle()
+        if handle is None:
+            raise HTTPException(503, 'Country database unavailable')
+        try:
+            return handle.get(ip) if ip is not None else None
+        except (OSError, ValueError, maxminddb.errors.InvalidDatabaseError):
+            raise HTTPException(503, 'Country database unavailable') from None
+    finally:
+        if handle is not None:
+            handle.release()
 
 
 @app.get('/healthz')
