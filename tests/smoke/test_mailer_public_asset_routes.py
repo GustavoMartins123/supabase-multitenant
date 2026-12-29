@@ -47,10 +47,19 @@ class MailerPublicAssetRouteTests(unittest.TestCase):
             "/.env", "/secrets/mailer/URL_SECRET", "/config.json",
             "/assets/../private.html", "/assets/%2e%2e/private.html",
             "/assets/a%2fprivate.html", "/a//private.html",
+            "/rest/v1//", "/rest/v1///", "/rest/v1//items",
+            "/rest/v1/%2f", "/rest/v1/%2F", "//rest/v1/",
+            "/auth/v1//verify", "/storage/v1//object/a/b",
+            "/functions/v1//hello",
             "/folder/private.sql", "/folder/", "/templates/magic_link",
         ):
             with self.subTest(path=path), self.assertRaises(HTTPException):
                 module.route("/" + REF + path, REF)
+
+    def test_rest_root_requires_service_role_and_double_prefix_slash_fails(self):
+        self.assertEqual(module.route("/" + REF + "/rest/v1/", REF)[:3], ("rest", False, "service_role"))
+        with self.assertRaises(HTTPException):
+            module.route("//" + REF + "/rest/v1/", REF)
 
     def test_project_prefix_cannot_be_replaced(self):
         with self.assertRaises(HTTPException):

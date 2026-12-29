@@ -255,6 +255,21 @@ def render(
                 "        - security-headers",
                 f"        - project-strip-{project_id}",
                 f"      service: project-{project_id}",
+                f"    project-{project_id}-vector-deny:",
+                f"      rule: \"Path(`/{public_ref}/vector`) || PathPrefix(`/{public_ref}/vector/`)\"",
+                "      entryPoints:",
+            ]
+        )
+        lines.extend(f"        - {item}" for item in entry_points)
+        if enable_tls:
+            lines.extend(tls_block)
+        lines.extend(
+            [
+                "      priority: 600",
+                "      middlewares:",
+                "        - hide-deny-headers",
+                "        - security-headers",
+                "      service: forbidden-service",
             ]
         )
 

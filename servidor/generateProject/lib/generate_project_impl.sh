@@ -144,11 +144,11 @@ rollback_transaction() {
   fi
 
   if [[ -n "$CREATED_SUPAVISOR_TENANT" ]]; then
-    delete_tenant_api supabase-pooler "$CREATED_SUPAVISOR_TENANT" "$GLOBAL_ANON_TOKEN" \
+    delete_tenant_api supabase-pooler "$CREATED_SUPAVISOR_TENANT" "$GLOBAL_SERVICE_ROLE_TOKEN" \
       || rollback_failed=1
   fi
   if [[ -n "$CREATED_REALTIME_TENANT" ]]; then
-    delete_tenant_api realtime-dev.supabase-realtime "$CREATED_REALTIME_TENANT" "$GLOBAL_ANON_TOKEN" \
+    delete_tenant_api realtime-dev.supabase-realtime "$CREATED_REALTIME_TENANT" "$GLOBAL_SERVICE_ROLE_TOKEN" \
       || rollback_failed=1
   fi
   if [[ -n "$CREATED_SUPAVISOR_TENANT" || -n "$CREATED_REALTIME_TENANT" ]]; then
@@ -369,6 +369,7 @@ normalize_public_base_url() {
   printf '%s://%s' "$proto" "$url"
 }
 escape_sed_replacement() { printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g'; }
+escape_regex() { printf '%s' "$1" | sed -e 's/[][\^$.*+?(){}|"]/\\&/g'; }
 
 PUBLIC_BASE_URL="$(normalize_public_base_url "$SERVER_URL" "${SERVER_PROTO:-}")"
 PROJECT_PUBLIC_URL="$PUBLIC_BASE_URL/$PROJECT_PUBLIC_REF"
@@ -388,6 +389,7 @@ template_to_file() {
     -e "s|{{jwt_secret}}|$(escape_sed_replacement "$JWT_SECRET_PROJETO")|g" \
     -e "s|{{api_gateway_token}}|$(escape_sed_replacement "$API_GATEWAY_TOKEN_PROJETO")|g" \
     -e "s|{{server_url}}|$(escape_sed_replacement "$SERVER_URL")|g" \
+    -e "s|{{server_url_regex}}|$(escape_sed_replacement "$(escape_regex "$SERVER_URL")")|g" \
     -e "s|{{public_base_url}}|$(escape_sed_replacement "$PUBLIC_BASE_URL")|g" \
     -e "s|{{project_public_url}}|$(escape_sed_replacement "$PROJECT_PUBLIC_URL")|g" \
     -e "s|{{project_auth_external_url}}|$(escape_sed_replacement "$PROJECT_AUTH_EXTERNAL_URL")|g" \
@@ -417,7 +419,7 @@ realtime_tenant() {
     '{tenant:{name:$uuid,external_id:$uuid,jwt_secret:$secret,max_concurrent_users:$max_users,extensions:[{type:"postgres_cdc_rls",settings:{db_name:$db,db_host:$host,db_user:"supabase_admin",db_password:$password,db_port:$port,region:"us-west-1",poll_interval_ms:100,poll_max_record_bytes:1048576,ssl_enforced:false,slot_name:$slot}}]}}')
   response=$(docker exec realtime-dev.supabase-realtime curl -sS -w '\n%{http_code}' \
     -X POST http://localhost:4000/api/tenants \
-    -H 'Content-Type: application/json' -H "Authorization: Bearer $GLOBAL_ANON_TOKEN" \
+    -H 'Content-Type: application/json' -H "Authorization: Bearer $GLOBAL_SERVICE_ROLE_TOKEN" \
     -d "$payload")
   http_code=$(echo "$response" | tail -n1)
   body=$(echo "$response" | head -n-1)
@@ -438,7 +440,7 @@ supavisor_tenant() {
     '{tenant:{external_id:$id,db_host:$host,db_port:$port,db_database:("_supabase_"+$id),ip_version:"auto",enforce_ssl:false,require_user:false,auth_query:"SELECT * FROM pgbouncer.get_auth($1)",default_max_clients:800,default_pool_size:$pool_size,default_parameter_status:{server_version:$version},users:[{db_user:"pgbouncer",db_password:$password,mode_type:"transaction",pool_size:$pool_size,is_manager:true}]}}')
   response=$(docker exec supabase-pooler curl -sS -w '\n%{http_code}' \
     -X PUT "http://localhost:4000/api/tenants/$PROJECT_ID" \
-    -H 'Content-Type: application/json' -H "Authorization: Bearer $GLOBAL_ANON_TOKEN" \
+    -H 'Content-Type: application/json' -H "Authorization: Bearer $GLOBAL_SERVICE_ROLE_TOKEN" \
     -d "$payload")
   http_code=$(echo "$response" | tail -n1)
   body=$(echo "$response" | head -n-1)
@@ -461,7 +463,7 @@ now_epoch=$(date +%s)
 exp=$((now_epoch + (3 * 30 * 24 * 3600)))
 ANON_TOKEN=$(generate_jwt "{\"role\":\"anon\",\"iss\":\"$PROJECT_UUID\",\"iat\":$now_epoch,\"exp\":$exp}" "$JWT_SECRET_PROJETO")
 SERVICE_TOKEN=$(generate_jwt "{\"role\":\"service_role\",\"iss\":\"$PROJECT_UUID\",\"iat\":$now_epoch,\"exp\":$exp}" "$JWT_SECRET_PROJETO")
-GLOBAL_ANON_TOKEN=$(generate_jwt "{\"role\":\"anon\",\"iss\":\"$PROJECT_UUID\",\"iat\":$now_epoch,\"exp\":$exp}" "$JWT_SECRET")
+GLOBAL_SERVICE_ROLE_TOKEN=$(generate_jwt "{\"role\":\"service_role\",\"iss\":\"supabase\",\"iat\":$now_epoch,\"exp\":$exp}" "$JWT_SECRET")
 
 FILE_SIZE_LIMIT="$(read_canonical_env_value "$SCRIPT_DIR/.envtemplate" FILE_SIZE_LIMIT)"
 ENABLE_IMAGE_TRANSFORMATION="$(read_canonical_env_value "$SCRIPT_DIR/.envtemplate" ENABLE_IMAGE_TRANSFORMATION)"

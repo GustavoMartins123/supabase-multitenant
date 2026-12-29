@@ -167,8 +167,10 @@ class KeyGenerationContractTest(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertNotIn("allow 172.50.0.0/16", nginx_template)
-        self.assertIn("allow ${PROJECT_GATEWAYS_SUBNET}", nginx_template)
+        self.assertNotIn("allow ${PROJECT_GATEWAYS_SUBNET}", nginx_template)
         self.assertIn("allow ${SUPABASE_NETWORK_SUBNET}", nginx_template)
+        self.assertIn("{{server_url_regex}}", nginx_template)
+        self.assertNotIn("{{server_url}}", nginx_template)
         self.assertIn("SUPABASE_NETWORK_SUBNET: ${SUPABASE_NETWORK_SUBNET}", compose_template)
         self.assertIn("PROJECT_GATEWAYS_SUBNET: ${PROJECT_GATEWAYS_SUBNET:-172.54.0.0/23}", compose_template)
         self.assertNotIn("POSTGRES_POOLER", compose_template)

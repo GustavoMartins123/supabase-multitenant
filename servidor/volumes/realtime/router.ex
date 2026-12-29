@@ -162,7 +162,7 @@ defmodule RealtimeWeb.Router do
     with ["Bearer " <> token] <- get_req_header(conn, "authorization"),
          token <- Regex.replace(~r/\s|\n/, URI.decode(token), ""),
          false <- token in blocklist,
-         {:ok, _claims} <- authorize_any(token, secrets) do
+         {:ok, %{"role" => "service_role"}} <- authorize_any(token, secrets) do
       conn
     else
       _ ->

@@ -86,6 +86,13 @@ class RendererTlsBehaviorTest(unittest.TestCase):
         model = yaml.safe_load(output)
         self.assertEqual(model['http']['routers']['projects-api']['tls'], {})
         self.assertEqual(model['http']['routers']['project-projeto_a']['tls'], {})
+        self.assertEqual(model['http']['routers']['project-projeto_a-vector-deny']['tls'], {})
+        self.assertEqual(model['http']['routers']['project-projeto_a-vector-deny']['entryPoints'], ['websecure'])
+        self.assertEqual(model['http']['routers']['project-projeto_a-vector-deny']['service'], 'forbidden-service')
+        self.assertGreater(
+            model['http']['routers']['project-projeto_a-vector-deny']['priority'],
+            model['http']['routers']['project-projeto_a']['priority'],
+        )
         self.assertEqual(model['tls']['certificates'], [{
             'certFile': '/certs/traefik/tls.crt',
             'keyFile': '/certs/traefik/tls.key',

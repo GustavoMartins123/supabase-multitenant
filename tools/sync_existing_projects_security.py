@@ -986,6 +986,10 @@ def render_project_compose(
     return "".join(lines)
 
 
+def escape_nginx_regex(value: str) -> str:
+    return re.sub(r'([.\\^$*+?()\[\]{}|"])', r"\\\1", value)
+
+
 def normalize_public_base_url(server_url: str, server_proto: str) -> str:
     url = server_url.strip().rstrip("/")
     if re.match(r"^https?://", url):
@@ -1009,6 +1013,7 @@ def render_project_nginx(
         missing.append("PROJECT_UUID")
     if (
         "{{server_url}}" in nginx_template_text
+        or "{{server_url_regex}}" in nginx_template_text
         or "{{public_base_url}}" in nginx_template_text
         or "{{project_public_url}}" in nginx_template_text
     ) and not server_url:
@@ -1036,6 +1041,7 @@ def render_project_nginx(
         "{{project_uuid}}": project_uuid,
         "{{project_public_ref}}": project_public_ref,
         "{{server_url}}": server_url,
+        "{{server_url_regex}}": escape_nginx_regex(server_url),
         "{{project_public_url}}": f"{public_base_url}/{public_ref_or_slug}" if public_base_url else "",
         "{{public_base_url}}": public_base_url,
         "{{docker_subnet}}": docker_subnet,

@@ -153,6 +153,7 @@ async def seed():
         "{{project_uuid}}": first["id"],
         "{{project_public_ref}}": first["ref"],
         "{{server_url}}": "example.test",
+        "{{server_url_regex}}": r"example\.test",
         "${ANON_KEY_PROJETO}": "synthetic-anon-jwt",
         "${SERVICE_ROLE_KEY_PROJETO}": "synthetic-service-jwt",
         "${API_GATEWAY_TOKEN_PROJETO}": first["gateway"],
@@ -184,6 +185,11 @@ async def seed():
     import yaml
 
     routes = yaml.safe_load(render(root, projects))
+    vector_deny = routes["http"]["routers"].pop("project-alpha-vector-deny")
+    assert vector_deny["service"] == "forbidden-service"
+    assert vector_deny["priority"] == 600
+    for name in [n for n in routes["http"]["routers"] if n.endswith("-vector-deny")]:
+        routes["http"]["routers"].pop(name)
     # The fixture isolates admission, not the independent scanner/catch-all middlewares.
     for name, router in routes["http"]["routers"].items():
         router["middlewares"] = [
@@ -511,7 +517,6 @@ async def check():
             ("/storage/v1/object/a/b", "GET", {}),
             ("/functions/v1/hello", "GET", {}),
             ("/storage/v1/vector/ListVectorBuckets", "POST", {}),
-            ("/vector/ListVectorBuckets", "POST", vector_sigv4_headers),
         ):
             r = await request(
                 path,
@@ -531,14 +536,14 @@ async def check():
             if extra_headers:
                 assert seen["authorization"] == vector_sigv4_headers["Authorization"], (path, seen)
         for bad_path, bad_method, bad_status in (
-            ("/vector/ListVectorBuckets", "GET", 405),
+            ("/vector/ListVectorBuckets", "GET", 403),
             ("/vector/ListVectorBuckets", "POST", 403),
             ("/storage/v1/vector/ListVectorBuckets", "GET", 405),
         ):
             r = await client.request(
                 bad_method,
                 "http://edge:8080/" + p["ref"] + bad_path,
-                headers={"apikey": slot["key"], "X-Forwarded-For": "8.8.8.8"},
+                headers={"apikey": slot["key"], "X-Forwarded-For": "8.8.8.8", **vector_sigv4_headers},
             )
             assert r.status_code == bad_status, (bad_path, bad_method, bad_status, r.status_code)
         await request("/rest/v1/table", method="POST", json={"v": 1})

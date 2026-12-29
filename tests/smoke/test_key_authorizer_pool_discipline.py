@@ -361,6 +361,36 @@ class PoolDisciplineTests(unittest.IsolatedAsyncioTestCase):
                 await self.engine._call_geographic([restricted], "203.0.113.5", [compiled])
             self.assertIsNone(admission._current_networks.get())
 
+    async def test_admit_and_authorize_reject_double_slash_rest_root(self):
+        for suffix in ("/rest/v1//", "/rest/v1///", "/rest/v1/%2f", "/rest/v1/%2F"):
+            uri = "/" + PUBLIC_REF + suffix
+            payload = {
+                **self.body().model_dump(),
+                "uri": uri,
+            }
+            with self.subTest(endpoint="admit", suffix=suffix):
+                response = await self.client.post(
+                    "/v1/admit", json=payload, headers={"x-admission-secret": SECRET}
+                )
+                self.assertEqual(response.status_code, 400, response.text)
+            with self.subTest(endpoint="authorize", suffix=suffix):
+                response = await self.client.get(
+                    "/v1/authorize",
+                    headers={
+                        "x-gateway-admission": "a" * 43,
+                        "x-project-ref": payload["project_ref"],
+                        "x-project-gateway-token": payload["gateway_token"],
+                        "x-admission-uri": uri,
+                        "x-admission-method": payload["method"],
+                        "x-api-key-header": payload["api_key"],
+                        "x-original-authorization": "",
+                        "x-gateway-request-uri": suffix,
+                        "x-gateway-request-method": payload["method"],
+                        "x-target-service": "rest",
+                    },
+                )
+                self.assertEqual(response.status_code, 400, response.text)
+
 
 if __name__ == "__main__":
     unittest.main()

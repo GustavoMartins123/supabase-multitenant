@@ -88,6 +88,11 @@ class FileProviderRendererTests(unittest.TestCase):
             fixture_root.rmdir()
 
         self.assertIn("project-meu_projeto:", result)
+        self.assertIn("project-meu_projeto-vector-deny:", result)
+        deny_router = result.split("    project-meu_projeto-vector-deny:", 1)[1].split("\n  middlewares:\n", 1)[0]
+        self.assertIn('rule: "Path(`/abcdefghijklmnopqrst/vector`) || PathPrefix(`/abcdefghijklmnopqrst/vector/`)"', deny_router)
+        self.assertIn("priority: 600", deny_router)
+        self.assertIn("service: forbidden-service", deny_router)
         self.assertIn('scope: "11111111-2222-3333-4444-555555555555"', result)
         self.assertIn("http://supabase-nginx-meu_projeto:8080", result)
         self.assertIn("project-guard-meu_projeto", result)

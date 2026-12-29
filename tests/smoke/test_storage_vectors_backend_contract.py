@@ -118,6 +118,8 @@ class StorageVectorsBackendContractTests(unittest.TestCase):
             self.assertEqual(storage_block.count(header), 2)
 
         for required in (
+            "allow ${SUPABASE_NETWORK_SUBNET};",
+            "deny all;",
             "if ($request_method != POST) { return 405; }",
             'if ($uri !~ "^/vector/[A-Za-z]+$") { return 404; }',
             "if ($is_sigv4_auth != 1) { return 403; }",
@@ -125,6 +127,7 @@ class StorageVectorsBackendContractTests(unittest.TestCase):
             'proxy_set_header Forwarded "";',
         ):
             self.assertIn(required, vector_8080_block)
+        self.assertNotIn("allow ${PROJECT_GATEWAYS_SUBNET};", vector_8080_block)
 
         public_op_re = re.compile(r"^/storage/v1/vector/[A-Za-z]+$")
         internal_op_re = re.compile(r"^/vector/[A-Za-z]+$")

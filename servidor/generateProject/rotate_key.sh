@@ -284,10 +284,12 @@ PUBLIC_BASE_URL="$(normalize_public_base_url "$SERVER_URL" "${SERVER_PROTO:-}")"
 PROJECT_PUBLIC_URL="$PUBLIC_BASE_URL/$PROJECT_PUBLIC_REF"
 PROJECT_AUTH_EXTERNAL_URL="$PROJECT_PUBLIC_URL/auth/v1"
 
+escape_regex() { printf '%s' "$1" | sed -e 's/[][\^$.*+?(){}|"]/\\&/g'; }
+
 template_to_file() {
   local template="$1" outfile="$2"
   local anon_key service_role_key project_id project_uuid jwt_secret
-  local server_url public_base_url project_public_url project_auth_external_url project_root
+  local server_url server_url_regex public_base_url project_public_url project_auth_external_url project_root
 
   anon_key="$(escape_sed_replacement "$NEW_ANON")"
   service_role_key="$(escape_sed_replacement "$NEW_SERVICE")"
@@ -295,6 +297,7 @@ template_to_file() {
   project_uuid="$(escape_sed_replacement "$PROJECT_UUID")"
   jwt_secret="$(escape_sed_replacement "$JWT_SECRET_PROJETO")"
   server_url="$(escape_sed_replacement "$SERVER_URL")"
+  server_url_regex="$(escape_sed_replacement "$(escape_regex "$SERVER_URL")")"
   public_base_url="$(escape_sed_replacement "$PUBLIC_BASE_URL")"
   project_public_url="$(escape_sed_replacement "$PROJECT_PUBLIC_URL")"
   project_auth_external_url="$(escape_sed_replacement "$PROJECT_AUTH_EXTERNAL_URL")"
@@ -309,6 +312,7 @@ template_to_file() {
     -e "s|{{jwt_secret}}|$jwt_secret|g" \
     -e "s|{{api_gateway_token}}|$(escape_sed_replacement "$API_GATEWAY_TOKEN_PROJETO")|g" \
     -e "s|{{server_url}}|$server_url|g" \
+    -e "s|{{server_url_regex}}|$server_url_regex|g" \
     -e "s|{{public_base_url}}|$public_base_url|g" \
     -e "s|{{project_public_url}}|$project_public_url|g" \
     -e "s|{{project_auth_external_url}}|$project_auth_external_url|g" \

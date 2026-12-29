@@ -241,16 +241,16 @@ trap 'rollback_on_error 130' INT
 trap 'rollback_on_error 129' HUP
 
 now=$(date +%s)
-GLOBAL_ANON_TOKEN="$(backup_generate_jwt "{\"role\":\"anon\",\"iss\":\"$PROJECT_UUID\",\"iat\":$now,\"exp\":$((now + 3600))}" "$JWT_SECRET")"
+GLOBAL_SERVICE_ROLE_TOKEN="$(backup_generate_jwt "{\"role\":\"service_role\",\"iss\":\"supabase\",\"iat\":$now,\"exp\":$((now + 3600))}" "$JWT_SECRET")"
 
 echo "HOST_AGENT_PROGRESS=restore:pause_services"
 say "Parando servicos do projeto $PROJECT..."
 functions_config_withdraw "$PROJECT"
 MUTATION_STARTED=1
 backup_stop_project_containers "$PROJECT" >/dev/null
-code="$(backup_http_code realtime-dev.supabase-realtime POST "/api/tenants/$PROJECT_UUID/shutdown" "$GLOBAL_ANON_TOKEN")"
+code="$(backup_http_code realtime-dev.supabase-realtime POST "/api/tenants/$PROJECT_UUID/shutdown" "$GLOBAL_SERVICE_ROLE_TOKEN")"
 backup_accepted_code "$code" 200 202 204 404 || die "Realtime nao aceitou shutdown (HTTP $code)"
-code="$(backup_http_code supabase-pooler GET "/api/tenants/$PROJECT/terminate" "$GLOBAL_ANON_TOKEN")"
+code="$(backup_http_code supabase-pooler GET "/api/tenants/$PROJECT/terminate" "$GLOBAL_SERVICE_ROLE_TOKEN")"
 backup_accepted_code "$code" 200 204 404 || die "Supavisor nao encerrou pools (HTTP $code)"
 STORAGE_TENANT_QUIESCED=1
 storage_quiesce_tenant "$PROJECT_UUID" "$PROJECT" "$SERVICE_ROLE_KEY_PROJETO" \

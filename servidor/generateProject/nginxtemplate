@@ -195,7 +195,7 @@ http {
         auth_request_set $opaque_keyset_version $upstream_http_x_opaque_keyset_version;
 
         set $cors_origin "";
-        if ($http_origin ~* ^(https?://localhost(:\d+)?|https?://{{server_url}}(:\d+)?)$) {
+        if ($http_origin ~* "^(https?://localhost(:\d+)?|https?://{{server_url_regex}}(:\d+)?)$") {
             set $cors_origin $http_origin;
         }
 
@@ -654,12 +654,10 @@ http {
             add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, apikey, Tus-Resumable, Tus-Version, Tus-Max-Size, Tus-Extension, Upload-Length, Upload-Metadata, Upload-Offset, Upload-Concat, Upload-Defer-Length, x-upsert, X-Requested-With, x-supabase-api-version, x-amz-date, x-amz-content-sha256, x-amz-security-token, x-amz-target' always;
         }
 
-        # Endpoint SigV4 dos S3 Vectors Wrappers. O gateway fixa o tenant e
-        # ignora qualquer tentativa do cliente de escolher outro por header.
+        # Endpoint interno SigV4 dos S3 Vectors Wrappers (nunca exposto via Traefik).
         location /vector/ {
             set $opaque_target_service storage;
             auth_request /_internal/opaque-key-authorize;
-            allow ${PROJECT_GATEWAYS_SUBNET};
             allow ${SUPABASE_NETWORK_SUBNET};
             deny all;
 

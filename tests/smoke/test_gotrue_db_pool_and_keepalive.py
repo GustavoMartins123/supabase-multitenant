@@ -353,6 +353,7 @@ class GoTrueDbPoolAndKeepaliveTemplateTests(unittest.TestCase):
             .replace("{{project_uuid}}", "11111111-2222-4333-8444-555555555555")
             .replace("{{project_public_ref}}", "abcdefghijklmnopqrst")
             .replace("{{server_url}}", "api.example.test")
+            .replace("{{server_url_regex}}", r"api\.example\.test")
         )
         envsubst_values = {
             "${FILE_SIZE_LIMIT}": "524288000",

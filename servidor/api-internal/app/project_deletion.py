@@ -75,7 +75,7 @@ def _create_hs256_jwt(payload: Mapping[str, object], secret: str) -> str:
 def _build_short_lived_jwt(secret: str, issuer: str) -> str:
     now = int(time.time())
     return _create_hs256_jwt(
-        {"role": "anon", "iss": issuer, "iat": now, "exp": now + 3600},
+        {"role": "service_role", "iss": issuer, "iat": now, "exp": now + 3600},
         secret,
     )
 

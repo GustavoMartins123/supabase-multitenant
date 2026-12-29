@@ -517,6 +517,7 @@ def render_nginx_template(template: str, *, contract: str, project: str, identit
         .replace('{{project_public_url}}', f'http://localhost:8000/{project}')
         .replace('{{project_public_ref}}', public_ref)
         .replace('{{server_url}}', 'localhost')
+        .replace('{{server_url_regex}}', 'localhost')
         .replace('${EDGE_FUNCTIONS_ENABLED}', 'true')
         .replace('${GRAPHQL_ENABLED}', 'false')
         .replace('${FILE_SIZE_LIMIT}', '50m')

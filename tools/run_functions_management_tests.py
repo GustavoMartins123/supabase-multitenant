@@ -109,7 +109,7 @@ def main():
                     '-e','PGRST_DB_URI=postgres://authenticator:synthetic-rest-password@database:5432/_supabase_'+name,
                     '-e','PGRST_JWT_SECRET='+__import__('hashlib').sha256(name.encode()).hexdigest(),'-e','PGRST_DB_ANON_ROLE=anon',args.rest_image)
                 template=(ROOT/'servidor/generateProject/nginxtemplate').read_text()
-                mapping={'{{project_id}}':name,'{{project_public_ref}}':project['ref'],'{{project_uuid}}':project['id'],'{{server_url}}':'api.example.com',
+                mapping={'{{project_id}}':name,'{{project_public_ref}}':project['ref'],'{{project_uuid}}':project['id'],'{{server_url}}':'api.example.com','{{server_url_regex}}':r'api\.example\.com',
                     '${ANON_KEY_PROJETO}':project['anon_jwt'],'${SERVICE_ROLE_KEY_PROJETO}':project['service_jwt'],
                     '${API_GATEWAY_TOKEN_PROJETO}':project['gateway_token'],'${FILE_SIZE_LIMIT}':'1000000','${SUPABASE_NETWORK_SUBNET}':'172.16.0.0/12',
                     '${PROJECT_GATEWAYS_SUBNET}':'172.54.0.0/23','${PROJECT_INTERNAL_SUBNET}':'10.210.0.0/28',

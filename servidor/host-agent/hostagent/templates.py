@@ -55,6 +55,10 @@ def _ensure_project_internal_subnet(
     return subnet
 
 
+def _escape_nginx_regex(value: str) -> str:
+    return re.sub(r'([.\\^$*+?()\[\]{}|"])', r"\\\1", value)
+
+
 def _normalize_public_base_url(url: str, proto: str | None = None) -> str:
     normalized = url.rstrip("/")
     if not re.match(r"^https?://", normalized):
@@ -168,6 +172,7 @@ def _build_replacements(root: Path, project_dir: Path, project: str) -> dict[str
         "jwt_secret": project_env["JWT_SECRET_PROJETO"],
         "api_gateway_token": project_env["API_GATEWAY_TOKEN_PROJETO"],
         "server_url": server_url,
+        "server_url_regex": _escape_nginx_regex(server_url),
         "public_base_url": public_base_url,
         "project_public_url": project_public_url,
         "project_auth_external_url": f"{project_public_url}/auth/v1",

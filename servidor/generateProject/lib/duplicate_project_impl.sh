@@ -133,7 +133,7 @@ rollback() {
   if [[ "$CREATED_SUPAVISOR" -eq 1 ]]; then
     tenant_status="$(docker exec supabase-pooler curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
       "http://localhost:4000/api/tenants/$NEW_PROJECT" \
-      -H "Authorization: Bearer $GLOBAL_ANON_TOKEN")" || rollback_failed=1
+      -H "Authorization: Bearer $GLOBAL_SERVICE_ROLE_TOKEN")" || rollback_failed=1
     [[ "$tenant_status" == "200" || "$tenant_status" == "202" \
       || "$tenant_status" == "204" || "$tenant_status" == "404" ]] \
       || rollback_failed=1
@@ -141,7 +141,7 @@ rollback() {
   if [[ "$CREATED_REALTIME" -eq 1 ]]; then
     tenant_status="$(docker exec realtime-dev.supabase-realtime curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
       "http://localhost:4000/api/tenants/$PROJECT_UUID" \
-      -H "Authorization: Bearer $GLOBAL_ANON_TOKEN")" || rollback_failed=1
+      -H "Authorization: Bearer $GLOBAL_SERVICE_ROLE_TOKEN")" || rollback_failed=1
     [[ "$tenant_status" == "200" || "$tenant_status" == "202" \
       || "$tenant_status" == "204" || "$tenant_status" == "404" ]] \
       || rollback_failed=1
@@ -269,6 +269,7 @@ normalize_public_base_url() {
   printf '%s://%s' "$proto" "$url"
 }
 escape_sed_replacement() { printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g'; }
+escape_regex() { printf '%s' "$1" | sed -e 's/[][\^$.*+?(){}|"]/\\&/g'; }
 generate_jwt() {
   local payload="$1" secret="$2" header='{"alg":"HS256","typ":"JWT"}'
   local header_b64 payload_b64 signature
@@ -306,7 +307,7 @@ now_epoch=$(date +%s)
 exp=$((now_epoch + (3 * 30 * 24 * 3600)))
 ANON_TOKEN=$(generate_jwt "{\"role\":\"anon\",\"iss\":\"$PROJECT_UUID\",\"iat\":$now_epoch,\"exp\":$exp}" "$JWT_SECRET_PROJETO")
 SERVICE_TOKEN=$(generate_jwt "{\"role\":\"service_role\",\"iss\":\"$PROJECT_UUID\",\"iat\":$now_epoch,\"exp\":$exp}" "$JWT_SECRET_PROJETO")
-GLOBAL_ANON_TOKEN=$(generate_jwt "{\"role\":\"anon\",\"iss\":\"$PROJECT_UUID\",\"iat\":$now_epoch,\"exp\":$exp}" "$JWT_SECRET")
+GLOBAL_SERVICE_ROLE_TOKEN=$(generate_jwt "{\"role\":\"service_role\",\"iss\":\"supabase\",\"iat\":$now_epoch,\"exp\":$exp}" "$JWT_SECRET")
 FILE_SIZE_LIMIT="$(grep -m1 '^FILE_SIZE_LIMIT=' "$SCRIPT_DIR/.envtemplate" | cut -d= -f2-)"
 ENABLE_IMAGE_TRANSFORMATION="$(grep -m1 '^ENABLE_IMAGE_TRANSFORMATION=' "$SCRIPT_DIR/.envtemplate" | cut -d= -f2-)"
 S3_PROTOCOL_ENABLED="$(grep -m1 '^S3_PROTOCOL_ENABLED=' "$SCRIPT_DIR/.envtemplate" | cut -d= -f2-)"
@@ -327,6 +328,7 @@ template_to_file() {
     -e "s|{{jwt_secret}}|$(escape_sed_replacement "$JWT_SECRET_PROJETO")|g" \
     -e "s|{{api_gateway_token}}|$(escape_sed_replacement "$API_GATEWAY_TOKEN_PROJETO")|g" \
     -e "s|{{server_url}}|$(escape_sed_replacement "$SERVER_URL")|g" \
+    -e "s|{{server_url_regex}}|$(escape_sed_replacement "$(escape_regex "$SERVER_URL")")|g" \
     -e "s|{{public_base_url}}|$(escape_sed_replacement "$PUBLIC_BASE_URL")|g" \
     -e "s|{{project_public_url}}|$(escape_sed_replacement "$PROJECT_PUBLIC_URL")|g" \
     -e "s|{{project_auth_external_url}}|$(escape_sed_replacement "$PROJECT_AUTH_EXTERNAL_URL")|g" \
@@ -370,7 +372,7 @@ if [[ "$COPY_MODE" == "with-data" ]]; then
   done
   backup_stop_project_containers "$ORIGINAL_PROJECT" >/dev/null
   source_pool_code="$(backup_http_code supabase-pooler GET \
-    "/api/tenants/$ORIGINAL_PROJECT/terminate" "$GLOBAL_ANON_TOKEN")"
+    "/api/tenants/$ORIGINAL_PROJECT/terminate" "$GLOBAL_SERVICE_ROLE_TOKEN")"
   backup_accepted_code "$source_pool_code" 200 204 404 \
     || die "Supavisor nao encerrou pools da origem (HTTP $source_pool_code)"
   SOURCE_STORAGE_QUIESCED=1
@@ -543,7 +545,7 @@ realtime_payload=$(jq -cn \
 CREATED_REALTIME=1
 response=$(docker exec realtime-dev.supabase-realtime curl -sS -w '\n%{http_code}' \
   -X POST http://localhost:4000/api/tenants -H 'Content-Type: application/json' \
-  -H "Authorization: Bearer $GLOBAL_ANON_TOKEN" -d "$realtime_payload")
+  -H "Authorization: Bearer $GLOBAL_SERVICE_ROLE_TOKEN" -d "$realtime_payload")
 code=$(echo "$response" | tail -n1)
 [[ "$code" == "200" || "$code" == "201" ]] || die "Falha no Realtime (HTTP $code)"
 
@@ -557,7 +559,7 @@ supavisor_payload=$(jq -cn \
 CREATED_SUPAVISOR=1
 response=$(docker exec supabase-pooler curl -sS -w '\n%{http_code}' \
   -X PUT "http://localhost:4000/api/tenants/$NEW_PROJECT" -H 'Content-Type: application/json' \
-  -H "Authorization: Bearer $GLOBAL_ANON_TOKEN" -d "$supavisor_payload")
+  -H "Authorization: Bearer $GLOBAL_SERVICE_ROLE_TOKEN" -d "$supavisor_payload")
 code=$(echo "$response" | tail -n1)
 [[ "$code" == "200" || "$code" == "201" || "$code" == "204" ]] || die "Falha no Supavisor (HTTP $code)"
 

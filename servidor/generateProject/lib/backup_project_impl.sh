@@ -129,11 +129,11 @@ trap 'on_error 130' INT
 trap 'on_error 129' HUP
 
 now=$(date +%s)
-GLOBAL_ANON_TOKEN="$(backup_generate_jwt "{\"role\":\"anon\",\"iss\":\"$PROJECT_UUID\",\"iat\":$now,\"exp\":$((now + 3600))}" "$JWT_SECRET")"
+GLOBAL_SERVICE_ROLE_TOKEN="$(backup_generate_jwt "{\"role\":\"service_role\",\"iss\":\"supabase\",\"iat\":$now,\"exp\":$((now + 3600))}" "$JWT_SECRET")"
 
 say "Parando servicos do projeto $PROJECT..."
 STOPPED_CONTAINERS="$(backup_stop_project_containers "$PROJECT")"
-code="$(backup_http_code supabase-pooler GET "/api/tenants/$PROJECT/terminate" "$GLOBAL_ANON_TOKEN")"
+code="$(backup_http_code supabase-pooler GET "/api/tenants/$PROJECT/terminate" "$GLOBAL_SERVICE_ROLE_TOKEN")"
 backup_accepted_code "$code" 200 204 404 || die "Supavisor nao encerrou pools (HTTP $code)"
 STORAGE_TENANT_QUIESCED=1
 storage_quiesce_tenant "$PROJECT_UUID" "$PROJECT" "$SERVICE_ROLE_KEY_PROJETO" \

@@ -24,6 +24,7 @@ class Phase0InfraSecuritySmokeTests(unittest.TestCase):
         ):
             self.assertNotIn(removed, router)
         self.assertIn("authorize_any(token, secrets)", router)
+        self.assertIn('{:ok, %{"role" => "service_role"}} <- authorize_any(token, secrets)', router)
 
         # Deletion control-plane helper must sign Realtime admin JWT with global JWT_SECRET.
         source = (SERVER_ROOT / "api-internal/app/project_deletion.py").read_text(encoding="utf-8")
@@ -58,10 +59,12 @@ class Phase0InfraSecuritySmokeTests(unittest.TestCase):
             [
                 sys.executable,
                 "-c",
-                "import hmac, hashlib, base64; from app import project_deletion; "
+                "import base64, json, hmac, hashlib; from app import project_deletion; "
                 "tok = project_deletion.build_realtime_delete_token({'PROJECT_UUID': 'u1', 'ANON_KEY_PROJETO': 'tenant-anon'}); "
                 "assert tok != 'tenant-anon'; "
                 "h, b, sig = tok.split('.'); "
+                "claims = json.loads(base64.urlsafe_b64decode(b + '=' * (-len(b) % 4))); "
+                "assert claims['role'] == 'service_role' and claims['iss'] == 'supabase'; "
                 "exp = base64.urlsafe_b64encode(hmac.new(b'global-secret-for-realtime-admin', f'{h}.{b}'.encode(), hashlib.sha256).digest()).rstrip(b'=').decode(); "
                 "assert hmac.compare_digest(sig, exp)",
             ],
@@ -75,10 +78,14 @@ class Phase0InfraSecuritySmokeTests(unittest.TestCase):
         for rel in (
             "generateProject/lib/generate_project_impl.sh",
             "generateProject/lib/duplicate_project_impl.sh",
+            "generateProject/lib/backup_project_impl.sh",
             "generateProject/lib/restore_project_impl.sh",
         ):
             text = (SERVER_ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn('realtime-dev.supabase-realtime POST "/api/tenants/$PROJECT_UUID/shutdown" "$ANON_KEY_PROJETO"', text)
+            self.assertNotIn("GLOBAL_ANON_TOKEN", text)
+            self.assertIn("GLOBAL_SERVICE_ROLE_TOKEN", text)
+            self.assertIn(r'\"role\":\"service_role\"', text)
 
     def test_sec05_pg_net_revoked_and_imgproxy_signed_and_isolated(self) -> None:
         webhooks = (SERVER_ROOT / "volumes/db/webhooks.sql").read_text(encoding="utf-8")

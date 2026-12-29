@@ -60,11 +60,11 @@ defmodule RealtimeWeb.TenantControllerTest do
       assert json_response(conn, 404) == %{"message" => "Tenant not found"}
     end
 
-    test "accepts global jwt for an existing tenant", %{tenant: tenant} do
+    test "accepts global service_role jwt for an existing tenant", %{tenant: tenant} do
       key = Application.get_env(:realtime, :api_jwt_secret)
       jwt =
         generate_jwt_token(key, %{
-          role: "authenticated",
+          role: "service_role",
           iss: "supabase",
           exp: System.system_time(:second) + 100_000
         })
@@ -76,6 +76,27 @@ defmodule RealtimeWeb.TenantControllerTest do
         |> get(~p"/api/tenants/#{tenant.external_id}")
 
       assert json_response(conn, 200)["data"]["external_id"] == tenant.external_id
+    end
+
+    test "rejects global non-service_role jwts for an existing tenant", %{tenant: tenant} do
+      key = Application.get_env(:realtime, :api_jwt_secret)
+
+      for role <- ["anon", "authenticated"] do
+        jwt =
+          generate_jwt_token(key, %{
+            role: role,
+            iss: "supabase",
+            exp: System.system_time(:second) + 100_000
+          })
+
+        conn =
+          build_conn()
+          |> put_req_header("accept", "application/json")
+          |> put_req_header("authorization", "Bearer #{jwt}")
+          |> get(~p"/api/tenants/#{tenant.external_id}")
+
+        assert response(conn, 403) == ""
+      end
     end
 
     test "rejects tenant jwt for an existing tenant", %{conn: conn, tenant: tenant} do

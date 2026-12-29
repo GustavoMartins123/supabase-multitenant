@@ -102,7 +102,12 @@ def route(uri: str, public_ref: str | None):
         raise HTTPException(403, "Project URL mismatch")
     path = path[len(prefix) :]
     decoded = urllib.parse.unquote(path)
-    if "\\" in decoded or any(p in {".", ".."} for p in decoded.split("/")):
+    if (
+        "\\" in decoded
+        or "//" in path
+        or "//" in decoded
+        or any(p in {".", ".."} for p in decoded.split("/"))
+    ):
         raise HTTPException(400, "Non-canonical project path")
     if path == "/realtime/v1/api/broadcast":
         return "realtime", False, "", parts
