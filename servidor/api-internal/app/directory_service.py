@@ -1,6 +1,8 @@
 """Durable complete-directory reconciliation; no individual authorization writes."""
+import asyncio
 import json
 import uuid
+import weakref
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, ConfigDict
@@ -71,9 +73,30 @@ async def reconcile_directory(conn, snapshot: DirectorySnapshot, *, include_user
     return {'revision': snapshot.revision, 'users': synced}
 
 
-async def confirm_directory(pool) -> DirectorySnapshot:
+_inflight_confirms: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[int, asyncio.Task[DirectorySnapshot]]
+] = weakref.WeakKeyDictionary()
+_inflight_generation: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[int, int]
+] = weakref.WeakKeyDictionary()
+
+
+def _consume_flight_exception(task: asyncio.Task[DirectorySnapshot]) -> None:
     try:
-        snapshot = DirectorySnapshot.model_validate(await read_directory(STUDIO_CACHE_INVALIDATION_URL, PROJECTS_API_HMAC_SECRET, STUDIO_CACHE_INVALIDATION_CA_FILE or None))
+        task.exception()
+    except (asyncio.CancelledError, Exception):
+        pass
+
+
+async def _confirm_directory_once(pool) -> DirectorySnapshot:
+    try:
+        snapshot = DirectorySnapshot.model_validate(
+            await read_directory(
+                STUDIO_CACHE_INVALIDATION_URL,
+                PROJECTS_API_HMAC_SECRET,
+                STUDIO_CACHE_INVALIDATION_CA_FILE or None,
+            )
+        )
     except (DirectoryUnavailable, ValueError) as exc:
         raise HTTPException(503, 'Canonical user directory unavailable') from exc
     async with pool.acquire() as conn:
@@ -84,4 +107,40 @@ async def confirm_directory(pool) -> DirectorySnapshot:
             return snapshot
         async with conn.transaction():
             await reconcile_directory(conn, snapshot, include_users=False)
+    return snapshot
+
+
+async def _run_directory_flight(pool, *, after_generation: int | None = None) -> tuple[DirectorySnapshot, bool, int]:
+    loop = asyncio.get_running_loop()
+    flights = _inflight_confirms.setdefault(loop, {})
+    generations = _inflight_generation.setdefault(loop, {})
+    pool_key = id(pool)
+    current_task = flights.get(pool_key)
+    current_gen = generations.get(pool_key, 0)
+    is_leader = False
+    if current_task is None or current_task.done() or (
+        after_generation is not None and current_gen <= after_generation
+    ):
+        generation = current_gen + 1
+        generations[pool_key] = generation
+        task = loop.create_task(_confirm_directory_once(pool))
+        task.add_done_callback(_consume_flight_exception)
+        flights[pool_key] = task
+
+        def _cleanup(finished: asyncio.Task[DirectorySnapshot]) -> None:
+            if flights.get(pool_key) is finished:
+                flights.pop(pool_key, None)
+
+        task.add_done_callback(_cleanup)
+        current_task = task
+        current_gen = generation
+        is_leader = True
+    snapshot = await asyncio.shield(current_task)
+    return snapshot, is_leader, current_gen
+
+
+async def confirm_directory(pool, *, expected_revision: str | None = None) -> DirectorySnapshot:
+    snapshot, is_leader, generation = await _run_directory_flight(pool)
+    if not is_leader and expected_revision is not None and snapshot.revision != expected_revision:
+        snapshot, _, _ = await _run_directory_flight(pool, after_generation=generation)
     return snapshot

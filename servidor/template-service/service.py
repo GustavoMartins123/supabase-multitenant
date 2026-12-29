@@ -106,12 +106,91 @@ def migration_signature(secret, scope, kind, version, body):
     return hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdigest()
 
 
+def _default_engine_concurrency() -> int:
+    raw = os.getenv("MAILER_ENGINE_CONCURRENCY", "").strip()
+    if raw:
+        value = int(raw)
+        if value <= 0:
+            raise RuntimeError("MAILER_ENGINE_CONCURRENCY must be positive")
+        return value
+    return max(1, os.cpu_count() or 1)
+
+
+def _env_positive_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    value = float(raw)
+    if not 0 < value < float("inf"):
+        raise RuntimeError(f"{name} must be a finite positive number")
+    return value
+
+
+def _read_int_file(path: str) -> int | None:
+    try:
+        raw = Path(path).read_text(encoding="ascii").strip()
+    except OSError:
+        return None
+    if not raw or raw == "max":
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+def _memory_pressure_requires_eviction(incoming_bytes: int) -> bool:
+    current = _read_int_file("/sys/fs/cgroup/memory.current")
+    if current is not None:
+        high = _read_int_file("/sys/fs/cgroup/memory.high")
+        if high is not None and current + incoming_bytes >= high:
+            return True
+        maximum = _read_int_file("/sys/fs/cgroup/memory.max")
+        if maximum is not None and current + incoming_bytes >= maximum:
+            return True
+        return False
+
+    v1_usage = _read_int_file("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+    v1_limit = _read_int_file("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+    if v1_usage is not None and v1_limit is not None and v1_limit < (1 << 60):
+        return v1_usage + incoming_bytes >= v1_limit
+
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    available_bytes = int(parts[1]) * 1024
+                    return available_bytes < incoming_bytes
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def _validate_policy_sync(body: str, approved: list[str], kind: str, *, editor_preview: bool) -> str:
+    if editor_preview:
+        body = normalize_legacy_preview(body, kind)
+    validate(body, approved, kind)
+    return body
+
+
 class Engine:
-    def __init__(self, binary=None):
+    def __init__(self, binary=None, *, concurrency: int | None = None, render_timeout: float | None = None):
         self.binary = binary or os.getenv(
             "MAILER_TEMPLATE_ENGINE", "/usr/local/bin/template-engine"
         )
-        self.slots = asyncio.Semaphore(4)
+        effective_concurrency = (
+            concurrency if concurrency is not None else _default_engine_concurrency()
+        )
+        if effective_concurrency <= 0:
+            raise ValueError("Engine concurrency must be positive")
+        self.render_timeout = (
+            render_timeout
+            if render_timeout is not None
+            else _env_positive_float("MAILER_ENGINE_TIMEOUT_SECONDS", 10.0)
+        )
+        self.slots = asyncio.Semaphore(effective_concurrency)
 
     async def run(self, *args, payload=None):
         async with self.slots:
@@ -129,7 +208,7 @@ class Engine:
                         if payload is not None
                         else None
                     ),
-                    timeout=5,
+                    timeout=self.render_timeout,
                 )
             except BaseException:
                 if process.returncode is None:
@@ -154,20 +233,21 @@ class Engine:
             raise HTTPException(422, "O HTML deve ser UTF-8") from None
         if not 0 < size <= MAX_BODY:
             raise HTTPException(422, "O HTML deve conter entre 1 byte e 1 MB")
-        if enforce_policy:
-            if editor_preview:
-                body = normalize_legacy_preview(body, kind)
-            try:
-                validate(body, approved or [], kind)
-            except (PolicyError, ValueError) as exc:
-                raise HTTPException(422, str(exc)) from None
         try:
-            return (
-                await asyncio.wait_for(
-                    self.run(payload={"kind": kind, "body": body}), 10
-                )
-            )["html"]
-        except asyncio.TimeoutError:
+            async with asyncio.timeout(self.render_timeout):
+                if enforce_policy:
+                    try:
+                        body = await asyncio.to_thread(
+                            _validate_policy_sync,
+                            body,
+                            approved or [],
+                            kind,
+                            editor_preview=editor_preview,
+                        )
+                    except (PolicyError, ValueError) as exc:
+                        raise HTTPException(422, str(exc)) from None
+                return (await self.run(payload={"kind": kind, "body": body}))["html"]
+        except TimeoutError:
             raise HTTPException(
                 422, "O template excedeu o tempo de renderização"
             ) from None
@@ -185,11 +265,17 @@ class Templates:
         secret,
         *,
         ttl=60,
-        capacity=1024,
-        max_cache_bytes=16 * 1024 * 1024,
+        capacity: int | None = None,
+        max_cache_bytes: int | None = None,
+        resolve_timeout: float | None = None,
         admin_secret=None,
         publish_secret=None,
+        memory_pressure_fn=_memory_pressure_requires_eviction,
     ):
+        if capacity is not None and capacity <= 0:
+            raise ValueError("Cache capacity must be positive when set")
+        if max_cache_bytes is not None and max_cache_bytes <= 0:
+            raise ValueError("Cache max_cache_bytes must be positive when set")
         self.pool, self.defaults, self.engine, self.secret = (
             pool,
             defaults,
@@ -199,49 +285,81 @@ class Templates:
         self.admin_secret = admin_secret or secret
         self.publish_secret = publish_secret or secret
         self.ttl, self.capacity = ttl, capacity
+        self.resolve_timeout = (
+            resolve_timeout
+            if resolve_timeout is not None
+            else _env_positive_float("MAILER_RESOLVE_TIMEOUT_SECONDS", 10.0)
+        )
         self.cache = OrderedDict()
         self.requests = OrderedDict()
         self.cache_bytes = 0
         self.max_cache_bytes = max_cache_bytes
+        self._memory_pressure_fn = memory_pressure_fn
         self._last_grant_purge_at = 0.0
+
+    def _prune_expired_requests(self, now: float) -> None:
+        while self.requests:
+            first_key, (first_started, _first_count) = next(iter(self.requests.items()))
+            if now - first_started < 60:
+                break
+            self.requests.pop(first_key, None)
+
+    def _prune_expired_cache(self, now: float) -> None:
+        for key in [k for k, entry in self.cache.items() if entry[0] <= now]:
+            self.cache_pop(key)
 
     def throttle(self, tenant, actor, operation):
         key = (tenant, actor, operation)
         now = time.monotonic()
-        started, count = self.requests.get(key, (now, 0))
-        if now - started >= 60:
+        self._prune_expired_requests(now)
+        existing = self.requests.get(key)
+        if existing is None or now - existing[0] >= 60:
             started, count = now, 0
+            self.requests[key] = (started, 1)
+            self.requests.move_to_end(key)
+            return
+        started, count = existing
         limit = 30 if operation == "preview" else 12
         if count >= limit:
             raise HTTPException(429, "Muitas alterações; aguarde um minuto")
+        # Keep insertion order anchored to window start so expiry pruning is O(1).
         self.requests[key] = (started, count + 1)
-        self.requests.move_to_end(key)
-        while len(self.requests) > 4096:
-            self.requests.popitem(last=False)
 
     def cache_pop(self, key):
         previous = self.cache.pop(key, None)
         if previous is not None:
             self.cache_bytes -= sys.getsizeof(previous[1])
 
-    def cache_put(self, key, body, source):
+    def cache_put(self, key, body, source, *, ttl: float | None = None):
+        now = time.monotonic()
+        effective_ttl = self.ttl if ttl is None else ttl
         self.cache_pop(key)
-        self.cache[key] = (time.monotonic() + self.ttl, body, source)
-        self.cache_bytes += sys.getsizeof(body)
-        self.cache.move_to_end(key)
-        while (
-            len(self.cache) > self.capacity or self.cache_bytes > self.max_cache_bytes
+        self._prune_expired_cache(now)
+        entry_bytes = sys.getsizeof(body)
+        while self.cache and (
+            (self.capacity is not None and len(self.cache) >= self.capacity)
+            or (
+                self.max_cache_bytes is not None
+                and self.cache_bytes + entry_bytes > self.max_cache_bytes
+            )
+            or (self.max_cache_bytes is None and self._memory_pressure_fn(entry_bytes))
         ):
             self.cache_pop(next(iter(self.cache)))
+        self.cache[key] = (now + effective_ttl, body, source)
+        self.cache_bytes += entry_bytes
+        self.cache.move_to_end(key)
 
     async def resolve(self, tenant, kind):
         key = (tenant, kind)
+        now = time.monotonic()
         cached = self.cache.get(key)
-        if cached and cached[0] > time.monotonic():
+        if cached and cached[0] > now:
             self.cache.move_to_end(key)
             return cached[1], cached[2]
+        if cached and cached[0] <= now:
+            self.cache_pop(key)
         try:
-            async with asyncio.timeout(2):
+            async with asyncio.timeout(self.resolve_timeout):
                 async with self.pool.acquire() as conn:
                     row = await conn.fetchrow(
                         """SELECT t.body, t.allowed_origins, t.policy_version, t.published_version,
@@ -253,39 +371,39 @@ class Templates:
                         uuid.UUID(tenant),
                         kind,
                     )
-            if row is None:
-                self.cache_pop(key)
-                raise HTTPException(404, "Projeto desconhecido")
-            body = row["body"]
-            if body is not None and row["policy_version"] != POLICY_VERSION:
-                raise HTTPException(422, "Política de publicação desatualizada")
-            source = "override" if body is not None else "default"
-            if body is not None:
-                if row["migration_signature"]:
+                if row is None:
+                    self.cache_pop(key)
+                    raise HTTPException(404, "Projeto desconhecido")
+                body = row["body"]
+                if body is not None and row["policy_version"] != POLICY_VERSION:
+                    raise HTTPException(422, "Política de publicação desatualizada")
+                source = "override" if body is not None else "default"
+                if body is not None:
+                    if row["migration_signature"]:
+                        await self.check_migration(
+                            tenant,
+                            kind,
+                            body,
+                            row["published_version"],
+                            row["migration_signature"],
+                            cached,
+                        )
+                    elif cached is None or cached[1] != body:
+                        await self.engine.preview(
+                            kind, body, decode_origins(row["allowed_origins"])
+                        )
+                elif row["default_body"] is not None:
+                    body = row["default_body"]
                     await self.check_migration(
-                        tenant,
+                        "platform",
                         kind,
                         body,
-                        row["published_version"],
-                        row["migration_signature"],
+                        row["default_version"],
+                        row["default_signature"],
                         cached,
                     )
-                elif cached is None or cached[1] != body:
-                    await self.engine.preview(
-                        kind, body, decode_origins(row["allowed_origins"])
-                    )
-            elif row["default_body"] is not None:
-                body = row["default_body"]
-                await self.check_migration(
-                    "platform",
-                    kind,
-                    body,
-                    row["default_version"],
-                    row["default_signature"],
-                    cached,
-                )
-            else:
-                body = self.defaults[kind]
+                else:
+                    body = self.defaults[kind]
             # An administrator may have saved while the database read or Go
             # validation was in flight. Never overwrite that newer cache entry.
             latest = self.cache.get(key)
@@ -302,10 +420,8 @@ class Templates:
             LOGGER.warning("Mailer database unavailable; serving fallback")
         cached = self.cache.get(key) or cached
         if cached:
-            self.cache_put(key, cached[1], "last_good")
             # Retry the database shortly; do not extend stale data by a minute.
-            if key in self.cache:
-                self.cache[key] = (time.monotonic() + 5, cached[1], "last_good")
+            self.cache_put(key, cached[1], "last_good", ttl=5)
             return cached[1], "last_good"
         return self.defaults[kind], "default"
 

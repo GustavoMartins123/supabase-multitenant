@@ -102,6 +102,38 @@ def internal_hmac_signature(
     ).hexdigest()
 
 
+def verify_internal_hmac_digest(
+    secret: str,
+    *,
+    service: str,
+    method: str,
+    target: str,
+    body_hash: str,
+    timestamp: int,
+    nonce: str,
+    signature: str,
+    version: str = INTERNAL_HMAC_VERSION,
+) -> bool:
+    try:
+        canonical = canonical_internal_request(
+            service=service,
+            method=method,
+            target=target,
+            timestamp=timestamp,
+            nonce=nonce,
+            body_hash=body_hash,
+            version=version,
+        )
+    except ValueError:
+        return False
+    expected = hmac.new(
+        secret.encode("utf-8"),
+        canonical.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
 def verify_internal_hmac_signature(
     secret: str,
     *,
@@ -114,20 +146,17 @@ def verify_internal_hmac_signature(
     signature: str,
     version: str = INTERNAL_HMAC_VERSION,
 ) -> bool:
-    try:
-        expected = internal_hmac_signature(
-            secret,
-            service=service,
-            method=method,
-            target=target,
-            body=body,
-            timestamp=timestamp,
-            nonce=nonce,
-            version=version,
-        )
-    except ValueError:
-        return False
-    return hmac.compare_digest(expected, signature)
+    return verify_internal_hmac_digest(
+        secret,
+        service=service,
+        method=method,
+        target=target,
+        body_hash=_body_hash(body),
+        timestamp=timestamp,
+        nonce=nonce,
+        signature=signature,
+        version=version,
+    )
 
 
 def build_internal_hmac_headers(

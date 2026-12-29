@@ -12,6 +12,7 @@ from __future__ import annotations
 import uuid
 import asyncio
 from typing import Any
+import weakref
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
@@ -91,6 +92,35 @@ class JobWatchResponse(BaseModel):
     cursor: str
 
 
+_watch_flights: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[tuple[Any, ...], asyncio.Task[Any]]
+] = weakref.WeakKeyDictionary()
+
+
+def _consume_watch_exception(task: asyncio.Task[Any]) -> None:
+    try:
+        task.exception()
+    except (asyncio.CancelledError, Exception):
+        pass
+
+
+async def _coalesce_watch_call(key: tuple[Any, ...], factory) -> Any:
+    loop = asyncio.get_running_loop()
+    flights = _watch_flights.setdefault(loop, {})
+    task = flights.get(key)
+    if task is None or task.done():
+        task = loop.create_task(factory())
+        task.add_done_callback(_consume_watch_exception)
+        flights[key] = task
+
+        def _cleanup(finished: asyncio.Task[Any]) -> None:
+            if flights.get(key) is finished:
+                flights.pop(key, None)
+
+        task.add_done_callback(_cleanup)
+    return await asyncio.shield(task)
+
+
 @router.get("/api/jobs/watch", response_model=JobWatchResponse)
 async def watch_jobs(
     request: Request,
@@ -100,13 +130,29 @@ async def watch_jobs(
     pool=Depends(get_pool),
 ):
     signed_id, claims = resolve_user_claims_from_hmac_token(request)
+    watched_key = tuple(sorted(job_id))
+    claims_rev = claims.get("directory_revision")
+    login_session = str(claims.get("login_session") or "")
     deadline = asyncio.get_running_loop().time() + WATCH_TIMEOUT_SECONDS
     response.headers["Cache-Control"] = "no-store"
     while True:
         job_change_hub.ensure_ready()
         version = job_change_hub.version
-        auth_user = await resolve_current_user(pool, signed_id, claims)
-        snapshot = await job_snapshot(pool, auth_user, job_id)
+        auth_user = await _coalesce_watch_call(
+            ("user", id(pool), version, signed_id, claims_rev, login_session),
+            lambda: resolve_current_user(pool, signed_id, claims),
+        )
+        snapshot = await _coalesce_watch_call(
+            (
+                "snapshot",
+                id(pool),
+                version,
+                auth_user["db_user_id"],
+                auth_user["is_global_admin"],
+                watched_key,
+            ),
+            lambda: job_snapshot(pool, auth_user, job_id),
+        )
         remaining = deadline - asyncio.get_running_loop().time()
         if snapshot["cursor"] != cursor or remaining <= 0:
             return snapshot

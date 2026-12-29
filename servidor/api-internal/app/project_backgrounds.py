@@ -802,6 +802,16 @@ async def _delete_project_impl(
         errors.append(f"metadata global: {exc}")
 
     await report(70, "drop_database", "Removendo slots e database...")
+    from app.tenant_pools import tenant_pools
+    try:
+        await tenant_pools.invalidate(tenant_uuid)
+    except Exception as exc:
+        logger.warning("Failed to invalidate tenant pool for %s: %s", project_name, exc)
+    try:
+        from app.main import _reader_pools
+        await _reader_pools.invalidate(db_name)
+    except Exception as exc:
+        logger.warning("Failed to invalidate reader pool for %s: %s", project_name, exc)
     try:
         async with global_admin_connection() as conn:
             await drain_database_connections(conn, db_name)
@@ -871,6 +881,15 @@ async def _delete_project_impl(
                 project_name,
                 exc,
             )
+    try:
+        await tenant_pools.invalidate(tenant_uuid)
+    except Exception as exc:
+        logger.warning("Failed to invalidate tenant pool for %s after deletion: %s", project_name, exc)
+    try:
+        from app.main import _reader_pools
+        await _reader_pools.invalidate(db_name)
+    except Exception as exc:
+        logger.warning("Failed to invalidate reader pool for %s after deletion: %s", project_name, exc)
 
     await report(96, "verify_cleanup", "Verificando limpeza final...")
     async with global_admin_connection() as conn:

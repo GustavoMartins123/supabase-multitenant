@@ -643,22 +643,22 @@ async def next_wakeup(conn):
     )
 
 
-async def poll_tenant(db_name, connection_slots, client=None, http_slots=None):
+async def poll_tenant(db_name, connection_slots, client=None, http_slots=None, wakeup=None):
     if client is None:
         async with http_client() as owned:
-            return await poll_tenant(db_name, connection_slots, owned, http_slots)
+            return await poll_tenant(db_name, connection_slots, owned, http_slots, wakeup)
     project_name = db_name.removeprefix("_supabase_")
     tenant_dsn = get_tenant_dsn(BASE_DSN, db_name)
-    wakeup = asyncio.Event()
-
-    def listener(connection, pid, channel, payload):
-        wakeup.set()
+    wakeup = wakeup or asyncio.Event()
 
     schema_wait = None
     while True:
         conn = None
+        delay = PUSH_IDLE_WAKEUP_SECONDS
+        yield_busy = False
         try:
-            # Rotate bounded sessions: idle tenants cannot hold every slot forever.
+            # Acquire a connection slot only for active checks and deliveries;
+            # idle tenants release both the socket and slot before waiting.
             async with connection_slots:
                 try:
                     conn = await asyncpg.connect(
@@ -671,10 +671,9 @@ async def poll_tenant(db_name, connection_slots, client=None, http_slots=None):
                     if schema_wait is not None:
                         event("SCHEMA_AVAILABLE", tenant=project_name)
                         schema_wait = None
-                    await conn.add_listener("new_push", listener)
                     deadline = time.monotonic() + PUSH_TENANT_SESSION_SECONDS
-                    while time.monotonic() < deadline:
-                        wakeup.clear()  # before query, so NOTIFY during query is retained
+                    while True:
+                        wakeup.clear()
                         rows = await claim_notifications(conn)
                         if rows:
                             for row in rows:
@@ -688,19 +687,22 @@ async def poll_tenant(db_name, connection_slots, client=None, http_slots=None):
                                         tenant=project_name,
                                         notification_id=row["id"],
                                     )
+                            if time.monotonic() >= deadline:
+                                yield_busy = True
+                                break
                             await asyncio.sleep(0)
                             continue
-                        delay = min(
-                            await next_wakeup(conn),
-                            max(0.1, deadline - time.monotonic()),
-                        )
-                        try:
-                            await asyncio.wait_for(wakeup.wait(), timeout=delay)
-                        except asyncio.TimeoutError:
-                            pass
+                        delay = await next_wakeup(conn)
+                        break
                 finally:
                     await close_connection(conn)
-            await asyncio.sleep(0)
+            if yield_busy:
+                await asyncio.sleep(0)
+                continue
+            try:
+                await asyncio.wait_for(wakeup.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                pass
         except asyncio.CancelledError:
             event("TENANT_STOPPED", tenant=project_name)
             raise

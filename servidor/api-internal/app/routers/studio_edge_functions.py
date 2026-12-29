@@ -28,7 +28,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from app import edge_bundler, edge_function_store as store, edge_functions
-from app.database import get_pool
+from app.database import advisory_lock_session, get_pool
 from app.dependencies import (
     ensure_project_admin_access,
     ensure_project_member_access,
@@ -414,13 +414,15 @@ async def management_context(ref, request, response, pool, *, allow_query: bool 
         if require_admin:
             await ensure_project_admin_access(conn, project_id=project['id'], auth_user=user)
     locked_project = (project['id'], project['name'], project['tenant_uuid'])
-    async with edge_functions.configuration_lock(ROOT, project['name']):
+    async with edge_functions.configuration_lock(ROOT, project['name']) as waited:
         signed_user_id, token_claims = resolve_user_claims_from_hmac_token(request)
         if signed_user_id != user['db_user_id']:
             raise HTTPException(403, 'User identity changed while waiting; reload before continuing')
-        snapshot = await confirm_directory(pool)
-        if token_claims.get('directory_revision') != snapshot.revision:
-            raise HTTPException(403, 'User token does not match the canonical directory')
+        if waited is not False:
+            expected_revision = token_claims.get('directory_revision')
+            snapshot = await confirm_directory(pool, expected_revision=expected_revision)
+            if expected_revision != snapshot.revision:
+                raise HTTPException(403, 'User token does not match the canonical directory')
         async with pool.acquire() as conn:
             user_row = await conn.fetchrow(
                 """
@@ -465,7 +467,7 @@ async def management_context(ref, request, response, pool, *, allow_query: bool 
             try:
                 yield conn, project, user['db_user_id'], await configuration(conn, project['id'])
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, UnicodeError) as error:
-                edge_functions.withdraw(ROOT, project['name'])
+                await asyncio.to_thread(lambda: edge_functions.withdraw(ROOT, project['name']))
                 raise HTTPException(503, 'Function storage or project configuration failed integrity validation') from error
 
 
@@ -1037,19 +1039,28 @@ async def _recent_429_count(conn, project_id, runtime_logs: list[dict] | None = 
     return max(int(db_hits or 0), int(evt_hits or 0)) + runtime_hits
 
 
+async def _load_async(project):
+    return await asyncio.to_thread(load, project)
+
+
+async def _detail_async(project, state, slug, enabled, *, verify_jwt: bool = True, quotas: dict[str, int] | None = None):
+    return await asyncio.to_thread(detail, project, state, slug, enabled, verify_jwt=verify_jwt, quotas=quotas)
+
+
 async def _build_quota_report(conn, project: dict, state: dict, quotas: dict[str, int], raw_quotas: dict[str, int]) -> dict:
     secrets = await load_project_secrets(conn, project, tolerate=True)
     secrets_total_bytes = sum(len(k.encode('utf-8')) + len(v.encode('utf-8')) for k, v in secrets.items())
     runtime_logs: list[dict] = []
     try:
-        creds = canonical_projection_credentials(project)
+        creds = await asyncio.to_thread(canonical_projection_credentials, project)
         merged = await _fetch_merged_logs(conn, project, creds, secrets, function_name=None, level='warn', limit=200)
         runtime_logs = [entry for entry in merged.get('logs', []) if entry.get('source') == 'worker' and entry.get('status') == 429]
     except Exception:
         runtime_logs = []
     await _ingest_runtime_429_events(conn, project['id'], runtime_logs)
     recent_429 = await _recent_429_count(conn, project['id'], runtime_logs=runtime_logs)
-    status = store.compute_quota_status(
+    status = await asyncio.to_thread(
+        store.compute_quota_status,
         ROOT, state, {},
         quotas=quotas,
         secrets_count=len(secrets),
@@ -1068,7 +1079,7 @@ async def _build_quota_report(conn, project: dict, state: dict, quotas: dict[str
 async def prepare(conn, project, state, config, *, secrets_override: dict[str, str] | None = None,
                   configs_override: dict[str, bool] | None = None,
                   limits_override: dict[str, int] | None = None):
-    secret, public_url = canonical_environment(project)
+    secret, public_url = await asyncio.to_thread(canonical_environment, project)
     keys = await internal_keys(conn, project)
     env = {
         'SUPABASE_URL': f"http://supabase-nginx-{project['name']}:8080",
@@ -1083,7 +1094,7 @@ async def prepare(conn, project, state, config, *, secrets_override: dict[str, s
     }
     secrets = secrets_override if secrets_override is not None else await load_project_secrets(conn, project)
     configs = configs_override if configs_override is not None else await load_function_configs(conn, project['id'])
-    files = store.published_files(ROOT, project['name'], identity(project), state=state)
+    files = await asyncio.to_thread(store.published_files, ROOT, project['name'], identity(project), state=state)
     published_slugs = {path.split('/', 1)[0] for path in files}
     public_functions = sorted(slug for slug, verify in configs.items() if not verify and slug in published_slugs)
     if limits_override is not None:
@@ -1100,7 +1111,10 @@ async def prepare(conn, project, state, config, *, secrets_override: dict[str, s
         kwargs['public_functions'] = public_functions
     if runtime_limits:
         kwargs['limits'] = runtime_limits
-    return edge_functions.prepare_context(ROOT, project['name'], identity(project), secret, env, files, config['network_allowlist'], **kwargs)
+    return await asyncio.to_thread(
+        edge_functions.prepare_context,
+        ROOT, project['name'], identity(project), secret, env, files, config['network_allowlist'], **kwargs
+    )
 
 
 async def configure_project(ref, updates, request, pool):
@@ -1115,7 +1129,7 @@ async def configure_project(ref, updates, request, pool):
         }
         audit_id = await audit(conn, project, actor, 'configure')
         try:
-            state = load(project)
+            state = await _load_async(project)
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, UnicodeError):
             if desired['enabled']:
                 raise
@@ -1128,11 +1142,11 @@ async def configure_project(ref, updates, request, pool):
             updated_by=EXCLUDED.updated_by,updated_at=now()''',
             project['id'], json.dumps(current['network_allowlist']), actor)
         # Recover any committed publication before withdrawing its context.
-        edge_functions.withdraw(ROOT, project['name'])
+        await asyncio.to_thread(edge_functions.withdraw, ROOT, project['name'])
         try:
             if desired['enabled']:
                 context = await prepare(conn, project, state, desired)
-                edge_functions.activate_context(ROOT, context)
+                await asyncio.to_thread(edge_functions.activate_context, ROOT, context)
             await conn.execute('''INSERT INTO project_edge_functions(project_id,enabled,network_allowlist,updated_by)
                 VALUES($1,$2,$3::jsonb,$4) ON CONFLICT(project_id) DO UPDATE SET enabled=EXCLUDED.enabled,
                 network_allowlist=EXCLUDED.network_allowlist,updated_by=EXCLUDED.updated_by,updated_at=now()''',
@@ -1147,7 +1161,7 @@ async def configure_project(ref, updates, request, pool):
                     project['id'], actor,
                 )
         except Exception:
-            edge_functions.withdraw(ROOT, project['name'])
+            await asyncio.to_thread(edge_functions.withdraw, ROOT, project['name'])
             await outcome(conn, audit_id, 'failed')
             raise
         await outcome(conn, audit_id, 'completed')
@@ -1156,10 +1170,10 @@ async def configure_project(ref, updates, request, pool):
 @router.get('')
 async def function_list(ref: str, request: Request, response: Response, pool=Depends(get_pool)):
     async with management_context(ref, request, response, pool) as (conn, project, _, config):
-        state = load(project)
+        state = await _load_async(project)
         configs = await load_function_configs(conn, project['id'])
         quotas, _ = await load_project_quotas(conn, project['id'])
-        values = [store.item(ROOT, state, slug, {}) for slug in sorted(state['functions'])]
+        values = await asyncio.to_thread(lambda: [store.item(ROOT, state, slug, {}) for slug in sorted(state['functions'])])
         return {'enabled': config['enabled'], 'functions': [
             {**{key: item[key] for key in ('name', 'revision', 'published_revision')},
              'verify_jwt': configs.get(item['name'], True)} for item in values], 'limits': governance_limits(quotas)}
@@ -1174,7 +1188,7 @@ async def templates_list(ref: str, request: Request, response: Response, pool=De
 @router.get('/quotas')
 async def quotas_get(ref: str, request: Request, response: Response, pool=Depends(get_pool)):
     async with management_context(ref, request, response, pool) as (conn, project, _, _):
-        state = load(project)
+        state = await _load_async(project)
         quotas, raw_quotas = await load_project_quotas(conn, project['id'])
         project_snap = dict(project)
     async with pool.acquire() as conn:
@@ -1207,12 +1221,12 @@ async def quotas_update(ref: str, body: QuotasUpdateBody, request: Request, resp
 
         audit_rev = hashlib.sha256(json.dumps({'action': 'configure_quotas', 'quotas': raw_updates}, sort_keys=True).encode()).hexdigest()
         audit_id = await audit(conn, project, actor, 'configure_quotas', None, audit_rev)
-        state = load(project)
-        has_published = bool(store.published_files(ROOT, project['name'], identity(project), state=state))
+        state = await _load_async(project)
+        has_published = bool(await asyncio.to_thread(store.published_files, ROOT, project['name'], identity(project), state=state))
         runtime_limits_prev = edge_functions.runtime_limits_override(current_quotas)
         runtime_limits_next = edge_functions.runtime_limits_override(proposed_quotas)
         needs_runtime_sync = config['enabled'] and has_published and runtime_limits_prev != runtime_limits_next
-        previous = edge_functions.read_context(ROOT, project['name'], identity(project)) if needs_runtime_sync else None
+        previous = await asyncio.to_thread(edge_functions.read_context, ROOT, project['name'], identity(project)) if needs_runtime_sync else None
         proposed_config = {**config, 'quotas': proposed_quotas}
         try:
             async with conn.transaction():
@@ -1226,7 +1240,7 @@ async def quotas_update(ref: str, body: QuotasUpdateBody, request: Request, resp
                 )
                 if needs_runtime_sync:
                     context = await prepare(conn, project, state, proposed_config, limits_override=runtime_limits_next)
-                    edge_functions.activate_context(ROOT, context)
+                    await asyncio.to_thread(edge_functions.activate_context, ROOT, context)
             await _record_quota_event(
                 conn, project['id'], 'quota_updated', 'info',
                 'Project Edge Functions quotas updated' if raw_updates else 'Project Edge Functions quotas reset to defaults',
@@ -1235,9 +1249,9 @@ async def quotas_update(ref: str, body: QuotasUpdateBody, request: Request, resp
         except Exception:
             if needs_runtime_sync:
                 if previous is None:
-                    edge_functions.withdraw(ROOT, project['name'])
+                    await asyncio.to_thread(edge_functions.withdraw, ROOT, project['name'])
                 else:
-                    edge_functions.activate_context(ROOT, previous)
+                    await asyncio.to_thread(edge_functions.activate_context, ROOT, previous)
             await outcome(conn, audit_id, 'failed')
             raise
         await outcome(conn, audit_id, 'completed')
@@ -1257,7 +1271,7 @@ async def alerts_list(ref: str, request: Request, response: Response, pool=Depen
         if not limit_raw.isdigit() or not (1 <= int(limit_raw) <= 100):
             raise HTTPException(400, 'Alert limit must be between 1 and 100')
         limit = int(limit_raw)
-        state = load(project)
+        state = await _load_async(project)
         quotas, raw_quotas = await load_project_quotas(conn, project['id'])
         project_snap = dict(project)
     async with pool.acquire() as conn:
@@ -1660,8 +1674,8 @@ async def registry_delete(ref: str, registry_id: str, request: Request, response
 async def versions_gc(ref: str, request: Request, response: Response, body: GcBody | None = None, pool=Depends(get_pool)):
     min_age = body.min_age_seconds if body is not None else store.DEFAULT_ORPHAN_RETENTION_SECONDS
     async with management_context(ref, request, response, pool) as (_, project, _, _):
-        state = load(project)
-        return store.purge_orphan_versions(ROOT, state, min_age_seconds=min_age)
+        state = await _load_async(project)
+        return await asyncio.to_thread(store.purge_orphan_versions, ROOT, state, min_age_seconds=min_age)
 
 
 @router.get('/logs')
@@ -1670,7 +1684,7 @@ async def logs_list(ref: str, request: Request, response: Response, pool=Depends
         fn_filter, level_filter, limit = _parse_log_query(request, allow_function=True)
         secrets = await load_project_secrets(conn, project, tolerate=True)
         try:
-            creds = canonical_projection_credentials(project)
+            creds = await asyncio.to_thread(canonical_projection_credentials, project)
         except RuntimeError:
             creds = {'jwt_secret': '', 'public_url': '', 'anon_key': '', 'service_role_key': '', 'postgres_password': ''}
         project = dict(project)
@@ -1714,10 +1728,10 @@ async def secrets_upsert(ref: str, body: SecretsUpdateBody, request: Request, re
         audit_target = next(iter(updates)) if len(updates) == 1 else ','.join(sorted(updates))[:120]
         audit_rev = hashlib.sha256(json.dumps({'action': 'set_secret', 'names': sorted(updates)}).encode()).hexdigest()
         audit_id = await audit(conn, project, actor, 'set_secret', audit_target, audit_rev)
-        state = load(project)
-        has_published = bool(store.published_files(ROOT, project['name'], identity(project), state=state))
+        state = await _load_async(project)
+        has_published = bool(await asyncio.to_thread(store.published_files, ROOT, project['name'], identity(project), state=state))
         runtime_synced = False
-        previous = edge_functions.read_context(ROOT, project['name'], identity(project)) if config['enabled'] and has_published else None
+        previous = await asyncio.to_thread(edge_functions.read_context, ROOT, project['name'], identity(project)) if config['enabled'] and has_published else None
         try:
             async with conn.transaction():
                 for name, value in sorted(updates.items()):
@@ -1736,14 +1750,14 @@ async def secrets_upsert(ref: str, body: SecretsUpdateBody, request: Request, re
                     )
                 if config['enabled'] and has_published:
                     context = await prepare(conn, project, state, config, secrets_override=validated)
-                    edge_functions.activate_context(ROOT, context)
+                    await asyncio.to_thread(edge_functions.activate_context, ROOT, context)
                     runtime_synced = True
         except Exception:
             if config['enabled'] and has_published:
                 if previous is None:
-                    edge_functions.withdraw(ROOT, project['name'])
+                    await asyncio.to_thread(edge_functions.withdraw, ROOT, project['name'])
                 else:
-                    edge_functions.activate_context(ROOT, previous)
+                    await asyncio.to_thread(edge_functions.activate_context, ROOT, previous)
             await outcome(conn, audit_id, 'failed')
             raise
         await outcome(conn, audit_id, 'completed')
@@ -1769,10 +1783,10 @@ async def secret_delete(ref: str, secret_name: str, request: Request, response: 
         proposed_secrets = {k: v for k, v in current_secrets.items() if k != secret_name}
         audit_rev = hashlib.sha256(json.dumps({'action': 'delete_secret', 'name': secret_name}).encode()).hexdigest()
         audit_id = await audit(conn, project, actor, 'delete_secret', secret_name, audit_rev)
-        state = load(project)
-        has_published = bool(store.published_files(ROOT, project['name'], identity(project), state=state))
+        state = await _load_async(project)
+        has_published = bool(await asyncio.to_thread(store.published_files, ROOT, project['name'], identity(project), state=state))
         runtime_synced = False
-        previous = edge_functions.read_context(ROOT, project['name'], identity(project)) if config['enabled'] and has_published else None
+        previous = await asyncio.to_thread(edge_functions.read_context, ROOT, project['name'], identity(project)) if config['enabled'] and has_published else None
         try:
             async with conn.transaction():
                 removed = await conn.fetchval(
@@ -1783,14 +1797,14 @@ async def secret_delete(ref: str, secret_name: str, request: Request, response: 
                     raise HTTPException(404, 'Secret not found')
                 if config['enabled'] and has_published:
                     context = await prepare(conn, project, state, config, secrets_override=proposed_secrets)
-                    edge_functions.activate_context(ROOT, context)
+                    await asyncio.to_thread(edge_functions.activate_context, ROOT, context)
                     runtime_synced = True
         except Exception:
             if config['enabled'] and has_published:
                 if previous is None:
-                    edge_functions.withdraw(ROOT, project['name'])
+                    await asyncio.to_thread(edge_functions.withdraw, ROOT, project['name'])
                 else:
-                    edge_functions.activate_context(ROOT, previous)
+                    await asyncio.to_thread(edge_functions.activate_context, ROOT, previous)
             await outcome(conn, audit_id, 'failed')
             raise
         await outcome(conn, audit_id, 'completed')
@@ -1804,7 +1818,8 @@ async def function_get(ref: str, slug: str, request: Request, response: Response
     async with management_context(ref, request, response, pool) as (conn, project, _, config):
         configs = await load_function_configs(conn, project['id'])
         quotas, _ = await load_project_quotas(conn, project['id'])
-        return detail(project, load(project), slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
+        state = await _load_async(project)
+        return await _detail_async(project, state, slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
 
 
 def validate_slug(slug):
@@ -1825,18 +1840,21 @@ async def function_save(ref: str, slug: str, body: DraftBody, request: Request, 
             edge_bundler.validate_dependency_policy(files)
         except (ValueError, UnicodeError) as error:
             raise HTTPException(400, str(error)) from error
-        state = load(project)
-        current = store.item(ROOT, state, slug, {})
+        state = await _load_async(project)
+        current = await asyncio.to_thread(store.item, ROOT, state, slug, {})
         if body.expected_revision != (current['revision'] if current else None):
             raise HTTPException(409, 'Function draft changed; reload before saving')
         if not current and sum(1 for ptrs in state['functions'].values() if ptrs.get('draft') is not None) >= quotas['max_functions']:
             raise HTTPException(409, 'Project function limit reached')
-        revision = store.store_version(ROOT, project['name'], identity(project), slug, files,
-                                       max_files=quotas['max_files'], max_bytes=quotas['max_bytes'])
+        revision = await asyncio.to_thread(
+            store.store_version, ROOT, project['name'], identity(project), slug, files,
+            max_files=quotas['max_files'], max_bytes=quotas['max_bytes'],
+        )
         state['functions'][slug] = {'draft': revision, 'published': current['published_revision'] if current else None}
         audit_id = await audit(conn, project, actor, 'save_draft', slug, revision)
         try:
-            store.atomic_json(store.directory(ROOT, project['name'], identity(project)) / 'state.json', state)
+            state_dir = await asyncio.to_thread(store.directory, ROOT, project['name'], identity(project))
+            await asyncio.to_thread(store.atomic_json, state_dir / 'state.json', state)
             actor_label = getattr(request.state, 'edge_actor_label', None) or str(actor)
             await _record_revision_author(conn, project['id'], slug, revision, actor, actor_label, 'save_draft')
         except Exception:
@@ -1844,34 +1862,36 @@ async def function_save(ref: str, slug: str, body: DraftBody, request: Request, 
             raise
         await outcome(conn, audit_id, 'completed')
         configs = await load_function_configs(conn, project['id'])
-        return detail(project, state, slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
+        return await _detail_async(project, state, slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
 
 
 async def commit_change(conn, project, actor, config, state, proposed, slug, revision, action):
     name, tenant = project['name'], identity(project)
-    store.validate_transition(ROOT, state, proposed, action)
+    await asyncio.to_thread(store.validate_transition, ROOT, state, proposed, action)
     context = await prepare(conn, project, proposed, config) if config['enabled'] else None
-    previous = edge_functions.read_context(ROOT, name, tenant) if context else None
+    previous = await asyncio.to_thread(edge_functions.read_context, ROOT, name, tenant) if context else None
     audit_id = await audit(conn, project, actor, action, slug, revision)
     try:
         if context:
-            store.begin_publication(ROOT, state, proposed, context, action=action)
-            edge_functions.activate_context(ROOT, context)
+            await asyncio.to_thread(store.begin_publication, ROOT, state, proposed, context, action=action)
+            await asyncio.to_thread(edge_functions.activate_context, ROOT, context)
         else:
-            edge_functions.withdraw(ROOT, name)
-        store.atomic_json(store.directory(ROOT, name, tenant) / 'state.json', proposed)
+            await asyncio.to_thread(edge_functions.withdraw, ROOT, name)
+        state_dir = await asyncio.to_thread(store.directory, ROOT, name, tenant)
+        await asyncio.to_thread(store.atomic_json, state_dir / 'state.json', proposed)
     except Exception:
         if context:
             if previous is None:
-                edge_functions.withdraw(ROOT, name)
+                await asyncio.to_thread(edge_functions.withdraw, ROOT, name)
             else:
-                edge_functions.activate_context(ROOT, previous)
-            store.atomic_json(store.directory(ROOT, name, tenant) / 'state.json', state)
-            store.finish_publication(ROOT, name, tenant)
+                await asyncio.to_thread(edge_functions.activate_context, ROOT, previous)
+            state_dir = await asyncio.to_thread(store.directory, ROOT, name, tenant)
+            await asyncio.to_thread(store.atomic_json, state_dir / 'state.json', state)
+            await asyncio.to_thread(store.finish_publication, ROOT, name, tenant)
         await outcome(conn, audit_id, 'failed')
         raise
     if context:
-        store.finish_publication(ROOT, name, tenant)
+        await asyncio.to_thread(store.finish_publication, ROOT, name, tenant)
     await sync_function_config_publication(conn, project['id'], slug, action, actor)
     if action == 'delete':
         await conn.execute(
@@ -1916,27 +1936,27 @@ async def function_bundle(ref: str, slug: str, body: BundleBody, request: Reques
     files_to_bundle: list[dict] | None = None
     registries_to_bundle: list[dict] | None = None
     async with management_context(ref, request, response, pool) as (conn, project, _, config):
-        state = load(project)
+        state = await _load_async(project)
         configs = await load_function_configs(conn, project['id'])
         quotas, _ = await load_project_quotas(conn, project['id'])
-        current = detail(project, state, slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
+        current = await _detail_async(project, state, slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
         if body.revision != current['revision']:
             raise HTTPException(409, 'Function version changed; reload before bundling')
         dep_info = dependency_summary(current['files'])
-        if not dep_info['requires_bundle'] or (store.has_bundle(ROOT, state, slug, body.revision) and not body.force):
+        if not dep_info['requires_bundle'] or (await asyncio.to_thread(store.has_bundle, ROOT, state, slug, body.revision) and not body.force):
             return current
         registries_to_bundle = await load_active_registries_for_bundle(conn, project)
         files_to_bundle = copy.deepcopy(current['files'])
     eszip_bytes = await _bundle_outside_lock(files_to_bundle, registries=registries_to_bundle)
     async with management_context(ref, request, response, pool) as (conn, project, _, config):
-        state = load(project)
+        state = await _load_async(project)
         configs = await load_function_configs(conn, project['id'])
         quotas, _ = await load_project_quotas(conn, project['id'])
-        current = detail(project, state, slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
+        current = await _detail_async(project, state, slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
         if body.revision != current['revision']:
             raise HTTPException(409, 'Function version changed; reload before bundling')
-        store.write_bundle(ROOT, state, slug, body.revision, eszip_bytes)
-        return detail(project, state, slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
+        await asyncio.to_thread(store.write_bundle, ROOT, state, slug, body.revision, eszip_bytes)
+        return await _detail_async(project, state, slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
 
 
 @router.post('/{slug}/publish')
@@ -1947,15 +1967,15 @@ async def function_publish(ref: str, slug: str, body: PublishBody, request: Requ
     async with management_context(ref, request, response, pool) as (conn, project, actor, config):
         if not config['enabled']:
             raise HTTPException(409, 'Edge Functions are disabled by the project administrator')
-        state = load(project)
+        state = await _load_async(project)
         configs = await load_function_configs(conn, project['id'])
-        current = current_version(project, state, slug, True, body)
+        current = await asyncio.to_thread(current_version, project, state, slug, True, body)
         verify_jwt = configs.get(slug, True)
         if current['published_revision'] == body.revision:
             await sync_function_config_publication(conn, project['id'], slug, 'publish', actor)
             return {**current, 'verify_jwt': verify_jwt}
         dep_info = dependency_summary(current['files'])
-        if dep_info['requires_bundle'] and not store.has_bundle(ROOT, state, slug, body.revision):
+        if dep_info['requires_bundle'] and not await asyncio.to_thread(store.has_bundle, ROOT, state, slug, body.revision):
             registries_to_bundle = await load_active_registries_for_bundle(conn, project)
             files_to_bundle = copy.deepcopy(current['files'])
         else:
@@ -1963,31 +1983,31 @@ async def function_publish(ref: str, slug: str, body: PublishBody, request: Requ
             proposed['functions'][slug]['published'] = body.revision
             await commit_change(conn, project, actor, config, state, proposed, slug, body.revision, 'publish')
             quotas, _ = await load_project_quotas(conn, project['id'])
-            return detail(project, proposed, slug, True, verify_jwt=verify_jwt, quotas=quotas)
+            return await _detail_async(project, proposed, slug, True, verify_jwt=verify_jwt, quotas=quotas)
 
     eszip_bytes = await _bundle_outside_lock(files_to_bundle, registries=registries_to_bundle)
     async with management_context(ref, request, response, pool) as (conn, project, actor, config):
         if not config['enabled']:
             raise HTTPException(409, 'Edge Functions are disabled by the project administrator')
-        state = load(project)
+        state = await _load_async(project)
         configs = await load_function_configs(conn, project['id'])
-        current = current_version(project, state, slug, True, body)
+        current = await asyncio.to_thread(current_version, project, state, slug, True, body)
         verify_jwt = configs.get(slug, True)
-        store.write_bundle(ROOT, state, slug, body.revision, eszip_bytes)
+        await asyncio.to_thread(store.write_bundle, ROOT, state, slug, body.revision, eszip_bytes)
         proposed = copy.deepcopy(state)
         proposed['functions'][slug]['published'] = body.revision
         await commit_change(conn, project, actor, config, state, proposed, slug, body.revision, 'publish')
         quotas, _ = await load_project_quotas(conn, project['id'])
-        return detail(project, proposed, slug, True, verify_jwt=verify_jwt, quotas=quotas)
+        return await _detail_async(project, proposed, slug, True, verify_jwt=verify_jwt, quotas=quotas)
 
 
 @router.post('/{slug}/unpublish')
 async def function_unpublish(ref: str, slug: str, body: PublishBody, request: Request, response: Response, pool=Depends(get_pool)):
     validate_slug(slug)
     async with management_context(ref, request, response, pool) as (conn, project, actor, config):
-        state = load(project)
+        state = await _load_async(project)
         configs = await load_function_configs(conn, project['id'])
-        current = current_version(project, state, slug, config['enabled'], body)
+        current = await asyncio.to_thread(current_version, project, state, slug, config['enabled'], body)
         verify_jwt = configs.get(slug, True)
         if current['published_revision'] is None:
             await sync_function_config_publication(conn, project['id'], slug, 'unpublish', actor)
@@ -1996,21 +2016,21 @@ async def function_unpublish(ref: str, slug: str, body: PublishBody, request: Re
         proposed['functions'][slug]['published'] = None
         await commit_change(conn, project, actor, config, state, proposed, slug, current['revision'], 'unpublish')
         quotas, _ = await load_project_quotas(conn, project['id'])
-        return detail(project, proposed, slug, config['enabled'], verify_jwt=verify_jwt, quotas=quotas)
+        return await _detail_async(project, proposed, slug, config['enabled'], verify_jwt=verify_jwt, quotas=quotas)
 
 
 @router.put('/{slug}/config')
 async def function_configure(ref: str, slug: str, body: FunctionConfigBody, request: Request, response: Response, pool=Depends(get_pool)):
     validate_slug(slug)
     async with management_context(ref, request, response, pool) as (conn, project, actor, config):
-        state = load(project)
-        current = detail(project, state, slug, config['enabled'])
+        state = await _load_async(project)
+        current = await _detail_async(project, state, slug, config['enabled'])
         is_published = current['published_revision'] is not None
         configs = await load_function_configs(conn, project['id'])
         proposed_configs = {**configs, slug: bool(body.verify_jwt)}
         audit_rev = hashlib.sha256(json.dumps({'action': 'configure_function', 'slug': slug, 'verify_jwt': bool(body.verify_jwt)}).encode()).hexdigest()
         audit_id = await audit(conn, project, actor, 'configure_function', slug, audit_rev)
-        previous = edge_functions.read_context(ROOT, project['name'], identity(project)) if config['enabled'] and is_published else None
+        previous = await asyncio.to_thread(edge_functions.read_context, ROOT, project['name'], identity(project)) if config['enabled'] and is_published else None
         try:
             async with conn.transaction():
                 await conn.execute(
@@ -2022,31 +2042,31 @@ async def function_configure(ref: str, slug: str, body: FunctionConfigBody, requ
                 )
                 if config['enabled'] and is_published:
                     context = await prepare(conn, project, state, config, configs_override=proposed_configs)
-                    edge_functions.activate_context(ROOT, context)
+                    await asyncio.to_thread(edge_functions.activate_context, ROOT, context)
         except Exception:
             if config['enabled'] and is_published:
                 if previous is None:
-                    edge_functions.withdraw(ROOT, project['name'])
+                    await asyncio.to_thread(edge_functions.withdraw, ROOT, project['name'])
                 else:
-                    edge_functions.activate_context(ROOT, previous)
+                    await asyncio.to_thread(edge_functions.activate_context, ROOT, previous)
             await outcome(conn, audit_id, 'failed')
             raise
         await outcome(conn, audit_id, 'completed')
         quotas, _ = await load_project_quotas(conn, project['id'])
-        return detail(project, state, slug, config['enabled'], verify_jwt=bool(body.verify_jwt), quotas=quotas)
+        return await _detail_async(project, state, slug, config['enabled'], verify_jwt=bool(body.verify_jwt), quotas=quotas)
 
 
 @router.get('/{slug}/logs')
 async def function_logs(ref: str, slug: str, request: Request, response: Response, pool=Depends(get_pool)):
     validate_slug(slug)
     async with management_context(ref, request, response, pool, allow_query=True) as (conn, project, _, _):
-        state = load(project)
-        if store.item(ROOT, state, slug, {}) is None:
+        state = await _load_async(project)
+        if await asyncio.to_thread(store.item, ROOT, state, slug, {}) is None:
             raise HTTPException(404, 'Function not found')
         _, level_filter, limit = _parse_log_query(request, allow_function=False)
         secrets = await load_project_secrets(conn, project, tolerate=True)
         try:
-            creds = canonical_projection_credentials(project)
+            creds = await asyncio.to_thread(canonical_projection_credentials, project)
         except RuntimeError:
             creds = {'jwt_secret': '', 'public_url': '', 'anon_key': '', 'service_role_key': '', 'postgres_password': ''}
         project = dict(project)
@@ -2170,15 +2190,15 @@ async def function_invoke(ref: str, slug: str, body: InvokeBody, request: Reques
     async with management_context(ref, request, response, pool) as (conn, project, actor, config):
         if not config['enabled']:
             raise HTTPException(409, 'Edge Functions are disabled by the project administrator')
-        state = load(project)
-        current = store.item(ROOT, state, slug, {})
+        state = await _load_async(project)
+        current = await asyncio.to_thread(store.item, ROOT, state, slug, {})
         if current is None:
             raise HTTPException(404, 'Function not found')
         published_rev = current['published_revision']
         if published_rev is None:
             raise HTTPException(409, 'Function has no published revision; publish it before invoking')
         draft_rev = current['revision']
-        creds = canonical_projection_credentials(project)
+        creds = await asyncio.to_thread(canonical_projection_credentials, project)
         keys = await internal_keys(conn, project)
         secrets = await load_project_secrets(conn, project, tolerate=True)
         sensitive = _collect_sensitive_values(project, creds, secrets)
@@ -2222,13 +2242,14 @@ async def function_invoke(ref: str, slug: str, body: InvokeBody, request: Reques
 async def function_versions(ref: str, slug: str, request: Request, response: Response, pool=Depends(get_pool)):
     validate_slug(slug)
     async with management_context(ref, request, response, pool) as (conn, project, _, _):
-        state = load(project)
-        current = store.item(ROOT, state, slug, {})
+        state = await _load_async(project)
+        current = await asyncio.to_thread(store.item, ROOT, state, slug, {})
         if current is None:
             raise HTTPException(404, 'Function not found')
         authors = await _load_revision_authors(conn, project['id'], slug)
+        raw_versions = await asyncio.to_thread(store.list_versions, ROOT, state, slug)
         versions = []
-        for entry in store.list_versions(ROOT, state, slug):
+        for entry in raw_versions:
             meta = authors.get(entry['revision'], {})
             versions.append({
                 **entry,
@@ -2249,17 +2270,18 @@ async def function_version_detail(ref: str, slug: str, revision: str, request: R
     if not store.REVISION.fullmatch(revision):
         raise HTTPException(400, 'Invalid function revision')
     async with management_context(ref, request, response, pool) as (conn, project, _, _):
-        state = load(project)
-        current = store.item(ROOT, state, slug, {})
+        state = await _load_async(project)
+        current = await asyncio.to_thread(store.item, ROOT, state, slug, {})
         if current is None:
             raise HTTPException(404, 'Function not found')
         try:
-            files = store.read_version(ROOT, state, slug, revision)
+            files = await asyncio.to_thread(store.read_version, ROOT, state, slug, revision)
         except FileNotFoundError as error:
             raise HTTPException(404, 'Function version not found') from error
         authors = await _load_revision_authors(conn, project['id'], slug)
         meta = authors.get(revision, {})
-        version_entry = next((v for v in store.list_versions(ROOT, state, slug) if v['revision'] == revision), None)
+        raw_versions = await asyncio.to_thread(store.list_versions, ROOT, state, slug)
+        version_entry = next((v for v in raw_versions if v['revision'] == revision), None)
         return {
             'name': slug,
             'revision': revision,
@@ -2283,10 +2305,10 @@ async def function_version_diff(ref: str, slug: str, request: Request, response:
         to_sel = request.query_params.get('to') or 'draft'
         if not from_sel:
             raise HTTPException(400, "Query parameter 'from' is required")
-        state = load(project)
-        from_rev, from_files = _resolve_revision_snapshot(state, slug, from_sel)
-        to_rev, to_files = _resolve_revision_snapshot(state, slug, to_sel)
-        return store.compute_version_diff(slug, from_rev, from_files, to_rev, to_files)
+        state = await _load_async(project)
+        from_rev, from_files = await asyncio.to_thread(_resolve_revision_snapshot, state, slug, from_sel)
+        to_rev, to_files = await asyncio.to_thread(_resolve_revision_snapshot, state, slug, to_sel)
+        return await asyncio.to_thread(store.compute_version_diff, slug, from_rev, from_files, to_rev, to_files)
 
 
 @router.get('/{slug}/download')
@@ -2297,54 +2319,57 @@ async def function_download(ref: str, slug: str, request: Request, response: Res
         if unknown:
             raise HTTPException(400, f"Unsupported query parameters: {', '.join(sorted(unknown))}")
         selector = request.query_params.get('version') or 'draft'
-        state = load(project)
-        target_rev, files = _resolve_revision_snapshot(state, slug, selector)
         configs = await load_function_configs(conn, project['id'])
-        zip_bytes = _build_function_bundle_zip(slug, target_rev, files, verify_jwt=configs.get(slug, True))
-        return Response(
-            content=zip_bytes,
-            media_type='application/zip',
-            headers={
-                'Content-Disposition': f'attachment; filename="{slug}-{target_rev[:12]}.zip"',
-                'Cache-Control': 'no-store',
-                'X-Content-Type-Options': 'nosniff',
-            },
-        )
+        state = await _load_async(project)
+        target_rev, files = await asyncio.to_thread(_resolve_revision_snapshot, state, slug, selector)
+    zip_bytes = await asyncio.to_thread(
+        _build_function_bundle_zip, slug, target_rev, files, verify_jwt=configs.get(slug, True)
+    )
+    return Response(
+        content=zip_bytes,
+        media_type='application/zip',
+        headers={
+            'Content-Disposition': f'attachment; filename="{slug}-{target_rev[:12]}.zip"',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+        },
+    )
 
 
 @router.post('/{slug}/rollback')
 async def function_rollback(ref: str, slug: str, body: RollbackBody, request: Request, response: Response, pool=Depends(get_pool)):
     validate_slug(slug)
     async with management_context(ref, request, response, pool) as (conn, project, actor, config):
-        state = load(project)
-        current = store.item(ROOT, state, slug, {})
+        state = await _load_async(project)
+        current = await asyncio.to_thread(store.item, ROOT, state, slug, {})
         if current is None:
             raise HTTPException(404, 'Function not found')
         if body.expected_revision != current['revision']:
             raise HTTPException(409, 'Function draft changed; reload before rolling back')
         try:
-            store.read_version(ROOT, state, slug, body.revision)
+            await asyncio.to_thread(store.read_version, ROOT, state, slug, body.revision)
         except FileNotFoundError as error:
             raise HTTPException(404, 'Function version not found') from error
         state['functions'][slug] = {'draft': body.revision, 'published': current['published_revision']}
         audit_id = await audit(conn, project, actor, 'rollback', slug, body.revision)
         try:
-            store.atomic_json(store.directory(ROOT, project['name'], identity(project)) / 'state.json', state)
+            state_dir = await asyncio.to_thread(store.directory, ROOT, project['name'], identity(project))
+            await asyncio.to_thread(store.atomic_json, state_dir / 'state.json', state)
         except Exception:
             await outcome(conn, audit_id, 'failed')
             raise
         await outcome(conn, audit_id, 'completed')
         configs = await load_function_configs(conn, project['id'])
         quotas, _ = await load_project_quotas(conn, project['id'])
-        return detail(project, state, slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
+        return await _detail_async(project, state, slug, config['enabled'], verify_jwt=configs.get(slug, True), quotas=quotas)
 
 
 @router.delete('/{slug}')
 async def function_delete(ref: str, slug: str, body: PublishBody, request: Request, response: Response, pool=Depends(get_pool)):
     validate_slug(slug)
     async with management_context(ref, request, response, pool) as (conn, project, actor, config):
-        state = load(project)
-        current = current_version(project, state, slug, config['enabled'], body)
+        state = await _load_async(project)
+        current = await asyncio.to_thread(current_version, project, state, slug, config['enabled'], body)
         proposed = copy.deepcopy(state)
         proposed['functions'].pop(slug)
         await commit_change(conn, project, actor, config, state, proposed, slug, current['revision'], 'delete')
@@ -2601,8 +2626,8 @@ async def function_schedule_trigger(
     async with management_context(ref, request, response, pool) as (conn, project, actor, config):
         if not config['enabled']:
             raise HTTPException(409, 'Edge Functions are disabled by the project administrator')
-        state = load(project)
-        current = store.item(ROOT, state, slug, {})
+        state = await _load_async(project)
+        current = await asyncio.to_thread(store.item, ROOT, state, slug, {})
         if current is None:
             raise HTTPException(404, 'Function not found')
         published_rev = current['published_revision']
@@ -2627,7 +2652,7 @@ async def function_schedule_trigger(
                 auth_mode=sched['auth_mode'],
             )
         )
-        creds = canonical_projection_credentials(project)
+        creds = await asyncio.to_thread(canonical_projection_credentials, project)
         keys = await internal_keys(conn, project)
         secrets = await load_project_secrets(conn, project, tolerate=True)
         sensitive = _collect_sensitive_values(project, creds, secrets)
@@ -2674,121 +2699,121 @@ async def function_schedule_trigger(
     }
 
 
+def _read_published_revision_sync(project_row: dict, slug: str) -> str | None:
+    with suppress(OSError, RuntimeError, ValueError, KeyError, TypeError, UnicodeError):
+        state = store.read_state(ROOT, project_row['name'], identity(project_row))
+        current = store.item(ROOT, state, slug, {})
+        if current is not None:
+            return current['published_revision']
+    return None
+
+
 async def scan_edge_function_schedules(pool, *, now: datetime | None = None) -> int:
-    """Claim due cron-scheduled Edge Function invocations under a short advisory lock, then execute concurrently."""
+    """Claim due cron-scheduled Edge Function invocations under a dedicated advisory lock session."""
     current_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     claimed_jobs: list[dict[str, Any]] = []
-    async with pool.acquire() as lock_conn:
-        owns = await lock_conn.fetchval(
-            'SELECT pg_try_advisory_lock(hashtextextended($1, 0))',
-            _SCHEDULE_LOCK_NAME,
-        )
+    async with advisory_lock_session((_SCHEDULE_LOCK_NAME,), try_lock=True) as owns:
         if not owns:
             return 0
-        try:
-            due_rows = await lock_conn.fetch(
+        async with pool.acquire() as conn:
+            due_rows = await conn.fetch(
                 '''SELECT s.id, s.project_id, s.function_name, s.cron, s.method, s.path,
                           s.headers_json, s.body, s.auth_mode,
                           p.name AS project_name, p.public_ref, p.tenant_uuid
                    FROM project_edge_function_schedules s
                    JOIN projects p ON p.id = s.project_id
                    WHERE s.enabled = true AND s.next_run_at IS NOT NULL AND s.next_run_at <= $1
-                   ORDER BY s.next_run_at ASC
-                   LIMIT 16''',
+                   ORDER BY s.next_run_at ASC''',
                 current_now,
             )
-            for row in due_rows:
-                sched_id = row['id']
-                slug = row['function_name']
-                project_row = {
-                    'id': row['project_id'],
-                    'name': row['project_name'],
-                    'public_ref': row['public_ref'],
-                    'tenant_uuid': row['tenant_uuid'],
-                }
-                config = await configuration(lock_conn, project_row['id'])
-                published_rev: str | None = None
-                if config['enabled']:
-                    with suppress(OSError, RuntimeError, ValueError, KeyError, TypeError, UnicodeError):
-                        state = store.read_state(ROOT, project_row['name'], identity(project_row))
-                        current = store.item(ROOT, state, slug, {})
-                        if current is not None:
-                            published_rev = current['published_revision']
-                if not config['enabled'] or published_rev is None:
-                    reason = (
-                        'Auto-disabled: Edge Functions disabled'
-                        if not config['enabled']
-                        else 'Auto-disabled: function missing or unpublished'
-                    )
-                    await lock_conn.execute(
+        for row in due_rows:
+            sched_id = row['id']
+            slug = row['function_name']
+            project_row = {
+                'id': row['project_id'],
+                'name': row['project_name'],
+                'public_ref': row['public_ref'],
+                'tenant_uuid': row['tenant_uuid'],
+            }
+            async with pool.acquire() as conn:
+                config = await configuration(conn, project_row['id'])
+            published_rev: str | None = None
+            if config['enabled']:
+                published_rev = await asyncio.to_thread(_read_published_revision_sync, project_row, slug)
+            if not config['enabled'] or published_rev is None:
+                reason = (
+                    'Auto-disabled: Edge Functions disabled'
+                    if not config['enabled']
+                    else 'Auto-disabled: function missing or unpublished'
+                )
+                async with pool.acquire() as conn:
+                    await conn.execute(
                         '''UPDATE project_edge_function_schedules
                            SET enabled=false, next_run_at=NULL, last_error=$2, updated_at=now()
                            WHERE id=$1''',
                         sched_id, reason,
                     )
-                    continue
+                continue
 
-                upcoming = store.next_cron_run(row['cron'], after=current_now)
-                await lock_conn.execute(
+            upcoming = store.next_cron_run(row['cron'], after=current_now)
+            async with pool.acquire() as conn:
+                await conn.execute(
                     '''UPDATE project_edge_function_schedules
                        SET next_run_at=$2, last_run_at=$3, updated_at=now()
                        WHERE id=$1''',
                     sched_id, upcoming, current_now,
                 )
 
-                try:
-                    headers_raw = row['headers_json']
-                    headers_map = json.loads(headers_raw) if isinstance(headers_raw, str) else dict(headers_raw or {})
-                    _, _, path_with_query, v_headers, v_body = _validate_invoke_request(
-                        SimpleNamespace(
-                            method=row['method'],
-                            path=row['path'],
-                            headers=headers_map,
-                            body=row['body'] if row['body'] != '' else None,
-                            auth_mode=row['auth_mode'],
-                        )
+            try:
+                headers_raw = row['headers_json']
+                headers_map = json.loads(headers_raw) if isinstance(headers_raw, str) else dict(headers_raw or {})
+                _, _, path_with_query, v_headers, v_body = _validate_invoke_request(
+                    SimpleNamespace(
+                        method=row['method'],
+                        path=row['path'],
+                        headers=headers_map,
+                        body=row['body'] if row['body'] != '' else None,
+                        auth_mode=row['auth_mode'],
                     )
-                    creds = canonical_projection_credentials(project_row)
-                    keys = await internal_keys(lock_conn, project_row)
-                    secrets = await load_project_secrets(lock_conn, project_row, tolerate=True)
-                    sensitive = _collect_sensitive_values(project_row, creds, secrets)
-                    quotas, _ = await load_project_quotas(lock_conn, project_row['id'])
-                    timeout_ms = quotas.get('worker_timeout_ms')
-                except Exception as prep_err:
-                    await lock_conn.execute(
+                )
+                creds = await asyncio.to_thread(canonical_projection_credentials, project_row)
+                async with pool.acquire() as conn:
+                    keys = await internal_keys(conn, project_row)
+                    secrets = await load_project_secrets(conn, project_row, tolerate=True)
+                    quotas, _ = await load_project_quotas(conn, project_row['id'])
+                sensitive = _collect_sensitive_values(project_row, creds, secrets)
+                timeout_ms = quotas.get('worker_timeout_ms')
+            except Exception as prep_err:
+                async with pool.acquire() as conn:
+                    await conn.execute(
                         '''UPDATE project_edge_function_schedules
                            SET last_status=500, last_error=$2, updated_at=now()
                            WHERE id=$1''',
                         sched_id, f'Preparation failed: {str(prep_err)[:300]}',
                     )
-                    continue
+                continue
 
-                claimed_jobs.append({
-                    'sched_id': sched_id,
-                    'project_row': project_row,
-                    'creds': creds,
-                    'keys': keys,
-                    'secrets': secrets,
-                    'sensitive': sensitive,
-                    'slug': slug,
-                    'published_rev': published_rev,
-                    'method': row['method'],
-                    'auth_mode': row['auth_mode'],
-                    'path_with_query': path_with_query,
-                    'req_headers': v_headers,
-                    'req_body': v_body,
-                    'timeout_ms': timeout_ms,
-                })
-        finally:
-            await lock_conn.fetchval(
-                'SELECT pg_advisory_unlock(hashtextextended($1, 0))',
-                _SCHEDULE_LOCK_NAME,
-            )
+            claimed_jobs.append({
+                'sched_id': sched_id,
+                'project_row': project_row,
+                'creds': creds,
+                'keys': keys,
+                'secrets': secrets,
+                'sensitive': sensitive,
+                'slug': slug,
+                'published_rev': published_rev,
+                'method': row['method'],
+                'auth_mode': row['auth_mode'],
+                'path_with_query': path_with_query,
+                'req_headers': v_headers,
+                'req_body': v_body,
+                'timeout_ms': timeout_ms,
+            })
 
     if not claimed_jobs:
         return 0
 
-    sem = asyncio.Semaphore(4)
+    sem = asyncio.Semaphore(edge_functions.PLATFORM_MAX_CONCURRENT_GLOBAL)
 
     async def _run_one(item: dict[str, Any]) -> int:
         async with sem:

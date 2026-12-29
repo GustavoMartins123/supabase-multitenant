@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import urllib.parse
+import weakref
 
 import asyncpg
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 from typing import Any
 from pydantic import BaseModel, ConfigDict
 
@@ -21,6 +25,50 @@ from app.project_env_secrets import PROJECTS_ROOT
 from app.validation import validate_project_ref
 
 router = APIRouter(tags=["platform-auth"])
+_DEFAULT_ASYNC_CLIENT = httpx.AsyncClient
+_gotrue_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+_HOP_BY_HOP_RESPONSE_HEADERS = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "content-length",
+    }
+)
+
+
+def _get_gotrue_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _gotrue_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=5.0),
+            follow_redirects=False,
+            trust_env=False,
+        )
+        _gotrue_clients[loop] = client
+    return client
+
+
+async def close_platform_auth_http_clients() -> None:
+    loop = asyncio.get_running_loop()
+    client = _gotrue_clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
+
+
+async def _stream_upstream_body(upstream: httpx.Response):
+    try:
+        async for chunk in upstream.aiter_raw():
+            if chunk:
+                yield chunk
+    finally:
+        await upstream.aclose()
 
 
 class AuthUserItem(BaseModel):
@@ -146,37 +194,32 @@ async def list_project_auth_users(
     page = max(1, page)
     per_page = min(max(1, per_page), 200)
     host, port, database, user, password = _reader_connection_params(project_name)
+    from app.main import _reader_pools
+
     try:
-        reader_conn = await asyncpg.connect(
+        async with _reader_pools.connection_for_params(
+            database=database,
             host=host,
             port=port,
-            database=database,
             user=user,
             password=password,
             timeout=10,
-        )
+        ) as reader_conn:
+            total = await reader_conn.fetchval("SELECT count(*) FROM auth.users")
+            rows = await reader_conn.fetch(
+                """
+                SELECT id, email, phone, email_confirmed_at, created_at,
+                       last_sign_in_at, raw_user_meta_data, is_sso_user
+                FROM auth.users
+                ORDER BY created_at DESC
+                LIMIT $1 OFFSET $2
+                """,
+                per_page,
+                (page - 1) * per_page,
+            )
     except (OSError, asyncpg.PostgresError) as exc:
         print(f"[auth_users_list] {project_ref}: {exc}")
         raise HTTPException(502, "Falha ao ler usuarios do projeto.") from exc
-
-    try:
-        total = await reader_conn.fetchval("SELECT count(*) FROM auth.users")
-        rows = await reader_conn.fetch(
-            """
-            SELECT id, email, phone, email_confirmed_at, created_at,
-                   last_sign_in_at, raw_user_meta_data, is_sso_user
-            FROM auth.users
-            ORDER BY created_at DESC
-            LIMIT $1 OFFSET $2
-            """,
-            per_page,
-            (page - 1) * per_page,
-        )
-    except asyncpg.PostgresError as exc:
-        print(f"[auth_users_list] {project_ref}: {exc}")
-        raise HTTPException(502, "Falha ao ler usuarios do projeto.") from exc
-    finally:
-        await reader_conn.close()
 
     users = [
         {
@@ -287,25 +330,61 @@ async def proxy_project_auth_admin(
     headers["Authorization"] = f"Bearer {service_key}"
     headers["apikey"] = service_key
 
+    target_url = _gotrue_internal_url(project_name, gotrue_path)
+    query_items = list(request.query_params.multi_items())
+    if httpx.AsyncClient is not _DEFAULT_ASYNC_CLIENT:
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(30.0, connect=5.0)
+            ) as client:
+                upstream = await client.request(
+                    request.method,
+                    target_url,
+                    params=query_items,
+                    headers=headers,
+                    content=await request.body(),
+                )
+        except httpx.HTTPError as exc:
+            print(f"[auth_admin_proxy] {project_ref}: {exc}")
+            raise HTTPException(
+                502, "Falha ao acessar o GoTrue do projeto."
+            ) from exc
+        return Response(
+            content=upstream.content,
+            status_code=upstream.status_code,
+            media_type=upstream.headers.get("content-type"),
+        )
+
+    client = _get_gotrue_client()
+    has_body = request.method not in {"GET", "HEAD"} and request.headers.get("content-length") != "0"
+    upstream_req = client.build_request(
+        request.method,
+        target_url,
+        params=query_items,
+        headers=headers,
+        content=request.stream() if has_body else None,
+    )
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as client:
-            upstream = await client.request(
-                request.method,
-                _gotrue_internal_url(project_name, gotrue_path),
-                params=list(request.query_params.multi_items()),
-                headers=headers,
-                content=await request.body(),
-            )
+        upstream = await client.send(upstream_req, stream=True)
     except httpx.HTTPError as exc:
         print(f"[auth_admin_proxy] {project_ref}: {exc}")
         raise HTTPException(
             502, "Falha ao acessar o GoTrue do projeto."
         ) from exc
 
-    return Response(
-        content=upstream.content,
-        status_code=upstream.status_code,
-        media_type=upstream.headers.get("content-type"),
-    )
+    try:
+        response_headers = {
+            name: value
+            for name, value in upstream.headers.items()
+            if name.lower() not in _HOP_BY_HOP_RESPONSE_HEADERS
+        }
+        return StreamingResponse(
+            _stream_upstream_body(upstream),
+            status_code=upstream.status_code,
+            headers=response_headers,
+            media_type=upstream.headers.get("content-type"),
+            background=BackgroundTask(upstream.aclose),
+        )
+    except BaseException:
+        await upstream.aclose()
+        raise

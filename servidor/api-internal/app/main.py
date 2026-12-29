@@ -3,11 +3,14 @@ import secrets
 import uuid
 import pathlib
 import asyncpg
+import errno
 import hmac
 import hashlib
 import time
 import datetime as dt
+from collections import OrderedDict
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 import asyncio, json, re
 import urllib.parse
 import httpx
@@ -549,6 +552,7 @@ async def startup():
 async def shutdown():
     from app.routers.studio_edge_functions import close_runtime_http_clients, stop_edge_function_scheduler
     from app.routers.internal import close_internal_http_clients
+    from app.routers.platform_auth import close_platform_auth_http_clients
     from app.routers.project_insights import close_project_insights_http_clients
     await stop_edge_function_scheduler()
     await stop_automatic_opaque_key_rotation()
@@ -557,6 +561,7 @@ async def shutdown():
     await command_wait_hub.close()
     await job_change_hub.close()
     await close_runtime_http_clients()
+    await close_platform_auth_http_clients()
     await close_project_insights_http_clients()
     await close_internal_http_clients()
     await close_service_key_cache_clients()
@@ -625,56 +630,214 @@ def _extract_project_admin_apikey(request: Request) -> str:
 
 # Logs de containers: app.routers.lifecycle.
 
-class _ReaderPoolManager:
-    """Pooled platform_reader connections per project database, closed on shutdown."""
+def _is_db_pressure_error(exc: BaseException) -> bool:
+    return isinstance(exc, asyncpg.TooManyConnectionsError) or (
+        isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENFILE)
+    )
 
-    def __init__(self, *, idle_seconds: float = 60.0) -> None:
+
+@dataclass
+class _ReaderPoolEntry:
+    pool: asyncpg.Pool | None = None
+    password: str = field(default="", repr=False)
+    users: int = 0
+    touched: float = field(default_factory=time.monotonic)
+    invalidated: bool = False
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+
+
+class _ReaderPoolManager:
+    """Pooled platform_reader connections per project database with adaptive LRU/idle eviction."""
+
+    def __init__(
+        self,
+        *,
+        idle_seconds: float = 60.0,
+        max_idle_pools: int | None = None,
+        factory=asyncpg.create_pool,
+    ) -> None:
+        if idle_seconds <= 0:
+            raise ValueError("Reader pool idle_seconds must be positive")
+        if max_idle_pools is not None and max_idle_pools < 0:
+            raise ValueError("Reader pool max_idle_pools must be non-negative")
         self._idle_seconds = idle_seconds
-        self._pools: dict[tuple[str, str | None, int | None, str], tuple[asyncpg.Pool, float, asyncio.Lock]] = {}
-        self._locks: dict[tuple[str, str | None, int | None, str], asyncio.Lock] = {}
+        self._max_idle_pools = max_idle_pools
+        self._factory = factory
+        self._entries: OrderedDict[tuple[str, str | None, int | None, str], _ReaderPoolEntry] = OrderedDict()
         self._guard = asyncio.Lock()
         self._closed = False
 
-    async def _get_pool(self, key: tuple[str, str | None, int | None, str]) -> asyncpg.Pool:
-        db_name, host, port, password = key
+    async def _close_entry(self, entry: _ReaderPoolEntry) -> None:
+        pool = entry.pool
+        entry.pool = None
+        if pool is None:
+            return
+        try:
+            async with asyncio.timeout(5):
+                await pool.close()
+        except BaseException as exc:
+            pool.terminate()
+            if not isinstance(exc, TimeoutError):
+                raise
+
+    def _collect_evictions_locked(self, *, now: float) -> list[_ReaderPoolEntry]:
+        to_close: list[_ReaderPoolEntry] = []
+        for key, entry in list(self._entries.items()):
+            if entry.users == 0 and (entry.invalidated or now - entry.touched >= self._idle_seconds):
+                del self._entries[key]
+                to_close.append(entry)
+        if self._max_idle_pools is not None:
+            idle_keys = [key for key, entry in self._entries.items() if entry.users == 0]
+            excess = len(idle_keys) - self._max_idle_pools
+            for key in idle_keys[: max(0, excess)]:
+                to_close.append(self._entries.pop(key))
+        return to_close
+
+    async def _evict_one_idle(self, *, exclude: _ReaderPoolEntry | None = None) -> bool:
+        victim: _ReaderPoolEntry | None = None
+        async with self._guard:
+            for key, entry in list(self._entries.items()):
+                if entry is not exclude and entry.users == 0 and entry.pool is not None:
+                    victim = self._entries.pop(key)
+                    break
+        if victim is None:
+            return False
+        await self._close_entry(victim)
+        return True
+
+    async def _reserve_entry(
+        self,
+        key: tuple[str, str | None, int | None, str],
+        password: str,
+    ) -> tuple[_ReaderPoolEntry, list[_ReaderPoolEntry]]:
+        to_close: list[_ReaderPoolEntry] = []
         async with self._guard:
             if self._closed:
                 raise HTTPException(503, "Telemetria indisponível durante encerramento")
-            entry = self._pools.get(key)
-            if entry is not None:
-                pool, _touched, lock = entry
-                self._pools[key] = (pool, time.monotonic(), lock)
-                return pool
-            lock = self._locks.setdefault(key, asyncio.Lock())
-        async with lock:
+            now = time.monotonic()
+            to_close.extend(self._collect_evictions_locked(now=now))
+            entry = self._entries.get(key)
+            if entry is not None and entry.password != password:
+                entry.invalidated = True
+                self._entries.pop(key, None)
+                if entry.users == 0:
+                    to_close.append(entry)
+                entry = None
+            if entry is None:
+                entry = _ReaderPoolEntry(password=password, touched=now)
+                self._entries[key] = entry
+            else:
+                entry.touched = now
+                self._entries.move_to_end(key)
+            entry.users += 1
+        return entry, to_close
+
+    async def _release_entry(
+        self,
+        key: tuple[str, str | None, int | None, str],
+        entry: _ReaderPoolEntry,
+    ) -> None:
+        to_close: list[_ReaderPoolEntry] = []
+        async with self._guard:
+            entry.users -= 1
+            now = time.monotonic()
+            entry.touched = now
+            if entry.invalidated and entry.users == 0:
+                if self._entries.get(key) is entry:
+                    del self._entries[key]
+                to_close.append(entry)
+            elif self._entries.get(key) is entry:
+                self._entries.move_to_end(key)
+            to_close.extend(self._collect_evictions_locked(now=now))
+        if to_close:
+            await asyncio.gather(*(self._close_entry(item) for item in to_close), return_exceptions=True)
+
+    async def _ensure_pool(
+        self,
+        key: tuple[str, str | None, int | None, str],
+        entry: _ReaderPoolEntry,
+    ) -> asyncpg.Pool:
+        db_name, host, port, user = key
+        async with entry.lock:
+            if entry.pool is not None:
+                return entry.pool
+            while True:
+                try:
+                    pool = await self._factory(
+                        host=host,
+                        port=port,
+                        user=user,
+                        password=entry.password,
+                        database=db_name,
+                        min_size=0,
+                        max_inactive_connection_lifetime=self._idle_seconds,
+                        reset=reset_tenant_session,
+                    )
+                    break
+                except Exception as exc:
+                    if _is_db_pressure_error(exc) and await self._evict_one_idle(exclude=entry):
+                        continue
+                    raise
             async with self._guard:
-                if self._closed:
-                    raise HTTPException(503, "Telemetria indisponível durante encerramento")
-                entry = self._pools.get(key)
-                if entry is not None:
-                    pool, _touched, existing_lock = entry
-                    self._pools[key] = (pool, time.monotonic(), existing_lock)
-                    return pool
-            pool = await asyncpg.create_pool(
-                host=host,
-                port=port,
-                user="platform_reader",
-                password=password,
-                database=db_name,
-                min_size=0,
-                max_inactive_connection_lifetime=self._idle_seconds,
-                reset=reset_tenant_session,
-            )
-            async with self._guard:
-                if self._closed:
+                if self._closed or entry.invalidated:
                     should_close = True
                 else:
                     should_close = False
-                    self._pools[key] = (pool, time.monotonic(), lock)
+                    entry.pool = pool
             if should_close:
-                await pool.close()
+                try:
+                    await pool.close()
+                except BaseException:
+                    pool.terminate()
+                    raise
                 raise HTTPException(503, "Telemetria indisponível durante encerramento")
             return pool
+
+    async def invalidate(self, db_name: str) -> int:
+        to_close: list[_ReaderPoolEntry] = []
+        removed = 0
+        async with self._guard:
+            for key in [k for k in self._entries if k[0] == db_name]:
+                entry = self._entries.pop(key)
+                entry.invalidated = True
+                removed += 1
+                if entry.users == 0:
+                    to_close.append(entry)
+        if to_close:
+            await asyncio.gather(*(self._close_entry(item) for item in to_close), return_exceptions=True)
+        return removed
+
+    @asynccontextmanager
+    async def connection_for_params(
+        self,
+        *,
+        database: str,
+        host: str | None,
+        port: int | None,
+        user: str,
+        password: str,
+        timeout: float | None = None,
+    ):
+        key = (database, host, port, user)
+        entry, to_close = await self._reserve_entry(key, password)
+        try:
+            if to_close:
+                await asyncio.gather(*(self._close_entry(item) for item in to_close), return_exceptions=True)
+            pool = await self._ensure_pool(key, entry)
+            while True:
+                try:
+                    conn = await (pool.acquire(timeout=timeout) if timeout is not None else pool.acquire())
+                    break
+                except Exception as exc:
+                    if _is_db_pressure_error(exc) and await self._evict_one_idle(exclude=entry):
+                        continue
+                    raise
+            try:
+                yield conn
+            finally:
+                await pool.release(conn)
+        finally:
+            await self._release_entry(key, entry)
 
     @asynccontextmanager
     async def connection(self, project_ref: str):
@@ -686,21 +849,23 @@ class _ReaderPoolManager:
                 "PLATFORM_READER_DB_PASSWORD ausente ou placeholder; "
                 "provisione a role platform_reader antes de usar a telemetria",
             )
-        key = (f"_supabase_{project_ref}", dsn.hostname, dsn.port, reader_password)
-        pool = await self._get_pool(key)
-        conn = await pool.acquire()
-        try:
+        async with self.connection_for_params(
+            database=f"_supabase_{project_ref}",
+            host=dsn.hostname,
+            port=dsn.port,
+            user="platform_reader",
+            password=reader_password,
+        ) as conn:
             yield conn
-        finally:
-            await pool.release(conn)
 
     async def close(self) -> None:
         async with self._guard:
             self._closed = True
-            entries = list(self._pools.values())
-            self._pools.clear()
-            self._locks.clear()
-        await asyncio.gather(*(pool.close() for pool, _touched, _lock in entries), return_exceptions=True)
+            entries = list(self._entries.values())
+            for entry in entries:
+                entry.invalidated = True
+            self._entries.clear()
+        await asyncio.gather(*(self._close_entry(entry) for entry in entries), return_exceptions=True)
 
 
 _reader_pools = _ReaderPoolManager()

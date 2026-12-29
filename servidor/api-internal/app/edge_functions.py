@@ -12,8 +12,10 @@ import re
 import shutil
 import stat
 import tempfile
+import threading
 import time
 from uuid import UUID
+import weakref
 
 from app.functions_network import network_hosts
 
@@ -174,25 +176,166 @@ def project_uuid(value: str) -> str:
     return value
 
 
+_project_lock_entries: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[tuple[str, str], list]
+] = weakref.WeakKeyDictionary()
+_global_lock_flights: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[str, asyncio.Task[None]]
+] = weakref.WeakKeyDictionary()
+
+
+def _open_lock_fd(locks_dir: Path, filename: str) -> int:
+    locks_dir = private_directory(locks_dir)
+    return os.open(locks_dir / filename, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+
+
+def _open_lock_fd_handoff(
+    locks_dir: Path,
+    filename: str,
+    guard: threading.Lock,
+    state: dict[str, int | bool | None],
+) -> int | None:
+    descriptor = _open_lock_fd(locks_dir, filename)
+    with guard:
+        abandoned = bool(state["abandoned"])
+        state["done"] = True
+        if not abandoned:
+            state["fd"] = descriptor
+    if abandoned:
+        os.close(descriptor)
+        return None
+    return descriptor
+
+
+async def _open_lock_fd_async(locks_dir: Path, filename: str) -> int:
+    guard = threading.Lock()
+    state: dict[str, int | bool | None] = {"abandoned": False, "done": False, "fd": None}
+    try:
+        descriptor = await asyncio.to_thread(_open_lock_fd_handoff, locks_dir, filename, guard, state)
+        assert descriptor is not None
+        return descriptor
+    except BaseException:
+        with guard:
+            already_done = bool(state["done"])
+            fd = state["fd"]
+            if not already_done:
+                state["abandoned"] = True
+        if already_done and isinstance(fd, int):
+            os.close(fd)
+        raise
+
+
+def _acquire_blocking_flock(descriptor: int, mode: int, guard: threading.Lock, state: dict[str, bool]) -> None:
+    try:
+        fcntl.flock(descriptor, mode)
+    finally:
+        with guard:
+            abandoned = state["abandoned"]
+            state["done"] = True
+        if abandoned:
+            os.close(descriptor)
+
+
+async def _wait_for_flock(descriptor: int, mode: int) -> None:
+    guard = threading.Lock()
+    state = {"abandoned": False, "done": False}
+    try:
+        await asyncio.to_thread(_acquire_blocking_flock, descriptor, mode, guard, state)
+    except BaseException:
+        with guard:
+            already_done = state["done"]
+            if not already_done:
+                state["abandoned"] = True
+        if already_done:
+            os.close(descriptor)
+        raise
+
+
+def _probe_global_shared_flock(locks_dir: Path) -> None:
+    descriptor = _open_lock_fd(locks_dir, "global")
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_SH)
+    finally:
+        os.close(descriptor)
+
+
+def _consume_lock_flight_exception(task: asyncio.Task[None]) -> None:
+    try:
+        task.exception()
+    except (asyncio.CancelledError, Exception):
+        pass
+
+
+async def _wait_global_shared_available(locks_dir: Path) -> None:
+    loop = asyncio.get_running_loop()
+    flights = _global_lock_flights.setdefault(loop, {})
+    key = str(locks_dir)
+    task = flights.get(key)
+    if task is None or task.done():
+        task = loop.create_task(asyncio.to_thread(_probe_global_shared_flock, locks_dir))
+        task.add_done_callback(_consume_lock_flight_exception)
+        flights[key] = task
+
+        def _cleanup(finished: asyncio.Task[None]) -> None:
+            if flights.get(key) is finished:
+                flights.pop(key, None)
+
+        task.add_done_callback(_cleanup)
+    await asyncio.shield(task)
+
+
 @asynccontextmanager
 async def configuration_lock(root: Path, name: str):
     # Share the host-agent lifecycle locks, always global before tenant.
-    locks = private_directory(root / ".functions-locks")
-    descriptors = []
+    validated_name = project_name(name)
+    locks = root / ".functions-locks"
+    loop = asyncio.get_running_loop()
+    entries = _project_lock_entries.setdefault(loop, {})
+    lock_key = (str(locks), validated_name)
+    slot = entries.get(lock_key)
+    if slot is None:
+        slot = [asyncio.Lock(), 0]
+        entries[lock_key] = slot
+    slot[1] += 1
+    local_lock: asyncio.Lock = slot[0]
+    waited = local_lock.locked() or slot[1] > 1
     try:
-        for file, mode in (("global", fcntl.LOCK_SH), (project_name(name), fcntl.LOCK_EX)):
-            descriptor = os.open(locks / file, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-            descriptors.append(descriptor)
-            while True:
+        async with local_lock:
+            descriptors: list[int] = []
+            try:
+                global_fd = await _open_lock_fd_async(locks, "global")
+                while True:
+                    try:
+                        fcntl.flock(global_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                        descriptors.append(global_fd)
+                        break
+                    except BlockingIOError:
+                        waited = True
+                        os.close(global_fd)
+                        await _wait_global_shared_available(locks)
+                        global_fd = await _open_lock_fd_async(locks, "global")
+                    except BaseException:
+                        os.close(global_fd)
+                        raise
+
+                tenant_fd = await _open_lock_fd_async(locks, validated_name)
                 try:
-                    fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
-                    break
+                    fcntl.flock(tenant_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    await asyncio.sleep(0.05)
-        yield
+                    waited = True
+                    await _wait_for_flock(tenant_fd, fcntl.LOCK_EX)
+                except BaseException:
+                    os.close(tenant_fd)
+                    raise
+                descriptors.append(tenant_fd)
+                yield waited
+            finally:
+                for descriptor in reversed(descriptors):
+                    os.close(descriptor)
     finally:
-        for descriptor in reversed(descriptors):
-            os.close(descriptor)
+        slot[1] -= 1
+        if slot[1] == 0 and entries.get(lock_key) is slot:
+            entries.pop(lock_key, None)
 
 
 def retire_current(root: Path, name: str) -> None:

@@ -11,6 +11,7 @@ import asyncio
 from collections import OrderedDict
 from contextlib import contextmanager
 import errno
+import hashlib
 import json
 import math
 import os
@@ -30,6 +31,7 @@ from app import runtime_config
 from app.internal_hmac import (
     INTERNAL_HMAC_VERSION,
     request_target_from_scope,
+    verify_internal_hmac_digest,
     verify_internal_hmac_signature,
 )
 from app.runtime_config import (
@@ -50,6 +52,8 @@ _NONCE_RE = re.compile(r"^[0-9a-fA-F]{32,128}$")
 _SIGNATURE_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 _ZSTD_COMPRESS_LEVEL = 1
+_BODY_SPOOL_MEMORY_BYTES = max(1, int(os.getenv("INTERNAL_HMAC_BODY_SPOOL_BYTES", str(1024 * 1024))))
+_BODY_REPLAY_CHUNK_BYTES = 65536
 
 _store_thread_lock = threading.Lock()
 _nonce_expirations: OrderedDict[str, float] = OrderedDict()
@@ -424,19 +428,19 @@ def _validate_internal_headers(
     return service, timestamp, nonce, signature, version
 
 
-async def _verify_internal_body_and_nonce(
+async def _verify_internal_body_hash_and_nonce(
     request: Request,
-    body: bytes,
+    body_hash: str,
     parsed: tuple[str, int, str, str, str],
 ) -> JSONResponse | None:
     service, timestamp, nonce, signature, version = parsed
     target = request_target_from_scope(request.scope)
-    if not verify_internal_hmac_signature(
+    if not verify_internal_hmac_digest(
         STUDIO_GATEWAY_HMAC_SECRET,
         service=service,
         method=request.method,
         target=target,
-        body=body,
+        body_hash=body_hash,
         timestamp=timestamp,
         nonce=nonce,
         signature=signature,
@@ -456,6 +460,23 @@ async def _verify_internal_body_and_nonce(
     return None
 
 
+async def _verify_internal_body_and_nonce(
+    request: Request,
+    body: bytes,
+    parsed: tuple[str, int, str, str, str],
+) -> JSONResponse | None:
+    return await _verify_internal_body_hash_and_nonce(
+        request,
+        hashlib.sha256(body).hexdigest(),
+        parsed,
+    )
+
+
+def _hash_and_spool_chunk(spool: tempfile.SpooledTemporaryFile[bytes], hasher, chunk: bytes) -> None:
+    hasher.update(chunk)
+    spool.write(chunk)
+
+
 async def authenticate_internal_request(request: Request) -> JSONResponse | None:
     """Exige internal-hmac-v1 em toda a Projects API, exceto healthz."""
     if request.url.path == "/healthz":
@@ -465,15 +486,30 @@ async def authenticate_internal_request(request: Request) -> JSONResponse | None
     if isinstance(parsed, JSONResponse):
         return parsed
 
-    body = await request.body()
-    return await _verify_internal_body_and_nonce(request, body, parsed)
+    hasher = hashlib.sha256()
+    async for chunk in request.stream():
+        if chunk:
+            hasher.update(chunk)
+    return await _verify_internal_body_hash_and_nonce(request, hasher.hexdigest(), parsed)
 
 
 class InternalServiceAuthenticationMiddleware:
     """Camada externa ASGI pura que valida a identidade criptografica do caller."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        spool_max_memory_bytes: int | None = None,
+        replay_chunk_bytes: int = _BODY_REPLAY_CHUNK_BYTES,
+    ) -> None:
         self.app = app
+        self._spool_max_memory_bytes = (
+            _BODY_SPOOL_MEMORY_BYTES
+            if spool_max_memory_bytes is None
+            else max(1, spool_max_memory_bytes)
+        )
+        self._replay_chunk_bytes = max(1, replay_chunk_bytes)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -490,30 +526,69 @@ class InternalServiceAuthenticationMiddleware:
             await parsed(scope, receive, send)
             return
 
-        body_chunks: list[bytes] = []
-        more_body = True
-        while more_body:
-            message = await receive()
-            if message["type"] == "http.disconnect":
+        hasher = hashlib.sha256()
+        spool = tempfile.SpooledTemporaryFile(max_size=self._spool_max_memory_bytes)
+        total_bytes = 0
+        spilled = False
+        try:
+            more_body = True
+            while more_body:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return
+                chunk = message.get("body", b"")
+                if chunk:
+                    next_total = total_bytes + len(chunk)
+                    if spilled or next_total > self._spool_max_memory_bytes:
+                        await asyncio.to_thread(_hash_and_spool_chunk, spool, hasher, chunk)
+                        spilled = True
+                    else:
+                        hasher.update(chunk)
+                        spool.write(chunk)
+                    total_bytes = next_total
+                more_body = bool(message.get("more_body", False))
+
+            auth_error = await _verify_internal_body_hash_and_nonce(
+                request, hasher.hexdigest(), parsed
+            )
+            if auth_error is not None:
+                await auth_error(scope, receive, send)
                 return
-            chunk = message.get("body", b"")
-            if chunk:
-                body_chunks.append(chunk)
-            more_body = bool(message.get("more_body", False))
-        body = b"".join(body_chunks)
 
-        auth_error = await _verify_internal_body_and_nonce(request, body, parsed)
-        if auth_error is not None:
-            await auth_error(scope, receive, send)
-            return
+            if spilled:
+                await asyncio.to_thread(spool.seek, 0)
+            else:
+                spool.seek(0)
 
-        replayed = False
+            offset = 0
+            replay_done = False
 
-        async def replay_receive() -> Message:
-            nonlocal replayed
-            if not replayed:
-                replayed = True
-                return {"type": "http.request", "body": body, "more_body": False}
-            return await receive()
+            async def replay_receive() -> Message:
+                nonlocal offset, replay_done
+                if replay_done:
+                    return await receive()
+                if total_bytes == 0:
+                    replay_done = True
+                    spool.close()
+                    return {"type": "http.request", "body": b"", "more_body": False}
+                if spilled:
+                    chunk = await asyncio.to_thread(spool.read, self._replay_chunk_bytes)
+                else:
+                    chunk = spool.read(self._replay_chunk_bytes)
+                offset += len(chunk)
+                has_more = offset < total_bytes and bool(chunk)
+                if not has_more:
+                    replay_done = True
+                    if spilled:
+                        await asyncio.to_thread(spool.close)
+                    else:
+                        spool.close()
+                return {"type": "http.request", "body": chunk, "more_body": has_more}
 
-        await self.app(scope, replay_receive, send)
+            await self.app(scope, replay_receive, send)
+        finally:
+            if not spool.closed:
+                if spilled:
+                    await asyncio.to_thread(spool.close)
+                else:
+                    spool.close()

@@ -162,20 +162,27 @@ class MultitenantPerfHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("tenantCache", index_ts)
 
     async def test_perf06_cron_releases_advisory_lock_before_http_and_records_429_as_error(self) -> None:
+        from contextlib import asynccontextmanager
+
         advisory_held = {"value": False}
         lock_state_during_http: list[bool] = []
         updates: list[tuple] = []
 
+        @asynccontextmanager
+        async def fake_advisory_lock_session(keys, *, try_lock=False):
+            assert try_lock is True
+            assert keys == (studio_edge_functions._SCHEDULE_LOCK_NAME,)
+            if advisory_held["value"]:
+                yield False
+                return
+            advisory_held["value"] = True
+            try:
+                yield True
+            finally:
+                advisory_held["value"] = False
+
         class FakeConn:
             async def fetchval(self, sql: str, *_args):
-                if "pg_try_advisory_lock" in sql:
-                    if advisory_held["value"]:
-                        return False
-                    advisory_held["value"] = True
-                    return True
-                if "pg_advisory_unlock" in sql:
-                    advisory_held["value"] = False
-                    return True
                 return None
 
             async def fetch(self, sql: str, *_args):
@@ -216,6 +223,7 @@ class MultitenantPerfHardeningTests(unittest.IsolatedAsyncioTestCase):
 
         now = datetime.now(timezone.utc)
         with (
+            patch.object(studio_edge_functions, "advisory_lock_session", fake_advisory_lock_session),
             patch.object(studio_edge_functions, "configuration", new=AsyncMock(return_value={"enabled": True, "network_allowlist": []})),
             patch.object(studio_edge_functions.store, "read_state", return_value={}),
             patch.object(studio_edge_functions.store, "item", return_value={"published_revision": "a" * 64}),
