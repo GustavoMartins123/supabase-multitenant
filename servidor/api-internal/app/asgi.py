@@ -13,9 +13,11 @@ import re
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from app.audit_log_middleware import AuditLogMiddleware
 from app.internal_service_auth import InternalServiceAuthenticationMiddleware
 from app.dependencies import get_public_project_row
 from app.project_env_secrets import read_canonical_project_fields
+from app.runtime_config import NGINX_HMAC_SECRET
 from app.main import (
     app,
     ensure_project_admin_access,
@@ -128,6 +130,7 @@ app.include_router(project_insights_router)
 app.include_router(assistant_router)
 app.include_router(studio_edge_functions_router)
 
-# Registrado por ultimo para ser a camada mais externa: valida a identidade
-# criptografica do caller antes das rotas e dependencias da aplicacao.
+# Registrado por ultimo para ser a camada mais externa: audita todas as
+# respostas (incluindo rejeicoes de autenticacao interna) sem custo de I/O.
 app.add_middleware(InternalServiceAuthenticationMiddleware)
+app.add_middleware(AuditLogMiddleware, user_token_secret=NGINX_HMAC_SECRET)

@@ -36,15 +36,32 @@ log:
   format: json
 
 accessLog:
-  filePath: "/var/log/traefik/access.log"
   format: json
-  bufferingSize: 100
   fields:
     defaultMode: keep
     names:
       ClientUsername: drop
       StartUTC: drop
+      RequestMethod: keep
+      RequestPath: keep
+      DownstreamStatus: keep
+      ClientHost: keep
+      RouterName: keep
+      Duration: keep
+      RequestID: keep
     queryParameters:
       defaultMode: drop
-  filters:
-    statusCodes: ["400-599"]
+    headers:
+      defaultMode: drop
+      names:
+        Authorization: drop
+        Apikey: drop
+        Cookie: drop
+        Set-Cookie: drop
+        Proxy-Authorization: drop
+        X-Api-Key: drop
+        X-User-Token: drop
+        X-Internal-Signature: drop
+        X-Project-Gateway-Token: drop
+        X-Edge-Gateway-Token: drop
+        X-Request-Id: keep

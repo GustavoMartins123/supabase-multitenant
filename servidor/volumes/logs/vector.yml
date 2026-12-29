@@ -7,6 +7,13 @@ sources:
     type: fluent
     address: 0.0.0.0:24224
 
+  vector_internal_logs:
+    type: internal_logs
+
+  vector_internal_metrics:
+    type: internal_metrics
+    scrape_interval_secs: 30
+
 transforms:
   project_logs:
     type: remap
@@ -61,6 +68,7 @@ transforms:
       db: '.appname == "supabase-db"'
       gateway: >-
         starts_with(string!(.appname), "supabase-nginx-") ||
+        starts_with(string!(.appname), "studio-nginx") ||
         starts_with(string!(.appname), "traefik") ||
         includes([
           "nginx",
@@ -227,28 +235,161 @@ transforms:
       .metadata.tenant_project = .tenant_project
       .metadata.service = .appname
 
-      request, request_err = parse_nginx_log(.event_message, "combined")
-      if request_err == null {
-        .timestamp = request.timestamp
-        .metadata.request.headers.referer = request.referer
-        .metadata.request.headers.user_agent = request.agent
-        .metadata.request.headers.x_real_ip = request.client
-        .metadata.response.status_code = request.status
-
-        request_parts, request_parts_err = split(request.request, " ")
-        if request_parts_err == null && length(request_parts) == 3 {
-          .metadata.request.method = request_parts[0]
-          .metadata.request.protocol = request_parts[2]
-
-          request_target, request_target_err = parse_regex(
-            request_parts[1],
-            r'^(?P<path>[^?]*)(?:\?(?P<search>.*))?$'
-          )
-          if request_target_err == null {
-            .metadata.request.path = request_target.path
-            .metadata.request.search = request_target.search
+      parsed, json_err = parse_json(.event_message)
+      if json_err != null {
+        wrapped, wrapped_err = parse_regex(
+          string!(.event_message),
+          r'^[^{]*(?P<json>\{.*\})\s*$'
+        )
+        if wrapped_err == null && wrapped.json != null {
+          inner, inner_err = parse_json(wrapped.json)
+          if inner_err == null && is_object(inner) {
+            event_name = string(inner.event) ?? ""
+            if includes(["control_plane_access", "studio_audit", "studio_access"], event_name) {
+              parsed = inner
+              json_err = null
+            }
           }
         }
+      }
+
+      if json_err == null && is_object(parsed) {
+        event_name = string(parsed.event) ?? ""
+        if includes(["control_plane_access", "studio_audit", "studio_access"], event_name) {
+          .metadata.event = event_name
+          if parsed.ts != null {
+            parsed_ts, parsed_ts_err = parse_timestamp(string!(parsed.ts), format: "%+")
+            if parsed_ts_err == null {
+              .timestamp = parsed_ts
+            }
+          }
+          if parsed.request_id != null { .metadata.request_id = parsed.request_id }
+          if parsed.outcome != null { .metadata.outcome = parsed.outcome }
+          if parsed.actor_id != null { .metadata.actor_id = parsed.actor_id }
+          if parsed.role != null { .metadata.role = parsed.role }
+          if parsed.internal_service != null { .metadata.internal_service = parsed.internal_service }
+          if parsed.method != null { .metadata.request.method = parsed.method }
+          if parsed.path != null {
+            .metadata.request.path = parsed.path
+          } else if parsed.uri != null {
+            .metadata.request.path = parsed.uri
+          }
+          if parsed.status != null { .metadata.response.status_code = parsed.status }
+          if parsed.client_ip != null { .metadata.request.headers.x_real_ip = parsed.client_ip }
+          if parsed.duration_ms != null {
+            .metadata.duration_ms = parsed.duration_ms
+          } else if parsed.request_time_ms != null {
+            .metadata.duration_ms = parsed.request_time_ms
+          }
+          if is_string(parsed.project_ref) {
+            proj_ref = string!(parsed.project_ref)
+            if match(proj_ref, r'^[a-z_][a-z0-9_]{2,39}$') {
+              .project = proj_ref
+              .tenant_project = proj_ref
+              .metadata.project = proj_ref
+              .metadata.tenant_project = proj_ref
+            }
+          }
+        } else if parsed.DownstreamStatus != null || parsed.RequestPath != null {
+          .metadata.event = "traefik_access"
+          if parsed.time != null {
+            parsed_ts, parsed_ts_err = parse_timestamp(string!(parsed.time), format: "%+")
+            if parsed_ts_err == null {
+              .timestamp = parsed_ts
+            }
+          }
+          if parsed.RequestMethod != null { .metadata.request.method = parsed.RequestMethod }
+          if parsed.RequestPath != null { .metadata.request.path = parsed.RequestPath }
+          if parsed.DownstreamStatus != null { .metadata.response.status_code = parsed.DownstreamStatus }
+          if parsed.ClientHost != null { .metadata.request.headers.x_real_ip = parsed.ClientHost }
+          if parsed.RouterName != null { .metadata.router_name = parsed.RouterName }
+          if parsed.Duration != null { .metadata.duration_ns = parsed.Duration }
+          if parsed.RequestID != null {
+            .metadata.request_id = parsed.RequestID
+          } else {
+            req_id_hdr, req_id_err = get(parsed, ["request_X-Request-Id"])
+            if req_id_err == null && req_id_hdr != null {
+              .metadata.request_id = req_id_hdr
+            }
+          }
+        } else {
+          if parsed.level != null { .metadata.level = parsed.level }
+          if parsed.msg != null { .metadata.msg = parsed.msg }
+          if parsed.message != null { .metadata.msg = parsed.message }
+          if parsed.error != null { .metadata.error = parsed.error }
+        }
+      } else {
+        request, request_err = parse_nginx_log(.event_message, "combined")
+        if request_err == null {
+          .timestamp = request.timestamp
+          .metadata.request.headers.referer = request.referer
+          .metadata.request.headers.user_agent = request.agent
+          .metadata.request.headers.x_real_ip = request.client
+          .metadata.response.status_code = request.status
+
+          request_parts, request_parts_err = split(request.request, " ")
+          if request_parts_err == null && length(request_parts) == 3 {
+            .metadata.request.method = request_parts[0]
+            .metadata.request.protocol = request_parts[2]
+
+            request_target, request_target_err = parse_regex(
+              request_parts[1],
+              r'^(?P<path>[^?]*)(?:\?(?P<search>.*))?$'
+            )
+            if request_target_err == null {
+              .metadata.request.path = request_target.path
+              .metadata.request.search = request_target.search
+            }
+          }
+        }
+      }
+
+  vector_internal_logs_filtered:
+    type: filter
+    inputs: [vector_internal_logs]
+    condition: |-
+      level = downcase(string(.metadata.level) ?? "")
+      includes(["warn", "error"], level)
+
+  vector_internal_warnings:
+    type: remap
+    inputs: [vector_internal_logs_filtered]
+    source: |-
+      . = {
+        "event": "vector_internal_warning",
+        "ts": .timestamp,
+        "level": downcase(string(.metadata.level) ?? "warn"),
+        "component_id": .component_id,
+        "component_kind": .component_kind,
+        "component_type": .component_type,
+        "message": .message
+      }
+
+  vector_internal_metrics_logs:
+    type: metric_to_log
+    inputs: [vector_internal_metrics]
+
+  vector_drop_and_error_metrics:
+    type: filter
+    inputs: [vector_internal_metrics_logs]
+    condition: |-
+      metric_name = string(.name) ?? ""
+      value = to_float(.counter.value) ?? 0.0
+      includes(["component_discarded_events_total", "component_errors_total"], metric_name) && value > 0.0
+
+  vector_drop_alerts:
+    type: remap
+    inputs: [vector_drop_and_error_metrics]
+    source: |-
+      . = {
+        "event": "vector_telemetry_alert",
+        "ts": .timestamp,
+        "level": "warn",
+        "metric": .name,
+        "component_id": .tags.component_id,
+        "component_type": .tags.component_type,
+        "reason": .tags.reason,
+        "value": .counter.value
       }
 
 sinks:
@@ -356,3 +497,10 @@ sinks:
       headers:
         x-api-key: ${LOGFLARE_PUBLIC_ACCESS_TOKEN?LOGFLARE_PUBLIC_ACCESS_TOKEN is required}
     uri: http://analytics:4000/api/logs?source_name=cloudflare.logs.prod
+
+  vector_alerts_console:
+    type: console
+    inputs: [vector_internal_warnings, vector_drop_alerts]
+    target: stderr
+    encoding:
+      codec: json

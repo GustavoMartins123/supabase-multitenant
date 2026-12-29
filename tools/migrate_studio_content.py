@@ -76,12 +76,10 @@ def plan(directory, *, users, projects):
         for file in sorted(namespace.iterdir()):
             if not file.is_file() or not file.name.endswith(".sql"):
                 raise RuntimeError("Unsupported snippet snapshot entry")
-            name = file.name.replace(".sql", "", 1).replace(".sql", "", 1)
+            name = file.name.removesuffix(".sql")
             if not name or len(name) > 500:
                 raise RuntimeError("Invalid snippet name")
             sql = file.read_text(encoding="utf-8")
-            if len(sql) > 5_000_000:
-                raise RuntimeError("Snippet exceeds content contract")
             identity = imported_id([id_scope, name + ".sql"])
             if identity in seen:
                 raise RuntimeError("Conflicting snippet identity")

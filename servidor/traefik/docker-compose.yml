@@ -8,6 +8,12 @@ x-vector-logging: &vector-logging
     fluentd-async: "true"
     fluentd-sub-second-precision: "true"
 
+x-json-file-logging: &json-file-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 services:
   traefik-config-watcher:
     image: python:3.12.16-alpine3.25
@@ -58,7 +64,7 @@ services:
     container_name: traefik-guard-daemon
     oom_score_adj: -300
     restart: unless-stopped
-    logging: *vector-logging
+    logging: *json-file-logging
     environment:
       - TZ=${TZ}
       - GUARD_SOCKET_PATH=/run/guard/guard.sock
@@ -103,7 +109,6 @@ services:
     volumes:
       - ./traefik.runtime.yml:/etc/traefik/traefik.yml:ro
       - ./acme.json:/acme.json
-      - ./access.log:/var/log/traefik/access.log
       - ./certs/traefik:/certs/traefik:ro
       - ./dynamic:/etc/traefik/dynamic:ro
       - ./plugins-local:/plugins-local:ro
@@ -113,7 +118,7 @@ services:
       - project-gateways
       - client-configuration-data
     restart: unless-stopped
-    logging: *vector-logging
+    logging: *json-file-logging
 
   geoip-api:
     build: ./geoip
@@ -123,7 +128,7 @@ services:
     networks:
       - rede-supabase
     restart: unless-stopped
-    logging: *vector-logging
+    logging: *json-file-logging
 
   deny-service:
     image: nginx/nginx-unprivileged:1.31.11-alpine3.24-slim
@@ -143,7 +148,7 @@ services:
     cap_drop:
       - ALL
     restart: unless-stopped
-    logging: *vector-logging
+    logging: *json-file-logging
 
 networks:
   client-configuration-data:

@@ -135,6 +135,11 @@ services:
     build:
       context: ./template-service
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     networks: [rede-supabase, project-gateways]
     expose: ["18020"]
     labels:
