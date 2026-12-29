@@ -163,6 +163,15 @@ async def _require_execution_proof(request: Request, action: str, ref: str) -> N
         gateway_secret and hmac.compare_digest(secret, gateway_secret)
     ):
         raise HTTPException(503, "Assistant execution proof secret is unavailable")
+    candidate_secrets: list[str] = [secret]
+    for previous_secret in getattr(runtime_config, "ASSISTANT_EXECUTION_HMAC_SECRET_PREVIOUS", ()):
+        if (
+            previous_secret
+            and previous_secret not in candidate_secrets
+            and _HEX_64_RE.fullmatch(previous_secret)
+            and not (gateway_secret and hmac.compare_digest(previous_secret, gateway_secret))
+        ):
+            candidate_secrets.append(previous_secret)
 
     user_token = _single_header(request, "X-User-Token")
     raw_timestamp = _single_header(request, "X-Assistant-Execution-Timestamp")
@@ -191,8 +200,13 @@ async def _require_execution_proof(request: Request, action: str, ref: str) -> N
         f"{nonce}\n"
         f"{body_sha256}"
     )
-    expected = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, proof):
+    canonical_bytes = canonical.encode()
+    proof_valid = False
+    for candidate_secret in candidate_secrets:
+        expected = hmac.new(candidate_secret.encode(), canonical_bytes, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(expected, proof):
+            proof_valid = True
+    if not proof_valid:
         raise HTTPException(403, "Operation requires a verified assistant execution gateway")
 
     try:

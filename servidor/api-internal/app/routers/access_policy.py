@@ -22,7 +22,11 @@ from app.dependencies import (
     get_public_project_row,
     resolve_authenticated_user,
 )
-from app.runtime_config import NGINX_HMAC_SECRET, USER_TOKEN_MAX_CLOCK_SKEW_SECONDS
+from app.runtime_config import (
+    NGINX_HMAC_SECRET,
+    NGINX_HMAC_SECRET_PREVIOUS,
+    USER_TOKEN_MAX_CLOCK_SKEW_SECONDS,
+)
 from app.step_up_auth import consume_step_up_grant
 from app.validation import validate_project_ref
 
@@ -84,6 +88,7 @@ async def policy_request(project_ref, slot_id, request, pool, body=None, step_up
                         conn,
                         token=step_up,
                         secret=NGINX_HMAC_SECRET,
+                        previous_secrets=NGINX_HMAC_SECRET_PREVIOUS,
                         max_clock_skew_seconds=USER_TOKEN_MAX_CLOCK_SKEW_SECONDS,
                         auth_user=actor,
                         action="update_access_policy",

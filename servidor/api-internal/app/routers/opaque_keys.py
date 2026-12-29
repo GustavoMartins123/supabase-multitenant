@@ -45,6 +45,7 @@ from app.opaque_keys import ALLOWED_SERVICES, OpaqueKeyError
 from app.project_env_secrets import read_project_secret_keys
 from app.runtime_config import (
     NGINX_HMAC_SECRET,
+    NGINX_HMAC_SECRET_PREVIOUS,
     USER_TOKEN_MAX_CLOCK_SKEW_SECONDS,
 )
 from app.step_up_auth import consume_step_up_grant
@@ -839,6 +840,7 @@ async def create_api_key_slot(
                         conn,
                         token=x_step_up_token,
                         secret=NGINX_HMAC_SECRET,
+                        previous_secrets=NGINX_HMAC_SECRET_PREVIOUS,
                         max_clock_skew_seconds=(
                             USER_TOKEN_MAX_CLOCK_SKEW_SECONDS
                         ),
@@ -945,6 +947,7 @@ async def rotate_api_key_slot(
                         conn,
                         token=x_step_up_token,
                         secret=NGINX_HMAC_SECRET,
+                        previous_secrets=NGINX_HMAC_SECRET_PREVIOUS,
                         max_clock_skew_seconds=(
                             USER_TOKEN_MAX_CLOCK_SKEW_SECONDS
                         ),
@@ -1039,6 +1042,7 @@ async def update_api_key_slot_policy(
                         conn,
                         token=x_step_up_token,
                         secret=NGINX_HMAC_SECRET,
+                        previous_secrets=NGINX_HMAC_SECRET_PREVIOUS,
                         max_clock_skew_seconds=(
                             USER_TOKEN_MAX_CLOCK_SKEW_SECONDS
                         ),
@@ -1144,6 +1148,7 @@ async def activate_api_key_slot(
                         conn,
                         token=x_step_up_token,
                         secret=NGINX_HMAC_SECRET,
+                        previous_secrets=NGINX_HMAC_SECRET_PREVIOUS,
                         max_clock_skew_seconds=(
                             USER_TOKEN_MAX_CLOCK_SKEW_SECONDS
                         ),
@@ -1271,6 +1276,7 @@ async def cancel_api_key_slot_rotation(
                         conn,
                         token=x_step_up_token,
                         secret=NGINX_HMAC_SECRET,
+                        previous_secrets=NGINX_HMAC_SECRET_PREVIOUS,
                         max_clock_skew_seconds=(
                             USER_TOKEN_MAX_CLOCK_SKEW_SECONDS
                         ),
@@ -1349,6 +1355,7 @@ async def revoke_api_key_slot(
                         conn,
                         token=x_step_up_token,
                         secret=NGINX_HMAC_SECRET,
+                        previous_secrets=NGINX_HMAC_SECRET_PREVIOUS,
                         max_clock_skew_seconds=(
                             USER_TOKEN_MAX_CLOCK_SKEW_SECONDS
                         ),
@@ -1461,6 +1468,7 @@ async def claim_api_key(
                         conn,
                         token=x_step_up_token,
                         secret=NGINX_HMAC_SECRET,
+                        previous_secrets=NGINX_HMAC_SECRET_PREVIOUS,
                         max_clock_skew_seconds=(
                             USER_TOKEN_MAX_CLOCK_SKEW_SECONDS
                         ),

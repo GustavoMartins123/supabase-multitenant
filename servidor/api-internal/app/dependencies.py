@@ -9,7 +9,11 @@ from typing import Any
 import asyncpg
 from fastapi import HTTPException, Request
 
-from app.runtime_config import NGINX_HMAC_SECRET, USER_TOKEN_MAX_CLOCK_SKEW_SECONDS
+from app.runtime_config import (
+    NGINX_HMAC_SECRET,
+    NGINX_HMAC_SECRET_PREVIOUS,
+    USER_TOKEN_MAX_CLOCK_SKEW_SECONDS,
+)
 from app.security_tokens import (
     resolve_user_claims_from_hmac_token as resolve_signed_user_claims,
     resolve_user_id_from_hmac_token as resolve_signed_user_id,
@@ -23,6 +27,7 @@ def resolve_user_id_from_hmac_token(request: Request) -> uuid.UUID:
         request,
         secret=NGINX_HMAC_SECRET,
         max_clock_skew_seconds=USER_TOKEN_MAX_CLOCK_SKEW_SECONDS,
+        previous_secrets=NGINX_HMAC_SECRET_PREVIOUS,
     )
 
 
@@ -33,6 +38,7 @@ def resolve_user_claims_from_hmac_token(
         request,
         secret=NGINX_HMAC_SECRET,
         max_clock_skew_seconds=USER_TOKEN_MAX_CLOCK_SKEW_SECONDS,
+        previous_secrets=NGINX_HMAC_SECRET_PREVIOUS,
     )
 
 

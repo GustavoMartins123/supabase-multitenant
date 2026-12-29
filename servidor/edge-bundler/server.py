@@ -754,6 +754,25 @@ def _configured_hmac_secret() -> str:
     return secret if _HMAC_SECRET_RE.fullmatch(secret) else ""
 
 
+def _configured_previous_hmac_secrets(primary: str) -> tuple[str, ...]:
+    raw = os.environ.get("EDGE_BUNDLER_HMAC_SECRET_PREVIOUS") or ""
+    seen: set[str] = {primary} if primary else set()
+    values: list[str] = []
+    for part in raw.split(","):
+        candidate = part.strip()
+        if candidate and candidate not in seen and _HMAC_SECRET_RE.fullmatch(candidate):
+            seen.add(candidate)
+            values.append(candidate)
+    return tuple(values)
+
+
+def _configured_verification_hmac_secrets() -> tuple[str, ...]:
+    primary = _configured_hmac_secret()
+    if not primary:
+        return ()
+    return (primary, *_configured_previous_hmac_secrets(primary))
+
+
 def _parse_hmac_headers(
     timestamp_hdr: str,
     nonce_hdr: str,
@@ -784,6 +803,7 @@ def _verify_hmac(
     signature_hdr: str,
     secret: str,
     *,
+    previous_secrets: tuple[str, ...] | list[str] = (),
     now: float | None = None,
     nonce_store: _NonceStore | None = None,
 ) -> bool:
@@ -795,12 +815,18 @@ def _verify_hmac(
     store = _NONCE_STORE if nonce_store is None else nonce_store
     if store.contains(nonce, check_now):
         return False
-    mac = hmac.new(
-        secret.encode("utf-8"),
-        f"{ts}.{nonce}.".encode("ascii") + raw_body,
-        hashlib.sha256,
-    ).hexdigest()
-    if not hmac.compare_digest(mac, signature):
+    candidates: list[str] = [secret]
+    for item in previous_secrets:
+        cleaned = item.strip()
+        if cleaned and cleaned not in candidates and _HMAC_SECRET_RE.fullmatch(cleaned):
+            candidates.append(cleaned)
+    message = f"{ts}.{nonce}.".encode("ascii") + raw_body
+    signature_valid = False
+    for candidate in candidates:
+        mac = hmac.new(candidate.encode("utf-8"), message, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(mac, signature):
+            signature_valid = True
+    if not signature_valid:
         return False
     return store.claim(nonce, float(ts + MAX_HMAC_SKEW_SECONDS + 1), check_now)
 
@@ -849,6 +875,7 @@ class BundlerHandler(BaseHTTPRequestHandler):
         if not secret:
             self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"detail": "Edge Function bundler is not configured"})
             return
+        verify_secrets = _configured_verification_hmac_secrets()
         ctype = self._single_header("Content-Type").split(";")[0].strip().lower()
         if ctype != "application/json":
             self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"detail": "application/json required"})
@@ -879,11 +906,11 @@ class BundlerHandler(BaseHTTPRequestHandler):
         if length <= 0 or length > MAX_REQUEST_BYTES:
             self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"detail": "Payload size out of bounds"})
             return
-        mac_ctx = hmac.new(
-            secret.encode("utf-8"),
-            f"{ts}.{nonce}.".encode("ascii"),
-            hashlib.sha256,
-        )
+        prefix = f"{ts}.{nonce}.".encode("ascii")
+        mac_ctxs = [
+            hmac.new(candidate.encode("utf-8"), prefix, hashlib.sha256)
+            for candidate in verify_secrets
+        ]
         body_buf = bytearray()
         remaining = length
         while remaining > 0:
@@ -891,10 +918,15 @@ class BundlerHandler(BaseHTTPRequestHandler):
             if not chunk:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"detail": "Incomplete request body"})
                 return
-            mac_ctx.update(chunk)
+            for ctx in mac_ctxs:
+                ctx.update(chunk)
             body_buf.extend(chunk)
             remaining -= len(chunk)
-        if not hmac.compare_digest(mac_ctx.hexdigest(), signature_hdr):
+        signature_valid = False
+        for ctx in mac_ctxs:
+            if hmac.compare_digest(ctx.hexdigest(), signature_hdr):
+                signature_valid = True
+        if not signature_valid:
             self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Invalid bundler signature"})
             return
         claim_now = time.time()

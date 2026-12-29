@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import socket
 import urllib.parse
@@ -40,6 +41,8 @@ class AgentConfig:
     studio_directory_url: str = ""
     studio_directory_secret: str = ""
     studio_directory_ca_file: str | None = None
+    hmac_previous_secrets: tuple[str, ...] = ()
+    tls_auto_renewal_interval: float = 21600.0
 
 
 def _float_env(env: dict[str, str], key: str, default: float) -> float:
@@ -54,6 +57,17 @@ def _int_env(env: dict[str, str], key: str, default: int) -> int:
 
 def _env_lookup(env: dict[str, str], key: str) -> str:
     return (os.environ.get(key) or env.get(key) or "").strip()
+
+
+def _parse_csv_secrets(raw: str) -> tuple[str, ...]:
+    seen: set[str] = set()
+    values: list[str] = []
+    for item in raw.split(","):
+        cleaned = item.strip()
+        if cleaned and cleaned != "pass" and cleaned not in seen:
+            seen.add(cleaned)
+            values.append(cleaned)
+    return tuple(values)
 
 
 def build_db_dsn_from_env(env: dict[str, str]) -> str:
@@ -112,6 +126,14 @@ def load_config(root: str | Path) -> AgentConfig:
     ).strip()
     if not hmac_secret or hmac_secret == "pass":
         raise ConfigError("HOST_AGENT_HMAC_SECRET ausente ou placeholder")
+    hmac_previous_secrets = tuple(
+        item
+        for item in _parse_csv_secrets(_env_lookup(env, "HOST_AGENT_HMAC_SECRET_PREVIOUS"))
+        if item != hmac_secret
+    )
+    tls_auto_renewal_interval = _float_env(env, "TLS_AUTO_RENEWAL_INTERVAL_SECONDS", 21600.0)
+    if not math.isfinite(tls_auto_renewal_interval) or tls_auto_renewal_interval < 0:
+        raise ConfigError("TLS_AUTO_RENEWAL_INTERVAL_SECONDS deve ser finito e nao negativo")
 
     dsn = build_db_dsn_from_env(env)
     directory_url = _env_lookup(env, "STUDIO_CACHE_INVALIDATION_URL")
@@ -137,6 +159,8 @@ def load_config(root: str | Path) -> AgentConfig:
         studio_directory_secret=directory_secret,
         studio_directory_ca_file=studio_directory_ca_file,
         hmac_secret=hmac_secret,
+        hmac_previous_secrets=hmac_previous_secrets,
+        tls_auto_renewal_interval=tls_auto_renewal_interval,
         worker_id=worker_id,
         poll_interval=_float_env(env, "HOST_AGENT_POLL_INTERVAL", 2.0),
         heartbeat_interval=_float_env(env, "HOST_AGENT_HEARTBEAT_INTERVAL", 15.0),

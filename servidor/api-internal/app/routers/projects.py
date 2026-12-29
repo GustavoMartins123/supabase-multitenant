@@ -73,6 +73,7 @@ from app.runtime_config import (
     AUTOMATIC_KEY_ROTATION_LEAD_DAYS,
     KEY_EXPIRY_WARNING_DAYS,
     NGINX_HMAC_SECRET,
+    NGINX_HMAC_SECRET_PREVIOUS,
     USER_TOKEN_MAX_CLOCK_SKEW_SECONDS,
 )
 from app.schemas import DuplicateProject, NewProject
@@ -522,6 +523,7 @@ async def delete_project(
                 conn,
                 token=x_step_up_token,
                 secret=NGINX_HMAC_SECRET,
+                previous_secrets=NGINX_HMAC_SECRET_PREVIOUS,
                 max_clock_skew_seconds=USER_TOKEN_MAX_CLOCK_SKEW_SECONDS,
                 auth_user=auth_user,
                 action="delete_project",

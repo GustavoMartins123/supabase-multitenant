@@ -95,6 +95,18 @@ KNOWN_OPTIONAL = {
     "SUPAVISOR_INTERNAL_URL": "default em runtime_config.py",
     "UVICORN_WORKERS": "override opcional de workers Uvicorn por container (padrao automatico por CPU e pool em start.py)",
     "DOCKER_HOST": "endpoint do daemon Docker descartavel do harness run_isolated_lifecycle_tests.py, nunca runtime",
+    "PG_META_PREVIOUS_CRYPTO_KEYS": "chaves anteriores opcionais separadas por virgula para rotacao dual-key do postgres-meta",
+    "STUDIO_SERVICE_KEY_PREVIOUS_ENCRYPTION_KEYS": "chaves Fernet anteriores opcionais separadas por virgula para rotacao dual-key de transporte",
+    "STUDIO_GATEWAY_HMAC_SECRET_PREVIOUS": "segredos anteriores opcionais separados por virgula na verificacao HMAC do gateway",
+    "PROJECTS_API_HMAC_SECRET_PREVIOUS": "segredos anteriores opcionais separados por virgula na verificacao HMAC da Projects API",
+    "NGINX_HMAC_SECRET_PREVIOUS": "segredos anteriores opcionais separados por virgula na verificacao de tokens do Studio",
+    "ASSISTANT_EXECUTION_HMAC_SECRET_PREVIOUS": "segredos anteriores opcionais separados por virgula na prova de execucao do assistente",
+    "EDGE_BUNDLER_HMAC_SECRET_PREVIOUS": "segredos anteriores opcionais separados por virgula na verificacao HMAC do edge-bundler",
+    "HOST_AGENT_HMAC_SECRET_PREVIOUS": "segredos anteriores opcionais separados por virgula na verificacao HMAC do host-agent",
+    "ACCESS_ADMISSION_SECRET_PREVIOUS": "segredos anteriores opcionais separados por virgula na verificacao de admissao do key-authorizer",
+    "STUDIO_ANALYTICS_HMAC_SECRET_PREVIOUS": "segredos anteriores opcionais separados por virgula na verificacao HMAC de analytics",
+    "INTERNAL_HMAC_SECRET_PREVIOUS": "segredos anteriores opcionais separados por virgula na verificacao HMAC interna de push",
+    "TLS_AUTO_RENEWAL_INTERVAL_SECONDS": "intervalo em segundos da verificacao automatica de renovacao TLS privada no host-agent (padrao 21600, 0 desabilita)",
 }
 
 REAL_FILE_PASS_ALLOWLIST = {

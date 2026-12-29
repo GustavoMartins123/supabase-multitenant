@@ -2,6 +2,7 @@ local internal_hmac = require("security.internal_hmac")
 
 local M = {}
 local SECRET = os.getenv("STUDIO_ANALYTICS_HMAC_SECRET") or ""
+local PREVIOUS_SECRETS = os.getenv("STUDIO_ANALYTICS_HMAC_SECRET_PREVIOUS") or ""
 local SERVICE = "studio-server"
 local MAX_BODY_BYTES = 256 * 1024
 local MAX_QUERY_BYTES = 16 * 1024
@@ -130,7 +131,11 @@ function M.check()
     local verified, verify_status, verify_err = internal_hmac.verify_current_request(
         SECRET,
         SERVICE,
-        { max_skew = MAX_SKEW, nonce_cache = ngx.shared.internal_hmac_nonces }
+        {
+            max_skew = MAX_SKEW,
+            nonce_cache = ngx.shared.internal_hmac_nonces,
+            previous_secrets = PREVIOUS_SECRETS,
+        }
     )
     if not verified then
         return error_result(

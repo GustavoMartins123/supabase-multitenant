@@ -4,7 +4,30 @@ local secure_compare = require("security.secure_compare")
 local str = require("resty.string")
 
 local secret = os.getenv("INTERNAL_HMAC_SECRET") or ""
+local previous_secrets = os.getenv("INTERNAL_HMAC_SECRET_PREVIOUS") or ""
 local max_skew = tonumber(os.getenv("INTERNAL_HMAC_MAX_SKEW_SECONDS") or "60") or 60
+
+local function candidate_secrets(primary, previous_csv)
+    local result = {}
+    local seen = {}
+    local function add(value)
+        if type(value) ~= "string" then
+            return
+        end
+        local trimmed = value:match("^%s*(.-)%s*$")
+        if trimmed ~= "" and not seen[trimmed] then
+            seen[trimmed] = true
+            result[#result + 1] = trimmed
+        end
+    end
+    add(primary)
+    if type(previous_csv) == "string" and previous_csv ~= "" then
+        for item in previous_csv:gmatch("[^,]+") do
+            add(item)
+        end
+    end
+    return result
+end
 
 local function respond(status, message)
     ngx.status = status
@@ -118,13 +141,20 @@ local canonical = table.concat({
     body_hash,
 }, "\n")
 
-local expected_signature, sign_err = hmac_sha256.hex(secret, canonical)
-if not expected_signature then
-    ngx.log(ngx.ERR, "[PUSH] Falha ao calcular HMAC: ", sign_err or "erro desconhecido")
-    return ngx.exit(ngx.HTTP_INTERNAL_SERVER_ERROR)
+local candidates = candidate_secrets(secret, previous_secrets)
+local matched = false
+for _, candidate in ipairs(candidates) do
+    local expected_signature, sign_err = hmac_sha256.hex(candidate, canonical)
+    if not expected_signature then
+        ngx.log(ngx.ERR, "[PUSH] Falha ao calcular HMAC: ", sign_err or "erro desconhecido")
+        return ngx.exit(ngx.HTTP_INTERNAL_SERVER_ERROR)
+    end
+    if secure_compare.equals(provided_signature, expected_signature) then
+        matched = true
+    end
 end
 
-if not secure_compare.equals(provided_signature, expected_signature) then
+if not matched then
     ngx.log(ngx.WARN, "[PUSH] Assinatura HMAC invalida para /api/internal/push")
     return respond(ngx.HTTP_FORBIDDEN, "Invalid internal signature")
 end

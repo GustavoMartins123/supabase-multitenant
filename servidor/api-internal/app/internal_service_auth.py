@@ -435,17 +435,25 @@ async def _verify_internal_body_hash_and_nonce(
 ) -> JSONResponse | None:
     service, timestamp, nonce, signature, version = parsed
     target = request_target_from_scope(request.scope)
-    if not verify_internal_hmac_digest(
-        STUDIO_GATEWAY_HMAC_SECRET,
-        service=service,
-        method=request.method,
-        target=target,
-        body_hash=body_hash,
-        timestamp=timestamp,
-        nonce=nonce,
-        signature=signature,
-        version=version,
-    ):
+    candidates: list[str] = [runtime_config.STUDIO_GATEWAY_HMAC_SECRET or STUDIO_GATEWAY_HMAC_SECRET]
+    for previous_secret in getattr(runtime_config, "STUDIO_GATEWAY_HMAC_SECRET_PREVIOUS", ()):
+        if previous_secret and previous_secret not in candidates:
+            candidates.append(previous_secret)
+    signature_valid = False
+    for candidate_secret in candidates:
+        if verify_internal_hmac_digest(
+            candidate_secret,
+            service=service,
+            method=request.method,
+            target=target,
+            body_hash=body_hash,
+            timestamp=timestamp,
+            nonce=nonce,
+            signature=signature,
+            version=version,
+        ):
+            signature_valid = True
+    if not signature_valid:
         return _json_error(403, "Forbidden: Invalid internal HMAC signature")
 
     now = int(time.time())

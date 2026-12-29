@@ -107,6 +107,32 @@ function M.apply_current_request(secret, service, target)
     return true
 end
 
+function M.parse_secret_list(primary, previous)
+    local result = {}
+    local seen = {}
+    local function add(value)
+        if type(value) ~= "string" then
+            return
+        end
+        local trimmed = value:match("^%s*(.-)%s*$")
+        if trimmed ~= "" and not seen[trimmed] then
+            seen[trimmed] = true
+            result[#result + 1] = trimmed
+        end
+    end
+    add(primary)
+    if type(previous) == "table" then
+        for _, item in ipairs(previous) do
+            add(item)
+        end
+    elseif type(previous) == "string" and previous ~= "" then
+        for item in previous:gmatch("[^,]+") do
+            add(item)
+        end
+    end
+    return result
+end
+
 function M.verify_current_request(secret, expected_service, options)
     options = options or {}
     local max_skew = tonumber(options.max_skew) or 60
@@ -114,6 +140,11 @@ function M.verify_current_request(secret, expected_service, options)
     if not secret or secret == "" then
         return nil, ngx.HTTP_INTERNAL_SERVER_ERROR, "internal HMAC secret is missing"
     end
+    local previous = options.previous_secrets
+    if previous == nil and expected_service == "projects-api" then
+        previous = os.getenv("PROJECTS_API_HMAC_SECRET_PREVIOUS")
+    end
+    local candidates = M.parse_secret_list(secret, previous)
     local headers = ngx.req.get_headers()
     local version = get_header(headers, "X-Internal-Version") or ""
     local service = get_header(headers, "X-Internal-Service") or ""
@@ -144,11 +175,17 @@ function M.verify_current_request(secret, expected_service, options)
     local body_hash, hash_err = M.sha256_hex(body)
     if not body_hash then return nil, ngx.HTTP_INTERNAL_SERVER_ERROR, hash_err or "Failed to hash body" end
     local canonical = M.canonical(service, ngx.req.get_method(), ngx.var.request_uri, timestamp, nonce, body_hash)
-    local expected_signature, sign_err = hmac_sha256.hex(secret, canonical)
-    if not expected_signature then
-        return nil, ngx.HTTP_INTERNAL_SERVER_ERROR, sign_err or "Failed to sign request"
+    local matched = false
+    for _, candidate in ipairs(candidates) do
+        local expected_signature, sign_err = hmac_sha256.hex(candidate, canonical)
+        if not expected_signature then
+            return nil, ngx.HTTP_INTERNAL_SERVER_ERROR, sign_err or "Failed to sign request"
+        end
+        if secure_compare.equals(provided_signature, expected_signature) then
+            matched = true
+        end
     end
-    if not secure_compare.equals(provided_signature, expected_signature) then
+    if not matched then
         return nil, ngx.HTTP_FORBIDDEN, "Invalid internal signature"
     end
     if not nonce_cache then

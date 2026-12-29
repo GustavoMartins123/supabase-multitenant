@@ -32,12 +32,14 @@ def resolve_user_claims_from_hmac_token(
     secret: str,
     max_clock_skew_seconds: int,
     now: int | None = None,
+    previous_secrets: tuple[str, ...] | list[str] = (),
 ) -> tuple[uuid.UUID, dict[str, Any]]:
     user_id = resolve_user_id_from_hmac_token(
         request,
         secret=secret,
         max_clock_skew_seconds=max_clock_skew_seconds,
         now=now,
+        previous_secrets=previous_secrets,
     )
     token = (request.headers.get("X-User-Token") or "").strip()
     payload = _decode_base64url_json(token.split(".", 2)[1])
@@ -52,6 +54,7 @@ def resolve_user_id_from_hmac_token(
     secret: str,
     max_clock_skew_seconds: int,
     now: int | None = None,
+    previous_secrets: tuple[str, ...] | list[str] = (),
 ) -> uuid.UUID:
     token = (request.headers.get("X-User-Token") or "").strip()
     if not token:
@@ -62,16 +65,25 @@ def resolve_user_id_from_hmac_token(
         raise HTTPException(401, "X-User-Token inválido")
 
     _, encoded_payload, signature = parts
+    candidates: list[str] = [secret]
+    for item in previous_secrets:
+        if item and item not in candidates:
+            candidates.append(item)
     try:
-        expected_signature = hmac.new(
-            secret.encode("utf-8"),
-            encoded_payload.encode("ascii"),
-            hashlib.sha256,
-        ).hexdigest()
+        encoded_bytes = encoded_payload.encode("ascii")
+        signature_valid = False
+        for candidate in candidates:
+            expected_signature = hmac.new(
+                candidate.encode("utf-8"),
+                encoded_bytes,
+                hashlib.sha256,
+            ).hexdigest()
+            if hmac.compare_digest(signature, expected_signature):
+                signature_valid = True
     except UnicodeEncodeError as exc:
         raise HTTPException(401, "X-User-Token inválido") from exc
 
-    if not hmac.compare_digest(signature, expected_signature):
+    if not signature_valid:
         raise HTTPException(401, "X-User-Token com assinatura inválida")
 
     payload = _decode_base64url_json(encoded_payload)

@@ -46,6 +46,7 @@ from .host_agent_protocol import (
 from .security import PathConfinementError, resolve_project_dir
 from .envfile import read_canonical_env_value
 from .storage_recovery import recover_stale_storage_maintenance_journals
+from .tls_renewal import run_tls_renewal_once
 
 AGENT_VERSION = "1.0.0"
 LEASE_REAP_GRACE_SECONDS = 60
@@ -126,6 +127,8 @@ class HostAgent:
             asyncio.create_task(self._lease_reaper_loop(), name="lease-reaper"),
             asyncio.create_task(self._lease_loop(), name="lease-loop"),
         ]
+        if self.config.tls_auto_renewal_interval > 0:
+            tasks.append(asyncio.create_task(self._tls_renewal_loop(), name="tls-renewal"))
         await self._stopping.wait()
         logger.info("encerrando: aguardando comandos em execucao...")
         for task in tasks:
@@ -198,6 +201,20 @@ class HostAgent:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("heartbeat do worker falhou: %s", exc)
             await asyncio.sleep(self.config.heartbeat_interval)
+
+    async def _tls_renewal_loop(self) -> None:
+        interval = self.config.tls_auto_renewal_interval
+        if interval <= 0:
+            return
+        while not self._stopping.is_set():
+            try:
+                await asyncio.to_thread(run_tls_renewal_once, self.config)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("renovacao automatica de TLS falhou: %s", exc)
+            try:
+                await asyncio.wait_for(self._stopping.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
 
     async def _lease_reaper_loop(self) -> None:
         """Marca como failed comandos cujo lease expirou (agent morto)."""
@@ -462,18 +479,22 @@ class HostAgent:
         args: dict[str, Any],
     ) -> tuple[str, str] | None:
         """Fail-closed: assinatura HMAC, argumentos e autorizacao."""
-        if not verify_command_signature(
-            self.config.hmac_secret,
-            record["signature"],
-            command_id=str(record["id"]),
-            command=command,
-            project=project,
-            project_uuid=str(record["project_uuid"]) if record["project_uuid"] else None,
-            requested_by=str(record["requested_by"]) if record["requested_by"] else None,
-            args=args,
-            issued_at=record["issued_at"],
-            timeout_seconds=int(record["timeout_seconds"]),
-        ):
+        signature_valid = False
+        for candidate_secret in (self.config.hmac_secret, *self.config.hmac_previous_secrets):
+            if verify_command_signature(
+                candidate_secret,
+                record["signature"],
+                command_id=str(record["id"]),
+                command=command,
+                project=project,
+                project_uuid=str(record["project_uuid"]) if record["project_uuid"] else None,
+                requested_by=str(record["requested_by"]) if record["requested_by"] else None,
+                args=args,
+                issued_at=record["issued_at"],
+                timeout_seconds=int(record["timeout_seconds"]),
+            ):
+                signature_valid = True
+        if not signature_valid:
             return ("signature_invalid", "Assinatura HMAC da intencao nao confere.")
 
         if intent_is_expired(record["issued_at"]):

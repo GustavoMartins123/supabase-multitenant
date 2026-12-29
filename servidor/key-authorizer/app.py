@@ -31,6 +31,40 @@ DB_DSN = os.environ['DB_DSN']
 ADMISSION_SECRET = os.environ['ACCESS_ADMISSION_SECRET']
 if not GATEWAY_TOKEN_RE.fullmatch(ADMISSION_SECRET):
     raise RuntimeError('Invalid ACCESS_ADMISSION_SECRET')
+
+
+def _parse_previous_admission_secrets(raw: str | None) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    seen: set[str] = set()
+    values: list[str] = []
+    for item in raw.split(','):
+        candidate = item.strip()
+        if not candidate:
+            continue
+        if not GATEWAY_TOKEN_RE.fullmatch(candidate):
+            raise RuntimeError('Invalid ACCESS_ADMISSION_SECRET_PREVIOUS')
+        if candidate not in seen:
+            seen.add(candidate)
+            values.append(candidate)
+    return tuple(values)
+
+
+ADMISSION_SECRET_PREVIOUS = _parse_previous_admission_secrets(
+    os.environ.get('ACCESS_ADMISSION_SECRET_PREVIOUS')
+)
+
+
+def _verify_admission_secret(provided: str) -> bool:
+    candidates: list[str] = [ADMISSION_SECRET]
+    for candidate in ADMISSION_SECRET_PREVIOUS:
+        if candidate not in candidates:
+            candidates.append(candidate)
+    matched = False
+    for candidate in candidates:
+        if hmac.compare_digest(provided, candidate):
+            matched = True
+    return matched
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 _pool = None
 _engine = None
@@ -391,7 +425,7 @@ async def _record_last_used(key_id) -> None:
 
 @app.post('/v1/admit', status_code=204)
 async def admit(body: AdmissionRequest, x_admission_secret: str = Header()):
-    if not hmac.compare_digest(x_admission_secret, ADMISSION_SECRET):
+    if not _verify_admission_secret(x_admission_secret):
         raise _forbidden()
     if body.method not in {'GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS'}:
         raise HTTPException(405, 'Method not permitted')
@@ -451,7 +485,7 @@ async def authorize(request: Request):
 
 @app.post('/v1/check-discovery', status_code=204)
 async def check_discovery(body: AdmissionRequest, x_admission_secret: str = Header(), x_gateway_admission: str = Header()):
-    if not hmac.compare_digest(x_admission_secret, ADMISSION_SECRET) or body.project_ref or body.gateway_token:
+    if not _verify_admission_secret(x_admission_secret) or body.project_ref or body.gateway_token:
         raise _forbidden()
     async with _pool.acquire() as conn:
         project, key, _ = await discovery_identity(conn, body)

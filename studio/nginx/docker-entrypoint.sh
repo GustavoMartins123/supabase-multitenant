@@ -114,8 +114,60 @@ if [ "$STUDIO_ANALYTICS_HMAC_SECRET" = "$STUDIO_GATEWAY_HMAC_SECRET" ] \
 fi
 
 CA_BUNDLE="/var/run/studio-ca-bundle.pem"
-cat /etc/ssl/certs/ca-certificates.crt "$EXTRA_CA_CERT_FILE" > "$CA_BUNDLE"
-chmod 644 "$CA_BUNDLE"
+validate_ca_file() {
+    ca_file="$1"
+    [ -s "$ca_file" ] || return 1
+    grep -q "BEGIN CERTIFICATE" "$ca_file" || return 1
+    openssl crl2pkcs7 -nocrl -certfile "$ca_file" 2>/dev/null | openssl pkcs7 -print_certs -noout >/dev/null 2>&1
+}
+
+rebuild_ca_bundle() {
+    bundle_tmp="${CA_BUNDLE}.tmp.$$"
+    cat /etc/ssl/certs/ca-certificates.crt "$EXTRA_CA_CERT_FILE" > "$bundle_tmp"
+    chmod 644 "$bundle_tmp"
+    mv -f "$bundle_tmp" "$CA_BUNDLE"
+}
+
+tls_fingerprint() {
+    sha256sum /config/ssl/server.pem /config/ssl/server.key "$EXTRA_CA_CERT_FILE" /config/ssl/ca.pem 2>/dev/null | sha256sum | awk '{print $1}'
+}
+
+leaf_matches_key() {
+    cert_pub=$(openssl x509 -in /config/ssl/server.pem -noout -pubkey 2>/dev/null || true)
+    key_pub=$(openssl pkey -in /config/ssl/server.key -pubout 2>/dev/null || true)
+    [ -n "$cert_pub" ] && [ "$cert_pub" = "$key_pub" ]
+}
+
+maybe_renew_studio_leaf() {
+    renew_seconds="${TLS_LEAF_RENEW_SECONDS:-2592000}"
+    ca_key_path="${STUDIO_CA_KEY_FILE:-/config/ssl/ca.key}"
+    [ -s "$ca_key_path" ] || return 0
+    [ -w /config/ssl ] || return 0
+    if openssl x509 -in /config/ssl/server.pem -noout -checkend "$renew_seconds" >/dev/null 2>&1; then
+        return 0
+    fi
+    tmp_dir=$(mktemp -d /config/ssl/.renew.XXXXXX) || return 1
+    san_line=$(openssl x509 -in /config/ssl/server.pem -noout -ext subjectAltName 2>/dev/null | sed -n '2p' | sed 's/IP Address:/IP:/g; s/, */,/g; s/^ *//')
+    if [ -z "$san_line" ]; then
+        san_line="DNS:authelia,DNS:nginx,DNS:localhost,IP:127.0.0.1"
+    fi
+    subject_cn=$(openssl x509 -in /config/ssl/server.pem -noout -subject -nameopt RFC2253 2>/dev/null | sed -n 's/^subject=.*CN=\([^,]*\).*/\1/p')
+    if [ -z "$subject_cn" ]; then
+        subject_cn="nginx"
+    fi
+    printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "$san_line" > "$tmp_dir/server.ext"
+    if openssl req -nodes -new -newkey rsa:3072 -sha256 -subj "/CN=$subject_cn" -keyout "$tmp_dir/server.key" -out "$tmp_dir/server.csr" >/dev/null 2>&1 \
+        && openssl x509 -req -in "$tmp_dir/server.csr" -CA /config/ssl/ca.pem -CAkey "$ca_key_path" -CAcreateserial -CAserial "$tmp_dir/ca.srl" -days 825 -sha256 -extfile "$tmp_dir/server.ext" -out "$tmp_dir/server.pem" >/dev/null 2>&1 \
+        && openssl x509 -in "$tmp_dir/server.pem" -noout -checkhost nginx >/dev/null 2>&1; then
+        chmod 600 "$tmp_dir/server.key"
+        chmod 644 "$tmp_dir/server.pem"
+        mv -f "$tmp_dir/server.key" /config/ssl/server.key
+        mv -f "$tmp_dir/server.pem" /config/ssl/server.pem
+    fi
+    rm -rf "$tmp_dir"
+}
+
+rebuild_ca_bundle
 
 PROFILE_PICTURES_DIR="/config/profile-pictures"
 mkdir -p "$PROFILE_PICTURES_DIR"
@@ -123,4 +175,73 @@ chown -R 65534:65534 "$PROFILE_PICTURES_DIR" 2>/dev/null || true
 find "$PROFILE_PICTURES_DIR" -type d -exec chmod 700 {} +
 find "$PROFILE_PICTURES_DIR" -type f -exec chmod 600 {} +
 
-exec openresty -g "env STUDIO_GATEWAY_HMAC_SECRET; env PROJECTS_API_HMAC_SECRET; env STUDIO_ANALYTICS_HMAC_SECRET; daemon off;"
+TLS_WATCH_INTERVAL="${TLS_WATCH_INTERVAL_SECONDS:-60}"
+INITIAL_TLS_FP=$(tls_fingerprint)
+
+watch_tls() {
+    last_fp="$1"
+    SLEEP_PID=""
+    trap 'if [ -n "$SLEEP_PID" ]; then kill "$SLEEP_PID" 2>/dev/null || true; fi; exit 0' TERM INT
+    while :; do
+        sleep "$TLS_WATCH_INTERVAL" &
+        SLEEP_PID=$!
+        wait "$SLEEP_PID" || exit 0
+        SLEEP_PID=""
+        maybe_renew_studio_leaf || true
+        current_fp=$(tls_fingerprint)
+        if [ "$current_fp" != "$last_fp" ]; then
+            if leaf_matches_key && validate_ca_file "$EXTRA_CA_CERT_FILE"; then
+                bundle_backup="${CA_BUNDLE}.bak.$$"
+                cp -p "$CA_BUNDLE" "$bundle_backup" 2>/dev/null || true
+                if rebuild_ca_bundle && openresty -t >/dev/null 2>&1; then
+                    rm -f "$bundle_backup"
+                    if openresty -s reload >/dev/null 2>&1; then
+                        last_fp="$current_fp"
+                        echo "[entrypoint] TLS reloaded" >&2
+                    else
+                        echo "[entrypoint] WARN: openresty reload failed after TLS change" >&2
+                    fi
+                else
+                    if [ -f "$bundle_backup" ]; then
+                        mv -f "$bundle_backup" "$CA_BUNDLE"
+                    fi
+                    echo "[entrypoint] WARN: TLS validation failed; keeping previous CA bundle" >&2
+                fi
+            fi
+        fi
+    done
+}
+
+openresty -g "env STUDIO_GATEWAY_HMAC_SECRET; env PROJECTS_API_HMAC_SECRET; env STUDIO_ANALYTICS_HMAC_SECRET; env PROJECTS_API_HMAC_SECRET_PREVIOUS; env STUDIO_ANALYTICS_HMAC_SECRET_PREVIOUS; env INTERNAL_HMAC_SECRET_PREVIOUS; daemon off;" &
+OPENRESTY_PID=$!
+WATCHER_PID=""
+
+cleanup() {
+    if [ -n "$WATCHER_PID" ]; then
+        kill "$WATCHER_PID" 2>/dev/null || true
+        wait "$WATCHER_PID" 2>/dev/null || true
+    fi
+    if [ -n "$OPENRESTY_PID" ]; then
+        kill -TERM "$OPENRESTY_PID" 2>/dev/null || true
+        wait "$OPENRESTY_PID" 2>/dev/null || true
+    fi
+}
+
+trap 'trap - EXIT TERM INT; cleanup; exit 143' TERM
+trap 'trap - EXIT TERM INT; cleanup; exit 130' INT
+trap 'trap - EXIT; cleanup' EXIT
+
+case "$TLS_WATCH_INTERVAL" in
+    ''|0|*[!0-9]*)
+        ;;
+    *)
+        watch_tls "$INITIAL_TLS_FP" &
+        WATCHER_PID=$!
+        ;;
+esac
+
+wait "$OPENRESTY_PID"
+STATUS=$?
+trap - EXIT
+cleanup
+exit "$STATUS"

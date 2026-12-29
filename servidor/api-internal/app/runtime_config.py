@@ -11,7 +11,7 @@ import re
 import ssl
 import urllib.parse
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, MultiFernet
 
 from app.project_secrets import ProjectSecretError, ProjectSecretManager
 
@@ -30,24 +30,50 @@ def _read_bounded_integer(name: str, *, default: int, minimum: int) -> int:
     return value
 
 
+def _parse_csv_secrets(name: str) -> tuple[str, ...]:
+    seen: set[str] = set()
+    values: list[str] = []
+    for item in os.getenv(name, "").split(","):
+        cleaned = item.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            values.append(cleaned)
+    return tuple(values)
+
+
 DB_DSN = os.getenv("DB_DSN")
 HOST_AGENT_HMAC_SECRET = os.getenv("HOST_AGENT_HMAC_SECRET")
 PROJECT_SECRETS_MASTER_KEY = os.getenv("PROJECT_SECRETS_MASTER_KEY")
 PROJECT_SECRETS_MASTER_KEY_ID = os.getenv(
     "PROJECT_SECRETS_MASTER_KEY_ID", "project-secrets-master-v1"
 )
-PROJECT_SECRETS_PREVIOUS_MASTER_KEYS = tuple(
-    key.strip()
-    for key in os.getenv("PROJECT_SECRETS_PREVIOUS_MASTER_KEYS", "").split(",")
-    if key.strip()
+PROJECT_SECRETS_PREVIOUS_MASTER_KEYS = _parse_csv_secrets(
+    "PROJECT_SECRETS_PREVIOUS_MASTER_KEYS"
 )
 PG_META_CRYPTO_KEY = os.getenv("PG_META_CRYPTO_KEY")
+PG_META_PREVIOUS_CRYPTO_KEYS = _parse_csv_secrets("PG_META_PREVIOUS_CRYPTO_KEYS")
 STUDIO_SERVICE_KEY_ENCRYPTION_KEY = os.getenv("STUDIO_SERVICE_KEY_ENCRYPTION_KEY")
+STUDIO_SERVICE_KEY_PREVIOUS_ENCRYPTION_KEYS = _parse_csv_secrets(
+    "STUDIO_SERVICE_KEY_PREVIOUS_ENCRYPTION_KEYS"
+)
 NGINX_HMAC_SECRET = os.getenv("NGINX_HMAC_SECRET")
+NGINX_HMAC_SECRET_PREVIOUS = _parse_csv_secrets("NGINX_HMAC_SECRET_PREVIOUS")
 STUDIO_GATEWAY_HMAC_SECRET = os.getenv("STUDIO_GATEWAY_HMAC_SECRET")
+STUDIO_GATEWAY_HMAC_SECRET_PREVIOUS = _parse_csv_secrets(
+    "STUDIO_GATEWAY_HMAC_SECRET_PREVIOUS"
+)
 PROJECTS_API_HMAC_SECRET = os.getenv("PROJECTS_API_HMAC_SECRET")
+PROJECTS_API_HMAC_SECRET_PREVIOUS = _parse_csv_secrets(
+    "PROJECTS_API_HMAC_SECRET_PREVIOUS"
+)
 ASSISTANT_EXECUTION_HMAC_SECRET = os.getenv("ASSISTANT_EXECUTION_HMAC_SECRET")
+ASSISTANT_EXECUTION_HMAC_SECRET_PREVIOUS = _parse_csv_secrets(
+    "ASSISTANT_EXECUTION_HMAC_SECRET_PREVIOUS"
+)
 EDGE_BUNDLER_HMAC_SECRET = os.getenv("EDGE_BUNDLER_HMAC_SECRET")
+EDGE_BUNDLER_HMAC_SECRET_PREVIOUS = _parse_csv_secrets(
+    "EDGE_BUNDLER_HMAC_SECRET_PREVIOUS"
+)
 INTERNAL_HMAC_NONCE_STORE_PATH = (
     os.getenv(
         "INTERNAL_HMAC_NONCE_STORE_PATH",
@@ -175,10 +201,20 @@ if not re.fullmatch(r"[0-9a-f]{64}", ASSISTANT_EXECUTION_HMAC_SECRET):
     raise RuntimeError(
         "ASSISTANT_EXECUTION_HMAC_SECRET must be 64 lowercase hexadecimal characters"
     )
+for previous_exec in ASSISTANT_EXECUTION_HMAC_SECRET_PREVIOUS:
+    if not re.fullmatch(r"[0-9a-f]{64}", previous_exec):
+        raise RuntimeError(
+            "ASSISTANT_EXECUTION_HMAC_SECRET_PREVIOUS entries must be 64 lowercase hexadecimal characters"
+        )
 if not re.fullmatch(r"[0-9a-f]{64}", EDGE_BUNDLER_HMAC_SECRET):
     raise RuntimeError(
         "EDGE_BUNDLER_HMAC_SECRET must be 64 lowercase hexadecimal characters"
     )
+for previous_bundler in EDGE_BUNDLER_HMAC_SECRET_PREVIOUS:
+    if not re.fullmatch(r"[0-9a-f]{64}", previous_bundler):
+        raise RuntimeError(
+            "EDGE_BUNDLER_HMAC_SECRET_PREVIOUS entries must be 64 lowercase hexadecimal characters"
+        )
 if hmac.compare_digest(STUDIO_GATEWAY_HMAC_SECRET, PROJECTS_API_HMAC_SECRET):
     raise RuntimeError(
         "STUDIO_GATEWAY_HMAC_SECRET and PROJECTS_API_HMAC_SECRET must be distinct"
@@ -213,7 +249,15 @@ try:
         wrapping_key_id=PROJECT_SECRETS_MASTER_KEY_ID,
         previous_master_keys=PROJECT_SECRETS_PREVIOUS_MASTER_KEYS,
     )
-    service_key_transport_fernet = Fernet(STUDIO_SERVICE_KEY_ENCRYPTION_KEY.encode())
+    _service_key_fernets = [
+        Fernet(STUDIO_SERVICE_KEY_ENCRYPTION_KEY.encode()),
+        *(
+            Fernet(key.encode())
+            for key in STUDIO_SERVICE_KEY_PREVIOUS_ENCRYPTION_KEYS
+            if key != STUDIO_SERVICE_KEY_ENCRYPTION_KEY
+        ),
+    ]
+    service_key_transport_fernet = MultiFernet(_service_key_fernets)
 except (ProjectSecretError, ValueError) as exc:
     raise RuntimeError(
         "Invalid project-secret or Studio service-key encryption key. "

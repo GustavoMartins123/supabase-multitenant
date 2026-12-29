@@ -94,6 +94,7 @@ def resolve_step_up_grant(
     secret: str,
     max_clock_skew_seconds: int,
     now: int | None = None,
+    previous_secrets: tuple[str, ...] | list[str] = (),
 ) -> dict[str, Any]:
     """Verify a grant without granting authority or consuming it."""
 
@@ -112,12 +113,20 @@ def resolve_step_up_grant(
         encoded_payload_bytes = encoded_payload.encode("ascii", errors="strict")
     except UnicodeEncodeError:
         _forbidden()
-    expected_signature = hmac.new(
-        _derived_signing_key(secret),
-        encoded_payload_bytes,
-        hashlib.sha256,
-    ).hexdigest()
-    if not hmac.compare_digest(signature, expected_signature):
+    candidates: list[str] = [secret]
+    for item in previous_secrets:
+        if item and item not in candidates:
+            candidates.append(item)
+    signature_valid = False
+    for candidate in candidates:
+        expected_signature = hmac.new(
+            _derived_signing_key(candidate),
+            encoded_payload_bytes,
+            hashlib.sha256,
+        ).hexdigest()
+        if hmac.compare_digest(signature, expected_signature):
+            signature_valid = True
+    if not signature_valid:
         _forbidden()
 
     payload = _decode_base64url_json(encoded_payload)
@@ -205,6 +214,7 @@ async def consume_step_up_grant(
     project_id: uuid.UUID,
     project_ref: str,
     resource_id: str,
+    previous_secrets: tuple[str, ...] | list[str] = (),
 ) -> dict[str, Any]:
     """Validate all bindings and atomically mark a grant as used."""
 
@@ -215,6 +225,7 @@ async def consume_step_up_grant(
         token,
         secret=secret,
         max_clock_skew_seconds=max_clock_skew_seconds,
+        previous_secrets=previous_secrets,
     )
     actor_id = str(auth_user.get("db_user_id") or "")
     login_session = str(auth_user.get("login_session") or "")
