@@ -314,9 +314,10 @@ class _RegistryConnectProxy:
                         break
                     continue
                 for key, mask in events:
-                    sock = key.fileobj
-                    if not isinstance(sock, socket.socket):
+                    fileobj = key.fileobj
+                    if not isinstance(fileobj, socket.socket):
                         return
+                    sock = fileobj
                     peer = peer_of[sock]
                     if (mask & selectors.EVENT_WRITE) and pending[sock] and write_open[sock]:
                         try:

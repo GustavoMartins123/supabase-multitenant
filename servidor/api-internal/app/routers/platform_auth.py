@@ -331,7 +331,9 @@ async def proxy_project_auth_admin(
     headers["apikey"] = service_key
 
     target_url = _gotrue_internal_url(project_name, gotrue_path)
-    query_items = list(request.query_params.multi_items())
+    query_items: list[tuple[str, str | int | float | bool | None]] = [
+        (key, value) for key, value in request.query_params.multi_items()
+    ]
     if httpx.AsyncClient is not _DEFAULT_ASYNC_CLIENT:
         try:
             async with httpx.AsyncClient(

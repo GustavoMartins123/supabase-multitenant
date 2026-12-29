@@ -110,7 +110,7 @@ services:
     logging: *vector-logging
     depends_on:
       studio:
-        condition: service_started
+        condition: service_healthy
       studio-assistant:
         condition: service_healthy
     networks: [default, rede-supabase, assistant]
@@ -169,7 +169,7 @@ services:
     container_name: supabase-studio
     oom_score_adj: 0
     image: ghcr.io/gustavomartins123/multitenant-studio:20290c7-context-v21
-    pull_policy: always
+    pull_policy: missing
     restart: unless-stopped
     logging: *vector-logging
     healthcheck:

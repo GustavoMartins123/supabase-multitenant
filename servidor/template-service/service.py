@@ -290,8 +290,8 @@ class Templates:
             if resolve_timeout is not None
             else _env_positive_float("MAILER_RESOLVE_TIMEOUT_SECONDS", 10.0)
         )
-        self.cache = OrderedDict()
-        self.requests = OrderedDict()
+        self.cache: OrderedDict[tuple[str, str], tuple[float, str, str]] = OrderedDict()
+        self.requests: OrderedDict[tuple[str, str, str], tuple[float, int]] = OrderedDict()
         self.cache_bytes = 0
         self.max_cache_bytes = max_cache_bytes
         self._memory_pressure_fn = memory_pressure_fn

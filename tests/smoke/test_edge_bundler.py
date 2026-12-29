@@ -25,11 +25,36 @@ import httpx
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "servidor/api-internal"))
-sys.path.insert(0, str(ROOT / "servidor/edge-bundler"))
+BUNDLER_ROOT = ROOT / "servidor/edge-bundler"
 
 from app import edge_bundler
-import policy as bundler_policy
-import server as bundler_server
+
+
+def _load_bundler_modules():
+    previous_policy = sys.modules.get("policy")
+    policy_spec = importlib.util.spec_from_file_location(
+        "edge_bundler_policy", BUNDLER_ROOT / "policy.py"
+    )
+    assert policy_spec is not None and policy_spec.loader is not None
+    policy_mod = importlib.util.module_from_spec(policy_spec)
+    server_spec = importlib.util.spec_from_file_location(
+        "edge_bundler_server", BUNDLER_ROOT / "server.py"
+    )
+    assert server_spec is not None and server_spec.loader is not None
+    server_mod = importlib.util.module_from_spec(server_spec)
+    try:
+        sys.modules["policy"] = policy_mod
+        policy_spec.loader.exec_module(policy_mod)
+        server_spec.loader.exec_module(server_mod)
+    finally:
+        if previous_policy is None:
+            sys.modules.pop("policy", None)
+        else:
+            sys.modules["policy"] = previous_policy
+    return policy_mod, server_mod
+
+
+bundler_policy, bundler_server = _load_bundler_modules()
 
 
 class EdgeBundlerSmokeTests(unittest.TestCase):

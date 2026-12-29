@@ -16,9 +16,28 @@ updates:
     directories:
       - /
       - /servidor/api-internal
+      - /servidor/client-configuration
       - /servidor/host-agent
       - /servidor/key-authorizer
+      - /servidor/template-service
       - /servidor/traefik/geoip
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: gomod
+    directories:
+      - /servidor/traefik/plugins-local/src/github.com/GustavoMartins123/gatewayadmission
+      - /servidor/traefik/plugins-local/src/github.com/GustavoMartins123/geoblock
+      - /servidor/traefik/plugins-local/src/github.com/GustavoMartins123/supabaseguard
+      - /servidor/traefik/guard-daemon
+      - /servidor/template-service/engine
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /studio/assistant
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -27,14 +46,20 @@ updates:
     directories:
       - /servidor
       - /servidor/traefik
+      - /servidor/traefik/guard-daemon
       - /servidor/api-internal
+      - /servidor/client-configuration
+      - /servidor/edge-bundler
       - /servidor/generateProject
       - /servidor/key-authorizer
+      - /servidor/postgres-meta
+      - /servidor/template-service
       - /servidor/traefik/geoip
       - /servidor/volumes/analytics
       - /servidor/volumes/db
       - /servidor/volumes/realtime
       - /studio
+      - /studio/assistant
       - /studio/postgres
       - /studio/studio-slug
     schedule:

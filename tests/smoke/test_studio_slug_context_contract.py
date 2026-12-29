@@ -207,7 +207,7 @@ class StudioSlugContextContractTest(unittest.TestCase):
         maintenance = yaml.safe_load((ROOT / "studio/docker-compose.maintenance.yml").read_text(encoding="utf-8"))
         service = runtime["services"]["studio"]
         self.assertNotIn("build", service)
-        self.assertEqual(service["pull_policy"], "always")
+        self.assertEqual(service["pull_policy"], "missing")
         self.assertEqual(service["image"], maintenance["services"]["studio"]["image"])
         self.assertTrue(service["image"].endswith(":20290c7-context-v21"))
         self.assertEqual(maintenance["services"]["studio"]["build"]["context"], "./studio-slug")

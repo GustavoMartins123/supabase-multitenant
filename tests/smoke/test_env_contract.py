@@ -45,6 +45,62 @@ class EnvContractToolTest(unittest.TestCase):
             with mock.patch.object(tool, "ROOT", root):
                 self.assertEqual(tool.scan_python(), {"HOST_AGENT_DB_PASSWORD"})
 
+    def test_check_parity_reports_undeclared_lua_and_service_python_vars(self) -> None:
+        tool = load_tool()
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            for rel in tool.EXAMPLE_FILES:
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("", encoding="utf-8")
+            setup = root / "setup.sh"
+            setup.write_text("", encoding="utf-8")
+            lua_file = root / "studio/nginx/lua/sample.lua"
+            lua_file.parent.mkdir(parents=True, exist_ok=True)
+            lua_file.write_text(
+                'local x = os.getenv("UNDECLARED_LUA_ONLY")\n',
+                encoding="utf-8",
+            )
+            service_cases = (
+                (
+                    "servidor/key-authorizer/app.py",
+                    'import os\nos.environ.get("UNDECLARED_KEY_AUTHORIZER")\n',
+                    "UNDECLARED_KEY_AUTHORIZER",
+                ),
+                (
+                    "servidor/client-configuration/app.py",
+                    'import os\nos.environ["UNDECLARED_CLIENT_CONFIG"]\n',
+                    "UNDECLARED_CLIENT_CONFIG",
+                ),
+                (
+                    "servidor/template-service/service.py",
+                    (
+                        'import os\n'
+                        'os.getenv("UNDECLARED_TEMPLATE_SERVICE", "")\n'
+                        'os.getenv("MAILER_TEMPLATE_" + name + "_FILE", "")\n'
+                    ),
+                    "UNDECLARED_TEMPLATE_SERVICE",
+                ),
+                (
+                    "servidor/edge-bundler/server.py",
+                    'import os\nos.environ.get("UNDECLARED_EDGE_BUNDLER", "")\n',
+                    "UNDECLARED_EDGE_BUNDLER",
+                ),
+            )
+            for relative, content, _ in service_cases:
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            report = tool.Report()
+            with mock.patch.object(tool, "ROOT", root):
+                tool.check_parity(report)
+            joined = "\n".join(report.errors)
+            self.assertIn("Lua consome UNDECLARED_LUA_ONLY", joined)
+            for _, _, expected_var in service_cases:
+                with self.subTest(expected_var=expected_var):
+                    self.assertIn(f"Python consome {expected_var}", joined)
+            self.assertNotIn("MAILER_TEMPLATE_", joined)
+
     def test_tool_passes_on_the_current_tree(self) -> None:
         completed = subprocess.run(
             [sys.executable, str(TOOL)],
@@ -215,7 +271,7 @@ class EnvComposeEnvSynthesisTest(unittest.TestCase):
         with mock.patch.object(tool.shutil, "which", return_value="docker"), mock.patch.object(tool.subprocess, "run", side_effect=check):
             tool.check_compose_profiles(report)
         self.assertEqual(report.errors, [])
-        self.assertEqual(len(seen), 4)
+        self.assertEqual(len(seen), 8)
 
     def test_requested_compose_validation_fails_without_docker(self) -> None:
         tool = load_tool()
@@ -249,9 +305,13 @@ class EnvComposeEnvSynthesisTest(unittest.TestCase):
         tool = load_tool()
         source = inspect.getsource(tool.check_compose_profiles)
         self.assertIn("servidor/docker-compose.yml", source)
+        self.assertIn("servidor/docker-compose.desktop-wsl.yml", source)
         self.assertIn("servidor/docker-compose-api.yml", source)
         self.assertIn("traefik/docker-compose.yml", source)
+        self.assertIn("traefik/docker-compose.desktop-wsl.yml", source)
         self.assertIn("studio/docker-compose.yml", source)
+        self.assertIn("studio/docker-compose.desktop-wsl.yml", source)
+        self.assertIn("studio/docker-compose.maintenance.yml", source)
         self.assertNotIn("docker-compose.single-node.yml", source)
         self.assertNotIn("docker-compose.split-node.yml", source)
 

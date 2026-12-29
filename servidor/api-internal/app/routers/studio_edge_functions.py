@@ -1947,6 +1947,7 @@ async def function_bundle(ref: str, slug: str, body: BundleBody, request: Reques
             return current
         registries_to_bundle = await load_active_registries_for_bundle(conn, project)
         files_to_bundle = copy.deepcopy(current['files'])
+    assert files_to_bundle is not None
     eszip_bytes = await _bundle_outside_lock(files_to_bundle, registries=registries_to_bundle)
     async with management_context(ref, request, response, pool) as (conn, project, _, config):
         state = await _load_async(project)
@@ -1985,6 +1986,7 @@ async def function_publish(ref: str, slug: str, body: PublishBody, request: Requ
             quotas, _ = await load_project_quotas(conn, project['id'])
             return await _detail_async(project, proposed, slug, True, verify_jwt=verify_jwt, quotas=quotas)
 
+    assert files_to_bundle is not None
     eszip_bytes = await _bundle_outside_lock(files_to_bundle, registries=registries_to_bundle)
     async with management_context(ref, request, response, pool) as (conn, project, actor, config):
         if not config['enabled']:

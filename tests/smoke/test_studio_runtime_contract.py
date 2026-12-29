@@ -24,10 +24,10 @@ class StudioRuntimeContractTests(unittest.TestCase):
         self.assertIn("start_period: 20s", self.studio)
         self.assertIn("timeout: 10s", self.studio)
 
-    def test_gateway_starts_after_the_studio_container_exists(self) -> None:
+    def test_gateway_waits_for_studio_healthcheck(self) -> None:
         self.assertIn("depends_on:", self.nginx)
         self.assertIn("studio:", self.nginx)
-        self.assertIn("condition: service_started", self.nginx)
+        self.assertIn("condition: service_healthy", self.nginx)
 
     def test_gateway_proxies_job_api_instead_of_flutter_fallback(self) -> None:
         nginx_conf = (ROOT / "studio/nginx/nginx.conf").read_text(encoding="utf-8")

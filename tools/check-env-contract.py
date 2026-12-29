@@ -44,7 +44,10 @@ PYTHON_SCAN_DIRS = [
     "servidor/api-internal/app",
     "servidor/host-agent/hostagent",
     "servidor/traefik",
+    "servidor/key-authorizer",
     "servidor/client-configuration",
+    "servidor/template-service",
+    "servidor/edge-bundler",
     "tools",
 ]
 
@@ -60,10 +63,9 @@ LUA_SCAN_DIR = "studio/nginx/lua"
 SETUP_SCRIPT = "setup.sh"
 
 KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
-PY_GETENV_RE = re.compile(r"os\.getenv\(\s*[\"']([A-Za-z_][A-Za-z0-9_]*)[\"']")
-PY_ENVIRON_RE = re.compile(
-    r"os\.environ(?:\.get)?\[\s*[\"']([A-Za-z_][A-Za-z0-9_]*)[\"']"
-)
+PY_GETENV_RE = re.compile(r"os\.getenv\(\s*[\"']([A-Za-z_][A-Za-z0-9_]*)[\"']\s*[,)]")
+PY_ENVIRON_INDEX_RE = re.compile(r"os\.environ\[\s*[\"']([A-Za-z_][A-Za-z0-9_]*)[\"']\s*\]")
+PY_ENVIRON_GET_RE = re.compile(r"os\.environ\.get\(\s*[\"']([A-Za-z_][A-Za-z0-9_]*)[\"']\s*[,)]")
 COMPOSE_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)[^}]*\}")
 ENV_ASSIGN_RE = re.compile(r"^\s*(?:-\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*[:=]")
 PLACEHOLDER_TOKEN_RE = re.compile(r"<[^<>\s]+>")
@@ -107,6 +109,29 @@ KNOWN_OPTIONAL = {
     "STUDIO_ANALYTICS_HMAC_SECRET_PREVIOUS": "segredos anteriores opcionais separados por virgula na verificacao HMAC de analytics",
     "INTERNAL_HMAC_SECRET_PREVIOUS": "segredos anteriores opcionais separados por virgula na verificacao HMAC interna de push",
     "TLS_AUTO_RENEWAL_INTERVAL_SECONDS": "intervalo em segundos da verificacao automatica de renovacao TLS privada no host-agent (padrao 21600, 0 desabilita)",
+    "ACCESS_RATE_REDIS_USERNAME": "usuario ACL opcional do Redis de admissao (padrao key_authorizer)",
+    "ARGON2_SALT_HEX": "injetada internamente no subprocesso luajit por argon2_password.lua",
+    "DEFAULT_ORGANIZATION_SLUG": "default default-org-slug em studio/nginx/lua/studio_compat/mock_organizations.lua",
+    "EDGE_BUNDLER_ALLOWED_REGISTRIES": "allowlist publica opcional de registries em servidor/edge-bundler/server.py",
+    "EDGE_BUNDLER_ALLOW_LOOPBACK_FOR_TESTS": "flag exclusiva de testes em servidor/edge-bundler/server.py",
+    "EDGE_BUNDLER_BLOCKED_CIDRS": "blocklist CIDR adicional opcional em servidor/edge-bundler/server.py",
+    "EDGE_BUNDLER_CONCURRENCY": "override opcional de concorrencia em servidor/edge-bundler/server.py",
+    "EDGE_BUNDLER_PORT": "porta opcional do servidor HTTP do edge-bundler (padrao 18030)",
+    "EDGE_BUNDLER_PRIVATE_REGISTRY_HOSTS": "allowlist opcional de registries privados em servidor/edge-bundler/server.py",
+    "EDGE_FUNCTIONS_BUNDLER_BIN": "override opcional do binario edge-runtime em servidor/edge-bundler/server.py",
+    "EDGE_FUNCTIONS_BUNDLER_CACHE_DIR": "override opcional do diretorio de cache em servidor/edge-bundler/server.py",
+    "EDGE_FUNCTIONS_RUNTIME_URL": "default http://functions:9000 em studio_edge_functions.py",
+    "EDGE_FUNCTION_SCHEDULE_POLL_SECONDS": "default 15 em studio_edge_functions.py",
+    "HOST_AGENT_ROOT": "injetada pela unit systemd supabase-host-agent.service",
+    "MAILER_ENGINE_CONCURRENCY": "override opcional de concorrencia em servidor/template-service/service.py",
+    "MAILER_TEMPLATE_CACHE_SECONDS": "default 60 em servidor/template-service/service.py",
+    "MAILER_TEMPLATE_ENGINE": "default /usr/local/bin/template-engine em servidor/template-service/service.py",
+    "PATH": "variavel padrao do sistema operacional propagada para o subprocesso bundler",
+    "ARGON2_MAX_CONCURRENCY": "override opcional de concorrencia em argon2_password.lua (encaminhada por nginx.conf)",
+    "ARGON2_WAIT_TIMEOUT_MS": "override opcional de timeout de fila em argon2_password.lua (encaminhada por nginx.conf)",
+    "SERVICE_KEY_HTTP_TIMEOUT_MS": "override opcional de timeout HTTP em get_service_key.lua (padrao 3000ms, encaminhada por nginx.conf)",
+    "STORAGE_JSON_REWRITE_MAX_BYTES": "override opcional em storage_body_filter.lua e storage_header_filter.lua (encaminhada por nginx.conf)",
+    "VECTOR_INDEX_LOOKUP_CONCURRENCY": "override opcional em storage_vector_platform.lua (encaminhada por nginx.conf)",
 }
 
 REAL_FILE_PASS_ALLOWLIST = {
@@ -183,10 +208,14 @@ def load_declared() -> dict[str, list[str]]:
 def scan_python() -> set[str]:
     names: set[str] = set()
     for relative in PYTHON_SCAN_DIRS:
-        for path in (ROOT / relative).rglob("*.py"):
+        base = ROOT / relative
+        if not base.is_dir():
+            continue
+        for path in base.rglob("*.py"):
             text = path.read_text(encoding="utf-8")
             names.update(PY_GETENV_RE.findall(text))
-            names.update(PY_ENVIRON_RE.findall(text))
+            names.update(PY_ENVIRON_INDEX_RE.findall(text))
+            names.update(PY_ENVIRON_GET_RE.findall(text))
     return names
 
 
@@ -214,7 +243,10 @@ def scan_compose_defined() -> set[str]:
 
 def scan_lua() -> set[str]:
     names: set[str] = set()
-    for path in (ROOT / LUA_SCAN_DIR).rglob("*.lua"):
+    base = ROOT / LUA_SCAN_DIR
+    if not base.is_dir():
+        return names
+    for path in base.rglob("*.lua"):
         names.update(PY_GETENV_RE.findall(path.read_text(encoding="utf-8")))
     return names
 
@@ -222,12 +254,18 @@ def scan_lua() -> set[str]:
 def check_parity(report: Report) -> None:
     declared = load_declared()
     python_names = scan_python()
+    lua_names = scan_lua()
     compose_names = scan_compose_vars()
     compose_defined = scan_compose_defined()
     known = set(declared) | compose_defined | set(KNOWN_OPTIONAL)
     for name in sorted(python_names - known):
         report.error(
             f"Python consome {name} mas nenhuma fonte declara "
+            "(adicione ao .env.example ou a KNOWN_OPTIONAL)"
+        )
+    for name in sorted(lua_names - known):
+        report.error(
+            f"Lua consome {name} mas nenhuma fonte declara "
             "(adicione ao .env.example ou a KNOWN_OPTIONAL)"
         )
     for name in sorted(compose_names - set(declared) - compose_defined):
@@ -444,8 +482,11 @@ def check_real_files(
 
 def _example_env_for_compose(relative: str, tmpdir: pathlib.Path) -> pathlib.Path:
     values = parse_env_file(ROOT / relative)
+    default_by_key = {
+        "DOCKER_DESKTOP_WSL_HOST": "127.0.0.1",
+    }
     lines = [
-        f"{key}={value if value.strip() else 'dummy'}"
+        f"{key}={value if value.strip() else default_by_key.get(key, 'dummy')}"
         for key, value in values.items()
     ]
     target = tmpdir / pathlib.Path(relative).name.removesuffix(".example")
@@ -462,9 +503,13 @@ def check_compose_profiles(report: Report) -> None:
         return
     combos = [
         (["servidor/docker-compose.yml"], "servidor/.env.example"),
+        (["servidor/docker-compose.yml", "servidor/docker-compose.desktop-wsl.yml"], "servidor/.env.example"),
         (["servidor/docker-compose-api.yml"], "servidor/.env.example"),
         (["servidor/traefik/docker-compose.yml"], "servidor/.env.example"),
+        (["servidor/traefik/docker-compose.yml", "servidor/traefik/docker-compose.desktop-wsl.yml"], "servidor/.env.example"),
         (["studio/docker-compose.yml"], "studio/.env.example"),
+        (["studio/docker-compose.yml", "studio/docker-compose.desktop-wsl.yml"], "studio/.env.example"),
+        (["studio/docker-compose.yml", "studio/docker-compose.maintenance.yml"], "studio/.env.example"),
     ]
     with tempfile.TemporaryDirectory(prefix="env-contract-") as tmp:
         tmpdir = pathlib.Path(tmp)

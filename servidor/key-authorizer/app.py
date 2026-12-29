@@ -8,6 +8,7 @@ import os
 import re
 import socket
 import time
+from typing import Any
 import urllib.parse
 
 import asyncpg
@@ -66,8 +67,14 @@ def _verify_admission_secret(provided: str) -> bool:
             matched = True
     return matched
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-_pool = None
-_engine = None
+_pool: Any = None
+_engine: AdmissionEngine | None = None
+
+
+def _require_runtime() -> tuple[Any, AdmissionEngine]:
+    if _pool is None or _engine is None:
+        raise HTTPException(503, 'Admission evaluator not ready')
+    return _pool, _engine
 _last_used_recorded: dict[object, float] = {}
 _INTERNAL_FUNCTIONS_POLICY = AccessPolicy(
     geo_mode='unrestricted',
@@ -431,7 +438,8 @@ async def admit(body: AdmissionRequest, x_admission_secret: str = Header()):
         raise HTTPException(405, 'Method not permitted')
     if body.method == 'OPTIONS':
         return Response(status_code=204)
-    async with _pool.acquire() as conn:
+    pool, engine = _require_runtime()
+    async with pool.acquire() as conn:
         if body.project_ref == '' and body.gateway_token == '':
             if body.method != 'GET':
                 raise HTTPException(405, 'Only GET and OPTIONS are supported')
@@ -445,8 +453,8 @@ async def admit(body: AdmissionRequest, x_admission_secret: str = Header()):
                 raise _forbidden()
             discovery = False
         slot_id = identity['slot_id'] if identity else None
-        prefetched_policies = await _engine.policies(conn, project['id'], slot_id)
-    ticket = await _engine.issue(
+        prefetched_policies = await engine.policies(conn, project['id'], slot_id)
+    ticket = await engine.issue(
         body, identity, project, service, discovery, prefetched_policies=prefetched_policies
     )
     return Response(status_code=204, headers={'X-Gateway-Admission':ticket} if ticket else {})
@@ -457,10 +465,11 @@ async def authorize(request: Request):
     h = request.headers
     if not h.get('x-gateway-admission'):
         raise _forbidden()
+    pool, engine = _require_runtime()
     body = AdmissionRequest(project_ref=h.get('x-project-ref',''), gateway_token=h.get('x-project-gateway-token',''),
         uri=h.get('x-admission-uri',''), method=h.get('x-admission-method',''), client_ip='127.0.0.1',
         api_key=h.get('x-api-key-header',''), authorization=h.get('x-original-authorization',''))
-    async with _pool.acquire() as conn:
+    async with pool.acquire() as conn:
         project = await project_identity(conn, body.project_ref, body.gateway_token)
         service, missing, required, parts = route(body.uri, project['public_ref'])
         if body.uri != '/' + project['public_ref'] + h.get('x-gateway-request-uri',''):
@@ -472,8 +481,8 @@ async def authorize(request: Request):
         key, parsed, preserve = await key_identity(conn, project, body, service, missing, required)
         if key and key['functions_internal']:
             raise _forbidden()
-        _, revisions = await _engine.policies(conn, project['id'], key['slot_id'] if key else None)
-    await _engine.redeem(h.get('x-gateway-admission',''), body, project, key, revisions)
+        _, revisions = await engine.policies(conn, project['id'], key['slot_id'] if key else None)
+    await engine.redeem(h.get('x-gateway-admission',''), body, project, key, revisions)
     if key and not key['administrative']:
         await _record_last_used(key['id'])
     headers = {'Cache-Control':'no-store','X-Opaque-Key-Present':'1' if key else '0',
@@ -487,10 +496,11 @@ async def authorize(request: Request):
 async def check_discovery(body: AdmissionRequest, x_admission_secret: str = Header(), x_gateway_admission: str = Header()):
     if not _verify_admission_secret(x_admission_secret) or body.project_ref or body.gateway_token:
         raise _forbidden()
-    async with _pool.acquire() as conn:
+    pool, engine = _require_runtime()
+    async with pool.acquire() as conn:
         project, key, _ = await discovery_identity(conn, body)
-        _, revisions = await _engine.policies(conn, project['id'], key['slot_id'])
-    await _engine.redeem(x_gateway_admission, body, project, key, revisions)
+        _, revisions = await engine.policies(conn, project['id'], key['slot_id'])
+    await engine.redeem(x_gateway_admission, body, project, key, revisions)
     return Response(status_code=204)
 
 
@@ -504,7 +514,8 @@ async def functions_authorize(request: Request):
     method, uri = h.get('x-gateway-request-method', ''), h.get('x-gateway-request-uri', '')
     if method not in {'GET','HEAD','POST','PUT','PATCH','DELETE'} or not uri.startswith('/'):
         raise _forbidden()
-    async with _pool.acquire() as conn:
+    pool, engine = _require_runtime()
+    async with pool.acquire() as conn:
         project = await project_identity(conn, h.get('x-project-ref', ''), h.get('x-project-gateway-token', ''))
         body = AdmissionRequest(project_ref=h['x-project-ref'], gateway_token=h['x-project-gateway-token'],
             uri='/' + project['public_ref'] + uri, method=method, client_ip='127.0.0.1',
@@ -515,7 +526,7 @@ async def functions_authorize(request: Request):
         key, parsed, preserve = await key_identity(conn, project, body, service, missing, required, internal_only=True)
         if not key or not key['functions_internal']:
             raise _forbidden()
-    await _engine.rate([str(project['id']) + ':functions-internal'], [_INTERNAL_FUNCTIONS_POLICY])
+    await engine.rate([str(project['id']) + ':functions-internal'], [_INTERNAL_FUNCTIONS_POLICY])
     return Response(status_code=204, headers={'Cache-Control':'no-store', 'X-Opaque-Key-Present':'1',
         'X-Opaque-Preserve-Authorization':'1' if preserve else '0',
         'X-Opaque-Keyset-Version':str(project['api_keyset_version']),

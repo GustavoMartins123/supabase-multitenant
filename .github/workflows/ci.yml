@@ -10,22 +10,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Instalar dependencias de teste
         run: |
           python -m pip install --upgrade pip
           [ -f requirements-dev.txt ] && python -m pip install -r requirements-dev.txt || true
-          python -m pip install -r servidor/api-internal/requirements.txt
+          python -m pip install -r servidor/api-internal/requirements.txt -r servidor/template-service/requirements.txt
       - name: Sintaxe Python
-        run: python -m compileall -q servidor/api-internal/app servidor/host-agent/hostagent tools
+        run: python -m compileall -q servidor/api-internal/app servidor/host-agent/hostagent servidor/key-authorizer servidor/client-configuration servidor/template-service servidor/edge-bundler tools
       - name: Nomes indefinidos (NameError em runtime)
         run: |
-          python -m pip install 'ruff==0.13.2'
+          python -m pip install 'ruff==0.15.22'
           python -m ruff check --select F821 --no-cache \
-            servidor/api-internal/app servidor/host-agent/hostagent tools tests
+            servidor/api-internal/app servidor/host-agent/hostagent servidor/key-authorizer servidor/client-configuration servidor/template-service servidor/edge-bundler tools tests
       - name: Contrato das variaveis de ambiente
         run: python tools/check-env-contract.py
       - name: Contrato da versao unica
@@ -35,17 +35,24 @@ jobs:
       - name: Secret scanning
         run: |
           curl -sSL -o /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
+          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp
           /tmp/gitleaks detect --source . --no-git -v --config .gitleaks.toml
       - name: Dependency audit (pip)
         run: |
           python -m pip install pip-audit
-          for req in servidor/api-internal/requirements.txt requirements-dev.txt servidor/host-agent/requirements.txt servidor/key-authorizer/requirements.txt servidor/traefik/geoip/requirements.txt; do
+          for req in servidor/api-internal/requirements.txt requirements-dev.txt servidor/host-agent/requirements.txt servidor/key-authorizer/requirements.txt servidor/client-configuration/requirements.txt servidor/template-service/requirements.txt servidor/traefik/geoip/requirements.txt; do
             python -m pip_audit -r "$req" || exit 1
           done
       - name: Type checking (mypy, progressivo)
         run: |
           python -m mypy servidor/api-internal/app servidor/host-agent/hostagent tools/openapi_to_30.py tools/check-env-contract.py tools/check-version-parity.py tools/export_openapi.py tools/patch_dart_client.py
+          python -m mypy servidor/key-authorizer
+          python -m mypy servidor/client-configuration
+          python -m mypy servidor/template-service
+          python -m mypy servidor/edge-bundler
+      - name: Suite de servicos Python (servidor/tests)
+        run: python -m unittest discover -s servidor/tests -v
       - name: Suite smoke (contratos)
         run: python -m pytest tests/smoke -q
       - name: Sintaxe Bash
@@ -72,8 +79,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Build isolated admission test images
@@ -84,7 +91,7 @@ jobs:
           docker build -t access-geoip:test servidor/traefik/geoip
       - name: Required real Traefik, geography and quota checks
         run: python tools/run_access_policy_tests.py
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.25.1"
       - name: Admission middleware race tests
@@ -98,6 +105,9 @@ jobs:
         run: go test -race ./...
       - name: Guard daemon race tests
         working-directory: servidor/traefik/guard-daemon
+        run: go test -race ./...
+      - name: Template engine race tests
+        working-directory: servidor/template-service/engine
         run: go test -race ./...
       - name: Real Traefik Yaegi load and guard-daemon Unix socket persistence check
         run: |
@@ -208,7 +218,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17.12
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -217,8 +227,8 @@ jobs:
           --health-cmd="pg_isready -U postgres"
           --health-interval=5s --health-timeout=5s --health-retries=10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Instalar dependencias de teste
@@ -236,8 +246,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Worker and metadata test dependencies
@@ -261,18 +271,18 @@ jobs:
       - name: Build authenticated metadata and obtain disposable database
         run: |
           docker build -t metadata-security-ci:local servidor/postgres-meta
-          docker pull postgres:17
+          docker pull postgres:17.12
       - name: Required metadata authentication and tenant connection checks
-        run: python tools/run_metadata_security_tests.py --metadata-image metadata-security-ci:local
+        run: python tools/run_metadata_security_tests.py --metadata-image metadata-security-ci:local --postgres-image postgres:17.12
 
   authorization-security-live:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Security test dependencies
@@ -280,20 +290,20 @@ jobs:
       - name: Build production OpenResty image and obtain disposable PostgreSQL and Redis
         run: |
           docker build -t studio-security-ci:local -f studio/Dockerfile studio
-          docker pull postgres:17
+          docker pull postgres:17.12
           docker pull redis:8.8.6-alpine3.23
       - name: Build production push worker image
         run: docker build -t push-worker-ci:local -f servidor/api-internal/Dockerfile servidor
       - name: Required push delivery checks (no skips)
         env:
-          PUSH_PG_IMAGE: postgres:17
+          PUSH_PG_IMAGE: postgres:17.12
           PUSH_NGINX_IMAGE: studio-security-ci:local
           PUSH_PYTHON_IMAGE: push-worker-ci:local
         run: bash tests/push/run_local.sh
       - name: Required authorization, revocation, directory and tenant SQL checks (no skips)
         run: |
           python tools/run_auth_security_tests.py \
-            --postgres-image postgres:17 --postgres-user postgres \
+            --postgres-image postgres:17.12 --postgres-user postgres \
             --studio-image studio-security-ci:local
       - name: Build and obtain disposable Functions integration images
         run: |
@@ -333,8 +343,8 @@ jobs:
       matrix:
         topology: [physical, single]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Build production lifecycle dependencies
@@ -385,14 +395,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          channel: stable
+          python-version: "3.12"
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: "3.44.0"
           cache: true
+      - name: dart generated client analyze
+        run: |
+          dart pub get --directory=studio/projects_api_client
+          dart analyze studio/projects_api_client/lib
+          dart analyze studio/projects_api_client/test
+      - name: dart generated client contract
+        run: python -m unittest tests/smoke/test_dart_client_contract.py
       - name: flutter analyze
         working-directory: studio/seletor_de_projetos
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+        run: flutter analyze --no-fatal-infos
       - name: flutter test
         working-directory: studio/seletor_de_projetos
         run: flutter test

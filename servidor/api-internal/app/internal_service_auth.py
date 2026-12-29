@@ -20,7 +20,7 @@ import re
 import tempfile
 import threading
 import time
-from typing import Iterator
+from typing import Any, Iterator
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -39,13 +39,17 @@ from app.runtime_config import (
     STUDIO_GATEWAY_HMAC_SECRET,
 )
 
+fcntl: Any
+msvcrt: Any
 if os.name == "nt":
-    import msvcrt
+    import msvcrt as _msvcrt
 
+    msvcrt = _msvcrt
     fcntl = None
 else:
-    import fcntl
+    import fcntl as _fcntl
 
+    fcntl = _fcntl
     msvcrt = None
 
 _NONCE_RE = re.compile(r"^[0-9a-fA-F]{32,128}$")

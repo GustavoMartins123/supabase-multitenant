@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import importlib.util
 import os
 from pathlib import Path
 import sys
@@ -17,10 +18,33 @@ from fastapi import HTTPException
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE_ROOT = ROOT / "servidor" / "template-service"
-if str(TEMPLATE_ROOT) not in sys.path:
-    sys.path.insert(0, str(TEMPLATE_ROOT))
 
-import service  # noqa: E402
+
+def _load_template_service():
+    previous_policy = sys.modules.get("policy")
+    policy_spec = importlib.util.spec_from_file_location(
+        "template_service_policy", TEMPLATE_ROOT / "policy.py"
+    )
+    assert policy_spec is not None and policy_spec.loader is not None
+    policy_mod = importlib.util.module_from_spec(policy_spec)
+    service_spec = importlib.util.spec_from_file_location(
+        "template_service_module", TEMPLATE_ROOT / "service.py"
+    )
+    assert service_spec is not None and service_spec.loader is not None
+    service_mod = importlib.util.module_from_spec(service_spec)
+    try:
+        sys.modules["policy"] = policy_mod
+        policy_spec.loader.exec_module(policy_mod)
+        service_spec.loader.exec_module(service_mod)
+    finally:
+        if previous_policy is None:
+            sys.modules.pop("policy", None)
+        else:
+            sys.modules["policy"] = previous_policy
+    return service_mod
+
+
+service = _load_template_service()
 
 
 class TemplateServiceScaleTests(unittest.IsolatedAsyncioTestCase):

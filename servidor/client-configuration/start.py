@@ -26,9 +26,13 @@ def _detect_cgroup_cpus() -> int | None:
 
 
 def _available_cpus() -> int:
-    try:
-        affinity = len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):
+    get_affinity = getattr(os, "sched_getaffinity", None)
+    if get_affinity is not None:
+        try:
+            affinity = len(get_affinity(0))
+        except OSError:
+            affinity = os.cpu_count() or 1
+    else:
         affinity = os.cpu_count() or 1
     cgroup = _detect_cgroup_cpus()
     if cgroup is not None:

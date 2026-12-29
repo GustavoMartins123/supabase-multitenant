@@ -65,10 +65,10 @@ async def reconcile_directory(conn, snapshot: DirectorySnapshot, *, include_user
     for user in snapshot.users:
         synced.append(await sync_user_record(conn, user_id=user.id, username=user.username, display_name=user.display_name, groups=user.groups, is_active=user.is_active, source=user.source))
     absent = await conn.fetch('SELECT id FROM users WHERE NOT(id=ANY($1::uuid[]))', ids)
-    for user in absent:
-        await conn.execute("INSERT INTO user_group_audit(user_id, group_name, action, old_value, actor_type) SELECT user_id, group_name, 'removed', jsonb_build_object('group', group_name), 'studio_directory' FROM user_groups WHERE user_id=$1", user['id'])
-        await conn.execute('DELETE FROM user_groups WHERE user_id=$1', user['id'])
-        await conn.execute('UPDATE users SET is_active=false, last_sync_at=now(), updated_at=now() WHERE id=$1', user['id'])
+    for absent_user in absent:
+        await conn.execute("INSERT INTO user_group_audit(user_id, group_name, action, old_value, actor_type) SELECT user_id, group_name, 'removed', jsonb_build_object('group', group_name), 'studio_directory' FROM user_groups WHERE user_id=$1", absent_user['id'])
+        await conn.execute('DELETE FROM user_groups WHERE user_id=$1', absent_user['id'])
+        await conn.execute('UPDATE users SET is_active=false, last_sync_at=now(), updated_at=now() WHERE id=$1', absent_user['id'])
     await conn.execute('INSERT INTO studio_directory_state(singleton, sequence, revision, confirmed_at) VALUES(true,$1,$2,now()) ON CONFLICT(singleton) DO UPDATE SET sequence=EXCLUDED.sequence, revision=EXCLUDED.revision, confirmed_at=now()', snapshot.sequence, snapshot.revision)
     return {'revision': snapshot.revision, 'users': synced}
 

@@ -314,7 +314,7 @@ async def wait_command(
                 deadline = now + row["timeout_seconds"] + WAIT_EXTRA_MARGIN_SECONDS
             last_status = row["status"]
             if row["status"] == "queued":
-                if now > deadline:
+                if deadline is not None and now > deadline:
                     await pool.execute(
                         """
                         UPDATE host_agent_commands
@@ -372,7 +372,7 @@ async def wait_command(
                         command_id,
                     )
                     continue
-                if now > deadline:
+                if deadline is not None and now > deadline:
                     await pool.execute(
                         """
                         UPDATE host_agent_commands
@@ -387,7 +387,7 @@ async def wait_command(
                     )
                     continue
 
-            if event is not None and wait_hub.is_ready():
+            if event is not None and wait_hub is not None and wait_hub.is_ready():
                 try:
                     fallback = min(OFFLINE_QUEUE_GRACE_SECONDS, LEASE_EXPIRED_GRACE_SECONDS) / 6
                     await asyncio.wait_for(event.wait(), timeout=max(poll_interval, fallback))
@@ -396,7 +396,7 @@ async def wait_command(
             else:
                 await asyncio.sleep(poll_interval)
         finally:
-            if event is not None:
+            if event is not None and wait_hub is not None:
                 wait_hub.unregister(command_id, event)
 
 
