@@ -188,7 +188,11 @@ class ProjectsApi {
   /// List Projects
   ///
   /// Note: This method returns the HTTP [Response].
-  Future<Response> listProjectsApiProjectsGetWithHttpInfo() async {
+  ///
+  /// Parameters:
+  ///
+  /// * [bool] includeStatus:
+  Future<Response> listProjectsApiProjectsGetWithHttpInfo({ bool? includeStatus, }) async {
     // ignore: prefer_const_declarations
     final path = r'/api/projects';
 
@@ -198,6 +202,10 @@ class ProjectsApi {
     final queryParams = <QueryParam>[];
     final headerParams = <String, String>{};
     final formParams = <String, String>{};
+
+    if (includeStatus != null) {
+      queryParams.addAll(_queryParams('', 'include_status', includeStatus));
+    }
 
     const contentTypes = <String>[];
 
@@ -214,8 +222,12 @@ class ProjectsApi {
   }
 
   /// List Projects
-  Future<List<ProjectListItem>?> listProjectsApiProjectsGet() async {
-    final response = await listProjectsApiProjectsGetWithHttpInfo();
+  ///
+  /// Parameters:
+  ///
+  /// * [bool] includeStatus:
+  Future<List<ProjectListItem>?> listProjectsApiProjectsGet({ bool? includeStatus, }) async {
+    final response = await listProjectsApiProjectsGetWithHttpInfo( includeStatus: includeStatus, );
     if (response.statusCode >= HttpStatus.badRequest) {
       throw ApiException(response.statusCode, await _decodeBodyBytes(response));
     }

@@ -30,6 +30,7 @@ class ProjectListItem {
     required this.opaqueApiKeysStatus,
     required this.projectUuid,
     required this.publicRef,
+    this.status,
     required this.storageLimitToken,
     required this.tenantUuid,
   });
@@ -68,6 +69,8 @@ class ProjectListItem {
 
   String publicRef;
 
+  String? status;
+
   String storageLimitToken;
 
   String? tenantUuid;
@@ -91,6 +94,7 @@ class ProjectListItem {
     other.opaqueApiKeysStatus == opaqueApiKeysStatus &&
     other.projectUuid == projectUuid &&
     other.publicRef == publicRef &&
+    other.status == status &&
     other.storageLimitToken == storageLimitToken &&
     other.tenantUuid == tenantUuid;
 
@@ -114,11 +118,12 @@ class ProjectListItem {
     (opaqueApiKeysStatus.hashCode) +
     (projectUuid.hashCode) +
     (publicRef.hashCode) +
+    (status == null ? 0 : status!.hashCode) +
     (storageLimitToken.hashCode) +
     (tenantUuid == null ? 0 : tenantUuid!.hashCode);
 
   @override
-  String toString() => 'ProjectListItem[automaticKeyRotationBlocked=$automaticKeyRotationBlocked, automaticKeyRotationDueAt=$automaticKeyRotationDueAt, automaticKeyRotationEnabled=$automaticKeyRotationEnabled, automaticKeyRotationLastError=$automaticKeyRotationLastError, automaticKeyRotationLeadDays=$automaticKeyRotationLeadDays, displayName=$displayName, fileSizeLimit=$fileSizeLimit, internalTokenExpired=$internalTokenExpired, internalTokenExpiresAt=$internalTokenExpiresAt, internalTokenExpiringSoon=$internalTokenExpiringSoon, internalTokenExpiryWarningDays=$internalTokenExpiryWarningDays, lastKeyRotationAt=$lastKeyRotationAt, name=$name, opaqueApiKeySlotCount=$opaqueApiKeySlotCount, opaqueApiKeysStatus=$opaqueApiKeysStatus, projectUuid=$projectUuid, publicRef=$publicRef, storageLimitToken=$storageLimitToken, tenantUuid=$tenantUuid]';
+  String toString() => 'ProjectListItem[automaticKeyRotationBlocked=$automaticKeyRotationBlocked, automaticKeyRotationDueAt=$automaticKeyRotationDueAt, automaticKeyRotationEnabled=$automaticKeyRotationEnabled, automaticKeyRotationLastError=$automaticKeyRotationLastError, automaticKeyRotationLeadDays=$automaticKeyRotationLeadDays, displayName=$displayName, fileSizeLimit=$fileSizeLimit, internalTokenExpired=$internalTokenExpired, internalTokenExpiresAt=$internalTokenExpiresAt, internalTokenExpiringSoon=$internalTokenExpiringSoon, internalTokenExpiryWarningDays=$internalTokenExpiryWarningDays, lastKeyRotationAt=$lastKeyRotationAt, name=$name, opaqueApiKeySlotCount=$opaqueApiKeySlotCount, opaqueApiKeysStatus=$opaqueApiKeysStatus, projectUuid=$projectUuid, publicRef=$publicRef, status=$status, storageLimitToken=$storageLimitToken, tenantUuid=$tenantUuid]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -155,6 +160,11 @@ class ProjectListItem {
       json[r'opaque_api_keys_status'] = this.opaqueApiKeysStatus;
       json[r'project_uuid'] = this.projectUuid;
       json[r'public_ref'] = this.publicRef;
+    if (this.status != null) {
+      json[r'status'] = this.status;
+    } else {
+      json[r'status'] = null;
+    }
       json[r'storage_limit_token'] = this.storageLimitToken;
     if (this.tenantUuid != null) {
       json[r'tenant_uuid'] = this.tenantUuid;
@@ -171,7 +181,7 @@ class ProjectListItem {
     if (value is Map) {
       final json = value.cast<String, dynamic>();
 
-      const nullableKeys = <String>{r'automatic_key_rotation_due_at', r'automatic_key_rotation_last_error', r'internal_token_expires_at', r'last_key_rotation_at', r'tenant_uuid'};
+      const nullableKeys = <String>{r'automatic_key_rotation_due_at', r'automatic_key_rotation_last_error', r'internal_token_expires_at', r'last_key_rotation_at', r'status', r'tenant_uuid'};
       for (final key in requiredKeys) {
         if (!json.containsKey(key) || (json[key] == null && !nullableKeys.contains(key))) {
           throw FormatException('Invalid required field: $key');
@@ -196,6 +206,7 @@ class ProjectListItem {
         opaqueApiKeysStatus: mapValueOfType<String>(json, r'opaque_api_keys_status')!,
         projectUuid: mapValueOfType<String>(json, r'project_uuid')!,
         publicRef: mapValueOfType<String>(json, r'public_ref')!,
+        status: mapValueOfType<String>(json, r'status'),
         storageLimitToken: mapValueOfType<String>(json, r'storage_limit_token')!,
         tenantUuid: mapValueOfType<String>(json, r'tenant_uuid'),
       );

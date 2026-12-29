@@ -18,26 +18,28 @@ class ProjectKeysApi {
 
   /// Rotate Project Key
   ///
-  /// Rotaciona anon/service_role via script. Enfileirado por projeto.
+  /// Rotaciona anon/service_role via script (e opcionalmente JWT_SECRET_PROJETO). Enfileirado por projeto.
   ///
   /// Note: This method returns the HTTP [Response].
   ///
   /// Parameters:
   ///
   /// * [String] projectRef (required):
-  Future<Response> rotateProjectKeyApiProjectsProjectRefRotateKeyPostWithHttpInfo(String projectRef,) async {
+  ///
+  /// * [RotateProjectKeyRequest] rotateProjectKeyRequest:
+  Future<Response> rotateProjectKeyApiProjectsProjectRefRotateKeyPostWithHttpInfo(String projectRef, { RotateProjectKeyRequest? rotateProjectKeyRequest, }) async {
     // ignore: prefer_const_declarations
     final path = r'/api/projects/{project_ref}/rotate-key'
       .replaceAll('{project_ref}', projectRef);
 
     // ignore: prefer_final_locals
-    Object? postBody;
+    Object? postBody = rotateProjectKeyRequest;
 
     final queryParams = <QueryParam>[];
     final headerParams = <String, String>{};
     final formParams = <String, String>{};
 
-    const contentTypes = <String>[];
+    const contentTypes = <String>['application/json'];
 
 
     return apiClient.invokeAPI(
@@ -53,13 +55,15 @@ class ProjectKeysApi {
 
   /// Rotate Project Key
   ///
-  /// Rotaciona anon/service_role via script. Enfileirado por projeto.
+  /// Rotaciona anon/service_role via script (e opcionalmente JWT_SECRET_PROJETO). Enfileirado por projeto.
   ///
   /// Parameters:
   ///
   /// * [String] projectRef (required):
-  Future<RotateProjectKeyResponse?> rotateProjectKeyApiProjectsProjectRefRotateKeyPost(String projectRef,) async {
-    final response = await rotateProjectKeyApiProjectsProjectRefRotateKeyPostWithHttpInfo(projectRef,);
+  ///
+  /// * [RotateProjectKeyRequest] rotateProjectKeyRequest:
+  Future<RotateProjectKeyResponse?> rotateProjectKeyApiProjectsProjectRefRotateKeyPost(String projectRef, { RotateProjectKeyRequest? rotateProjectKeyRequest, }) async {
+    final response = await rotateProjectKeyApiProjectsProjectRefRotateKeyPostWithHttpInfo(projectRef,  rotateProjectKeyRequest: rotateProjectKeyRequest, );
     if (response.statusCode >= HttpStatus.badRequest) {
       throw ApiException(response.statusCode, await _decodeBodyBytes(response));
     }

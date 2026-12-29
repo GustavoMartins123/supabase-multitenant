@@ -208,6 +208,10 @@ class ApiClient {
           return AutomaticKeyRotationUpdate.fromJson(value);
         case 'AvailableProjectUser':
           return AvailableProjectUser.fromJson(value);
+        case 'BundleBody':
+          return BundleBody.fromJson(value);
+        case 'CodeFile':
+          return CodeFile.fromJson(value);
         case 'CollaborationHintItem':
           return CollaborationHintItem.fromJson(value);
         case 'CollaborationMemberItem':
@@ -250,6 +254,8 @@ class ApiClient {
           return DirectorySnapshot.fromJson(value);
         case 'DirectoryUser':
           return DirectoryUser.fromJson(value);
+        case 'DraftBody':
+          return DraftBody.fromJson(value);
         case 'DuplicateProject':
           return DuplicateProject.fromJson(value);
         case 'EncKeyResponse':
@@ -258,12 +264,18 @@ class ApiClient {
           return ExecuteSqlBody.fromJson(value);
         case 'FolderBody':
           return FolderBody.fromJson(value);
+        case 'FunctionConfigBody':
+          return FunctionConfigBody.fromJson(value);
+        case 'GcBody':
+          return GcBody.fromJson(value);
         case 'GetProjectCollaborationResponse':
           return GetProjectCollaborationResponse.fromJson(value);
         case 'GetProjectSettingsResponse':
           return GetProjectSettingsResponse.fromJson(value);
         case 'HTTPValidationError':
           return HTTPValidationError.fromJson(value);
+        case 'InvokeBody':
+          return InvokeBody.fromJson(value);
         case 'IssuedKeyResponse':
           return IssuedKeyResponse.fromJson(value);
         case 'JobListResponse':
@@ -338,8 +350,12 @@ class ApiClient {
           return ProjectUserTelemetryResponse.fromJson(value);
         case 'ProjectsInfoResponse':
           return ProjectsInfoResponse.fromJson(value);
+        case 'PublishBody':
+          return PublishBody.fromJson(value);
         case 'QueuedJobResponse':
           return QueuedJobResponse.fromJson(value);
+        case 'QuotasUpdateBody':
+          return QuotasUpdateBody.fromJson(value);
         case 'RateLimit':
           return RateLimit.fromJson(value);
         case 'ReadRowsBody':
@@ -348,6 +364,10 @@ class ApiClient {
           return RecreateProjectServicesResponse.fromJson(value);
         case 'RecreateServices':
           return RecreateServices.fromJson(value);
+        case 'RegistryCreateBody':
+          return RegistryCreateBody.fromJson(value);
+        case 'RegistryUpdateBody':
+          return RegistryUpdateBody.fromJson(value);
         case 'RemoveMemberResponse':
           return RemoveMemberResponse.fromJson(value);
         case 'RenameHistoryEntry':
@@ -374,10 +394,22 @@ class ApiClient {
           return RevealItem.fromJson(value);
         case 'RevealListResponse':
           return RevealListResponse.fromJson(value);
+        case 'RollbackBody':
+          return RollbackBody.fromJson(value);
         case 'RotateApiKeySlot':
           return RotateApiKeySlot.fromJson(value);
+        case 'RotateProjectKeyRequest':
+          return RotateProjectKeyRequest.fromJson(value);
         case 'RotateProjectKeyResponse':
           return RotateProjectKeyResponse.fromJson(value);
+        case 'ScheduleCreateBody':
+          return ScheduleCreateBody.fromJson(value);
+        case 'ScheduleUpdateBody':
+          return ScheduleUpdateBody.fromJson(value);
+        case 'SecretEntry':
+          return SecretEntry.fromJson(value);
+        case 'SecretsUpdateBody':
+          return SecretsUpdateBody.fromJson(value);
         case 'SecurityBody':
           return SecurityBody.fromJson(value);
         case 'SlotActivationResponse':

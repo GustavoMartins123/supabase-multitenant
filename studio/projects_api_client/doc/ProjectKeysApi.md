@@ -14,11 +14,11 @@ Method | HTTP request | Description
 
 
 # **rotateProjectKeyApiProjectsProjectRefRotateKeyPost**
-> RotateProjectKeyResponse rotateProjectKeyApiProjectsProjectRefRotateKeyPost(projectRef)
+> RotateProjectKeyResponse rotateProjectKeyApiProjectsProjectRefRotateKeyPost(projectRef, rotateProjectKeyRequest)
 
 Rotate Project Key
 
-Rotaciona anon/service_role via script. Enfileirado por projeto.
+Rotaciona anon/service_role via script (e opcionalmente JWT_SECRET_PROJETO). Enfileirado por projeto.
 
 ### Example
 ```dart
@@ -26,9 +26,10 @@ import 'package:projects_api_client/api.dart';
 
 final api_instance = ProjectKeysApi();
 final projectRef = projectRef_example; // String |
+final rotateProjectKeyRequest = RotateProjectKeyRequest(); // RotateProjectKeyRequest |
 
 try {
-    final result = api_instance.rotateProjectKeyApiProjectsProjectRefRotateKeyPost(projectRef);
+    final result = api_instance.rotateProjectKeyApiProjectsProjectRefRotateKeyPost(projectRef, rotateProjectKeyRequest);
     print(result);
 } catch (e) {
     print('Exception when calling ProjectKeysApi->rotateProjectKeyApiProjectsProjectRefRotateKeyPost: $e\n');
@@ -40,6 +41,7 @@ try {
 Name | Type | Description  | Notes
 ------------- | ------------- | ------------- | -------------
  **projectRef** | **String**|  |
+ **rotateProjectKeyRequest** | [**RotateProjectKeyRequest**](RotateProjectKeyRequest.md)|  | [optional]
 
 ### Return type
 
@@ -51,7 +53,7 @@ No authorization required
 
 ### HTTP request headers
 
- - **Content-Type**: Not defined
+ - **Content-Type**: application/json
  - **Accept**: application/json
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)

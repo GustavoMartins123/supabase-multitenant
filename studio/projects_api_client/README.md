@@ -102,6 +102,13 @@ Class | Method | HTTP request | Description
 *LifecycleOpsApi* | [**startProjectApiProjectsProjectRefStartPost**](doc//LifecycleOpsApi.md#startprojectapiprojectsprojectrefstartpost) | **POST** /api/projects/{project_ref}/start | Start Project
 *LifecycleOpsApi* | [**stopProjectApiProjectsProjectRefStopPost**](doc//LifecycleOpsApi.md#stopprojectapiprojectsprojectrefstoppost) | **POST** /api/projects/{project_ref}/stop | Stop Project
 *LifecycleOpsApi* | [**updateProjectSettingsApiProjectsProjectRefSettingsPut**](doc//LifecycleOpsApi.md#updateprojectsettingsapiprojectsprojectrefsettingsput) | **PUT** /api/projects/{project_ref}/settings | Update Project Settings
+*MailerTemplatesApi* | [**deleteTemplateApiProjectsProjectRefMailerTemplatesKindDelete**](doc//MailerTemplatesApi.md#deletetemplateapiprojectsprojectrefmailertemplateskinddelete) | **DELETE** /api/projects/{project_ref}/mailer-templates/{kind} | Delete Template
+*MailerTemplatesApi* | [**historyApiProjectsProjectRefMailerTemplatesKindHistoryGet**](doc//MailerTemplatesApi.md#historyapiprojectsprojectrefmailertemplateskindhistoryget) | **GET** /api/projects/{project_ref}/mailer-templates/{kind}/history | History
+*MailerTemplatesApi* | [**historyVersionApiProjectsProjectRefMailerTemplatesKindHistoryVersionGet**](doc//MailerTemplatesApi.md#historyversionapiprojectsprojectrefmailertemplateskindhistoryversionget) | **GET** /api/projects/{project_ref}/mailer-templates/{kind}/history/{version} | History Version
+*MailerTemplatesApi* | [**listTemplatesApiProjectsProjectRefMailerTemplatesGet**](doc//MailerTemplatesApi.md#listtemplatesapiprojectsprojectrefmailertemplatesget) | **GET** /api/projects/{project_ref}/mailer-templates | List Templates
+*MailerTemplatesApi* | [**previewApiProjectsProjectRefMailerTemplatesKindPreviewPost**](doc//MailerTemplatesApi.md#previewapiprojectsprojectrefmailertemplateskindpreviewpost) | **POST** /api/projects/{project_ref}/mailer-templates/{kind}/preview | Preview
+*MailerTemplatesApi* | [**publishApiProjectsProjectRefMailerTemplatesKindPublishPost**](doc//MailerTemplatesApi.md#publishapiprojectsprojectrefmailertemplateskindpublishpost) | **POST** /api/projects/{project_ref}/mailer-templates/{kind}/publish | Publish
+*MailerTemplatesApi* | [**saveTemplateApiProjectsProjectRefMailerTemplatesKindPut**](doc//MailerTemplatesApi.md#savetemplateapiprojectsprojectrefmailertemplateskindput) | **PUT** /api/projects/{project_ref}/mailer-templates/{kind} | Save Template
 *OpaqueApiKeysApi* | [**abortOpaqueApiKeyMigrationApiProjectsProjectRefOpaqueApiKeysMigrationDelete**](doc//OpaqueApiKeysApi.md#abortopaqueapikeymigrationapiprojectsprojectrefopaqueapikeysmigrationdelete) | **DELETE** /api/projects/{project_ref}/opaque-api-keys/migration | Abort Opaque Api Key Migration
 *OpaqueApiKeysApi* | [**activateApiKeySlotApiProjectsProjectRefApiKeySlotsSlotIdActivationPost**](doc//OpaqueApiKeysApi.md#activateapikeyslotapiprojectsprojectrefapikeyslotsslotidactivationpost) | **POST** /api/projects/{project_ref}/api-key-slots/{slot_id}/activation | Activate Api Key Slot
 *OpaqueApiKeysApi* | [**cancelApiKeySlotRotationApiProjectsProjectRefApiKeySlotsSlotIdRotationDelete**](doc//OpaqueApiKeysApi.md#cancelapikeyslotrotationapiprojectsprojectrefapikeyslotsslotidrotationdelete) | **DELETE** /api/projects/{project_ref}/api-key-slots/{slot_id}/rotation | Cancel Api Key Slot Rotation
@@ -165,6 +172,41 @@ Class | Method | HTTP request | Description
 *StudioContentApi* | [**folderUpdateApiProjectsRefContentFoldersIdPatch**](doc//StudioContentApi.md#folderupdateapiprojectsrefcontentfoldersidpatch) | **PATCH** /api/projects/{ref}/content/folders/{id} | Folder Update
 *StudioContentApi* | [**foldersDeleteApiProjectsRefContentFoldersDelete**](doc//StudioContentApi.md#foldersdeleteapiprojectsrefcontentfoldersdelete) | **DELETE** /api/projects/{ref}/content/folders | Folders Delete
 *StudioContentApi* | [**foldersListApiProjectsRefContentFoldersGet**](doc//StudioContentApi.md#folderslistapiprojectsrefcontentfoldersget) | **GET** /api/projects/{ref}/content/folders | Folders List
+*StudioEdgeFunctionsApi* | [**alertAcknowledgeApiProjectsRefEdgeFunctionsAlertsEventIdAckPost**](doc//StudioEdgeFunctionsApi.md#alertacknowledgeapiprojectsrefedgefunctionsalertseventidackpost) | **POST** /api/projects/{ref}/edge-functions/alerts/{event_id}/ack | Alert Acknowledge
+*StudioEdgeFunctionsApi* | [**alertsListApiProjectsRefEdgeFunctionsAlertsGet**](doc//StudioEdgeFunctionsApi.md#alertslistapiprojectsrefedgefunctionsalertsget) | **GET** /api/projects/{ref}/edge-functions/alerts | Alerts List
+*StudioEdgeFunctionsApi* | [**functionBundleApiProjectsRefEdgeFunctionsSlugBundlePost**](doc//StudioEdgeFunctionsApi.md#functionbundleapiprojectsrefedgefunctionsslugbundlepost) | **POST** /api/projects/{ref}/edge-functions/{slug}/bundle | Function Bundle
+*StudioEdgeFunctionsApi* | [**functionConfigureApiProjectsRefEdgeFunctionsSlugConfigPut**](doc//StudioEdgeFunctionsApi.md#functionconfigureapiprojectsrefedgefunctionsslugconfigput) | **PUT** /api/projects/{ref}/edge-functions/{slug}/config | Function Configure
+*StudioEdgeFunctionsApi* | [**functionDeleteApiProjectsRefEdgeFunctionsSlugDelete**](doc//StudioEdgeFunctionsApi.md#functiondeleteapiprojectsrefedgefunctionsslugdelete) | **DELETE** /api/projects/{ref}/edge-functions/{slug} | Function Delete
+*StudioEdgeFunctionsApi* | [**functionDownloadApiProjectsRefEdgeFunctionsSlugDownloadGet**](doc//StudioEdgeFunctionsApi.md#functiondownloadapiprojectsrefedgefunctionsslugdownloadget) | **GET** /api/projects/{ref}/edge-functions/{slug}/download | Function Download
+*StudioEdgeFunctionsApi* | [**functionGetApiProjectsRefEdgeFunctionsSlugGet**](doc//StudioEdgeFunctionsApi.md#functiongetapiprojectsrefedgefunctionsslugget) | **GET** /api/projects/{ref}/edge-functions/{slug} | Function Get
+*StudioEdgeFunctionsApi* | [**functionInvokeApiProjectsRefEdgeFunctionsSlugInvokePost**](doc//StudioEdgeFunctionsApi.md#functioninvokeapiprojectsrefedgefunctionssluginvokepost) | **POST** /api/projects/{ref}/edge-functions/{slug}/invoke | Function Invoke
+*StudioEdgeFunctionsApi* | [**functionListApiProjectsRefEdgeFunctionsGet**](doc//StudioEdgeFunctionsApi.md#functionlistapiprojectsrefedgefunctionsget) | **GET** /api/projects/{ref}/edge-functions | Function List
+*StudioEdgeFunctionsApi* | [**functionLogsApiProjectsRefEdgeFunctionsSlugLogsGet**](doc//StudioEdgeFunctionsApi.md#functionlogsapiprojectsrefedgefunctionssluglogsget) | **GET** /api/projects/{ref}/edge-functions/{slug}/logs | Function Logs
+*StudioEdgeFunctionsApi* | [**functionPublishApiProjectsRefEdgeFunctionsSlugPublishPost**](doc//StudioEdgeFunctionsApi.md#functionpublishapiprojectsrefedgefunctionsslugpublishpost) | **POST** /api/projects/{ref}/edge-functions/{slug}/publish | Function Publish
+*StudioEdgeFunctionsApi* | [**functionRollbackApiProjectsRefEdgeFunctionsSlugRollbackPost**](doc//StudioEdgeFunctionsApi.md#functionrollbackapiprojectsrefedgefunctionsslugrollbackpost) | **POST** /api/projects/{ref}/edge-functions/{slug}/rollback | Function Rollback
+*StudioEdgeFunctionsApi* | [**functionSaveApiProjectsRefEdgeFunctionsSlugPut**](doc//StudioEdgeFunctionsApi.md#functionsaveapiprojectsrefedgefunctionsslugput) | **PUT** /api/projects/{ref}/edge-functions/{slug} | Function Save
+*StudioEdgeFunctionsApi* | [**functionScheduleCreateApiProjectsRefEdgeFunctionsSlugSchedulesPost**](doc//StudioEdgeFunctionsApi.md#functionschedulecreateapiprojectsrefedgefunctionsslugschedulespost) | **POST** /api/projects/{ref}/edge-functions/{slug}/schedules | Function Schedule Create
+*StudioEdgeFunctionsApi* | [**functionScheduleDeleteApiProjectsRefEdgeFunctionsSlugSchedulesScheduleIdDelete**](doc//StudioEdgeFunctionsApi.md#functionscheduledeleteapiprojectsrefedgefunctionsslugschedulesscheduleiddelete) | **DELETE** /api/projects/{ref}/edge-functions/{slug}/schedules/{schedule_id} | Function Schedule Delete
+*StudioEdgeFunctionsApi* | [**functionScheduleTriggerApiProjectsRefEdgeFunctionsSlugSchedulesScheduleIdTriggerPost**](doc//StudioEdgeFunctionsApi.md#functionscheduletriggerapiprojectsrefedgefunctionsslugschedulesscheduleidtriggerpost) | **POST** /api/projects/{ref}/edge-functions/{slug}/schedules/{schedule_id}/trigger | Function Schedule Trigger
+*StudioEdgeFunctionsApi* | [**functionScheduleUpdateApiProjectsRefEdgeFunctionsSlugSchedulesScheduleIdPut**](doc//StudioEdgeFunctionsApi.md#functionscheduleupdateapiprojectsrefedgefunctionsslugschedulesscheduleidput) | **PUT** /api/projects/{ref}/edge-functions/{slug}/schedules/{schedule_id} | Function Schedule Update
+*StudioEdgeFunctionsApi* | [**functionSchedulesListApiProjectsRefEdgeFunctionsSlugSchedulesGet**](doc//StudioEdgeFunctionsApi.md#functionscheduleslistapiprojectsrefedgefunctionsslugschedulesget) | **GET** /api/projects/{ref}/edge-functions/{slug}/schedules | Function Schedules List
+*StudioEdgeFunctionsApi* | [**functionUnpublishApiProjectsRefEdgeFunctionsSlugUnpublishPost**](doc//StudioEdgeFunctionsApi.md#functionunpublishapiprojectsrefedgefunctionsslugunpublishpost) | **POST** /api/projects/{ref}/edge-functions/{slug}/unpublish | Function Unpublish
+*StudioEdgeFunctionsApi* | [**functionVersionDetailApiProjectsRefEdgeFunctionsSlugVersionsRevisionGet**](doc//StudioEdgeFunctionsApi.md#functionversiondetailapiprojectsrefedgefunctionsslugversionsrevisionget) | **GET** /api/projects/{ref}/edge-functions/{slug}/versions/{revision} | Function Version Detail
+*StudioEdgeFunctionsApi* | [**functionVersionDiffApiProjectsRefEdgeFunctionsSlugDiffGet**](doc//StudioEdgeFunctionsApi.md#functionversiondiffapiprojectsrefedgefunctionsslugdiffget) | **GET** /api/projects/{ref}/edge-functions/{slug}/diff | Function Version Diff
+*StudioEdgeFunctionsApi* | [**functionVersionsApiProjectsRefEdgeFunctionsSlugVersionsGet**](doc//StudioEdgeFunctionsApi.md#functionversionsapiprojectsrefedgefunctionsslugversionsget) | **GET** /api/projects/{ref}/edge-functions/{slug}/versions | Function Versions
+*StudioEdgeFunctionsApi* | [**logsListApiProjectsRefEdgeFunctionsLogsGet**](doc//StudioEdgeFunctionsApi.md#logslistapiprojectsrefedgefunctionslogsget) | **GET** /api/projects/{ref}/edge-functions/logs | Logs List
+*StudioEdgeFunctionsApi* | [**quotasGetApiProjectsRefEdgeFunctionsQuotasGet**](doc//StudioEdgeFunctionsApi.md#quotasgetapiprojectsrefedgefunctionsquotasget) | **GET** /api/projects/{ref}/edge-functions/quotas | Quotas Get
+*StudioEdgeFunctionsApi* | [**quotasUpdateApiProjectsRefEdgeFunctionsQuotasPut**](doc//StudioEdgeFunctionsApi.md#quotasupdateapiprojectsrefedgefunctionsquotasput) | **PUT** /api/projects/{ref}/edge-functions/quotas | Quotas Update
+*StudioEdgeFunctionsApi* | [**registriesListApiProjectsRefEdgeFunctionsRegistriesGet**](doc//StudioEdgeFunctionsApi.md#registrieslistapiprojectsrefedgefunctionsregistriesget) | **GET** /api/projects/{ref}/edge-functions/registries | Registries List
+*StudioEdgeFunctionsApi* | [**registryCreateApiProjectsRefEdgeFunctionsRegistriesPost**](doc//StudioEdgeFunctionsApi.md#registrycreateapiprojectsrefedgefunctionsregistriespost) | **POST** /api/projects/{ref}/edge-functions/registries | Registry Create
+*StudioEdgeFunctionsApi* | [**registryDeleteApiProjectsRefEdgeFunctionsRegistriesRegistryIdDelete**](doc//StudioEdgeFunctionsApi.md#registrydeleteapiprojectsrefedgefunctionsregistriesregistryiddelete) | **DELETE** /api/projects/{ref}/edge-functions/registries/{registry_id} | Registry Delete
+*StudioEdgeFunctionsApi* | [**registryUpdateApiProjectsRefEdgeFunctionsRegistriesRegistryIdPut**](doc//StudioEdgeFunctionsApi.md#registryupdateapiprojectsrefedgefunctionsregistriesregistryidput) | **PUT** /api/projects/{ref}/edge-functions/registries/{registry_id} | Registry Update
+*StudioEdgeFunctionsApi* | [**schedulesListProjectApiProjectsRefEdgeFunctionsSchedulesGet**](doc//StudioEdgeFunctionsApi.md#scheduleslistprojectapiprojectsrefedgefunctionsschedulesget) | **GET** /api/projects/{ref}/edge-functions/schedules | Schedules List Project
+*StudioEdgeFunctionsApi* | [**secretDeleteApiProjectsRefEdgeFunctionsSecretsSecretNameDelete**](doc//StudioEdgeFunctionsApi.md#secretdeleteapiprojectsrefedgefunctionssecretssecretnamedelete) | **DELETE** /api/projects/{ref}/edge-functions/secrets/{secret_name} | Secret Delete
+*StudioEdgeFunctionsApi* | [**secretsListApiProjectsRefEdgeFunctionsSecretsGet**](doc//StudioEdgeFunctionsApi.md#secretslistapiprojectsrefedgefunctionssecretsget) | **GET** /api/projects/{ref}/edge-functions/secrets | Secrets List
+*StudioEdgeFunctionsApi* | [**secretsUpsertApiProjectsRefEdgeFunctionsSecretsPut**](doc//StudioEdgeFunctionsApi.md#secretsupsertapiprojectsrefedgefunctionssecretsput) | **PUT** /api/projects/{ref}/edge-functions/secrets | Secrets Upsert
+*StudioEdgeFunctionsApi* | [**templatesListApiProjectsRefEdgeFunctionsTemplatesGet**](doc//StudioEdgeFunctionsApi.md#templateslistapiprojectsrefedgefunctionstemplatesget) | **GET** /api/projects/{ref}/edge-functions/templates | Templates List
+*StudioEdgeFunctionsApi* | [**versionsGcApiProjectsRefEdgeFunctionsGcPost**](doc//StudioEdgeFunctionsApi.md#versionsgcapiprojectsrefedgefunctionsgcpost) | **POST** /api/projects/{ref}/edge-functions/gc | Versions Gc
 
 
 ## Documentation For Models
@@ -182,6 +224,8 @@ Class | Method | HTTP request | Description
  - [AutomaticKeyRotationResponse](doc//AutomaticKeyRotationResponse.md)
  - [AutomaticKeyRotationUpdate](doc//AutomaticKeyRotationUpdate.md)
  - [AvailableProjectUser](doc//AvailableProjectUser.md)
+ - [BundleBody](doc//BundleBody.md)
+ - [CodeFile](doc//CodeFile.md)
  - [CollaborationHintItem](doc//CollaborationHintItem.md)
  - [CollaborationMemberItem](doc//CollaborationMemberItem.md)
  - [CollaborationNoteItem](doc//CollaborationNoteItem.md)
@@ -203,13 +247,17 @@ Class | Method | HTTP request | Description
  - [DeleteRestorePointResponse](doc//DeleteRestorePointResponse.md)
  - [DirectorySnapshot](doc//DirectorySnapshot.md)
  - [DirectoryUser](doc//DirectoryUser.md)
+ - [DraftBody](doc//DraftBody.md)
  - [DuplicateProject](doc//DuplicateProject.md)
  - [EncKeyResponse](doc//EncKeyResponse.md)
  - [ExecuteSqlBody](doc//ExecuteSqlBody.md)
  - [FolderBody](doc//FolderBody.md)
+ - [FunctionConfigBody](doc//FunctionConfigBody.md)
+ - [GcBody](doc//GcBody.md)
  - [GetProjectCollaborationResponse](doc//GetProjectCollaborationResponse.md)
  - [GetProjectSettingsResponse](doc//GetProjectSettingsResponse.md)
  - [HTTPValidationError](doc//HTTPValidationError.md)
+ - [InvokeBody](doc//InvokeBody.md)
  - [IssuedKeyResponse](doc//IssuedKeyResponse.md)
  - [JobListResponse](doc//JobListResponse.md)
  - [JobResponse](doc//JobResponse.md)
@@ -247,11 +295,15 @@ Class | Method | HTTP request | Description
  - [ProjectThreadMessageCreate](doc//ProjectThreadMessageCreate.md)
  - [ProjectUserTelemetryResponse](doc//ProjectUserTelemetryResponse.md)
  - [ProjectsInfoResponse](doc//ProjectsInfoResponse.md)
+ - [PublishBody](doc//PublishBody.md)
  - [QueuedJobResponse](doc//QueuedJobResponse.md)
+ - [QuotasUpdateBody](doc//QuotasUpdateBody.md)
  - [RateLimit](doc//RateLimit.md)
  - [ReadRowsBody](doc//ReadRowsBody.md)
  - [RecreateProjectServicesResponse](doc//RecreateProjectServicesResponse.md)
  - [RecreateServices](doc//RecreateServices.md)
+ - [RegistryCreateBody](doc//RegistryCreateBody.md)
+ - [RegistryUpdateBody](doc//RegistryUpdateBody.md)
  - [RemoveMemberResponse](doc//RemoveMemberResponse.md)
  - [RenameHistoryEntry](doc//RenameHistoryEntry.md)
  - [RenameHistoryEvent](doc//RenameHistoryEvent.md)
@@ -265,8 +317,14 @@ Class | Method | HTTP request | Description
  - [RevealClaimResponse](doc//RevealClaimResponse.md)
  - [RevealItem](doc//RevealItem.md)
  - [RevealListResponse](doc//RevealListResponse.md)
+ - [RollbackBody](doc//RollbackBody.md)
  - [RotateApiKeySlot](doc//RotateApiKeySlot.md)
+ - [RotateProjectKeyRequest](doc//RotateProjectKeyRequest.md)
  - [RotateProjectKeyResponse](doc//RotateProjectKeyResponse.md)
+ - [ScheduleCreateBody](doc//ScheduleCreateBody.md)
+ - [ScheduleUpdateBody](doc//ScheduleUpdateBody.md)
+ - [SecretEntry](doc//SecretEntry.md)
+ - [SecretsUpdateBody](doc//SecretsUpdateBody.md)
  - [SecurityBody](doc//SecurityBody.md)
  - [SlotActivationResponse](doc//SlotActivationResponse.md)
  - [SlotCancelResponse](doc//SlotCancelResponse.md)

@@ -25,6 +25,7 @@ Name | Type | Description | Notes
 **opaqueApiKeysStatus** | **String** |  |
 **projectUuid** | **String** |  |
 **publicRef** | **String** |  |
+**status** | **String** |  | [optional]
 **storageLimitToken** | **String** |  |
 **tenantUuid** | **String** |  |
 
