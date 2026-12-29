@@ -91,25 +91,99 @@ class FunctionsProjectionLifecycleTest(unittest.TestCase):
         module.sync(self.root)
         self.assertFalse((self.root / '.functions-tenants/test_alpha.json').exists())
 
-    def test_restart_refuses_unfinished_lifecycle_and_explicit_rollback_can_republish(self):
+    def test_restart_isolates_unfinished_lifecycle_and_explicit_recovery_republishes(self):
         module.sync(self.root)
         self.shell('functions_config_lock test_alpha; functions_config_withdraw test_alpha')
-        with self.assertRaisesRegex(ValueError, 'unfinished lifecycle'):
-            module.sync(self.root)
-        self.assertEqual(list((self.root / '.functions-tenants').iterdir()), [])
+        self.assertTrue((self.root / '.functions-locks/test_alpha.withdrawn').is_file())
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), '--root', str(self.root), 'sync'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('functions_projection_isolated', result.stderr)
+        self.assertIn('test_alpha', result.stderr)
+        self.assertIn('unfinished_lifecycle', result.stderr)
+        self.assertFalse((self.root / '.functions-tenants/test_alpha.json').exists())
+        self.assertTrue((self.root / '.functions-locks/test_alpha.withdrawn').is_file())
+        self.assertEqual(self.read('test_beta')['anon_key'], 'test_beta-anon-one')
         # Caller has verified rollback; publish clears only this tenant's marker.
         self.shell('functions_config_lock test_alpha; functions_config_publish test_alpha')
-        module.sync(self.root)
+        summary = module.sync(self.root)
+        self.assertEqual(summary['isolated'], [])
         self.assertEqual(self.read('test_alpha')['anon_key'], 'test_alpha-anon-one')
+        self.assertEqual(self.read('test_beta')['anon_key'], 'test_beta-anon-one')
 
-    def test_invalid_duplicate_missing_identity_and_symlink_fail_closed(self):
+    def test_clear_withdrawn_and_status_cli_enforce_state_validation(self):
+        module.sync(self.root)
+        self.shell('functions_config_lock test_alpha; functions_config_withdraw test_alpha')
+        status_proc = subprocess.run(
+            [sys.executable, str(SCRIPT), '--root', str(self.root), 'status'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(status_proc.returncode, 1)
+        status_payload = json.loads(status_proc.stdout)
+        self.assertEqual(status_payload['healthy'], ['test_beta'])
+        self.assertEqual(status_payload['isolated'][0]['project'], 'test_alpha')
+        self.assertEqual(status_payload['isolated'][0]['reason'], 'unfinished_lifecycle')
+
+        env = self.root / 'projects/test_alpha/.env'
+        original_env = env.read_text(encoding='utf-8')
+        env.write_text(original_env.replace('PROJECT_UUID=', 'OMITTED_UUID='), encoding='utf-8')
+        refused = subprocess.run(
+            [sys.executable, str(SCRIPT), '--root', str(self.root), '--clear-withdrawn', 'test_alpha'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertTrue((self.root / '.functions-locks/test_alpha.withdrawn').is_file())
+        self.assertFalse((self.root / '.functions-tenants/test_alpha.json').exists())
+
+        env.write_text(original_env, encoding='utf-8')
+        recovered = subprocess.run(
+            [sys.executable, str(SCRIPT), '--root', str(self.root), '--clear-withdrawn', 'test_alpha'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(recovered.returncode, 0, recovered.stderr)
+        self.assertEqual(json.loads(recovered.stdout), {'cleared': True, 'project': 'test_alpha', 'published': True})
+        self.assertFalse((self.root / '.functions-locks/test_alpha.withdrawn').exists())
+        self.assertEqual(self.read('test_alpha')['anon_key'], 'test_alpha-anon-one')
+        healthy_status = subprocess.run(
+            [sys.executable, str(SCRIPT), '--root', str(self.root), 'status'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(healthy_status.returncode, 0, healthy_status.stderr)
+
+        self.shell('functions_config_lock test_alpha; functions_config_withdraw test_alpha')
+        shutil.rmtree(self.root / 'projects/test_alpha')
+        cleaned = subprocess.run(
+            [sys.executable, str(SCRIPT), '--root', str(self.root), '--clear-withdrawn', 'test_alpha'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
+        self.assertEqual(json.loads(cleaned.stdout), {'cleared': True, 'project': 'test_alpha', 'published': False})
+        self.assertFalse((self.root / '.functions-locks/test_alpha.withdrawn').exists())
+        self.assertFalse((self.root / '.functions-tenants/test_alpha.json').exists())
+
+    def test_invalid_duplicate_missing_identity_and_symlink_isolate_only_broken_tenant(self):
+        module.sync(self.root)
         env = self.root / 'projects/test_alpha/.env'
         for corruption in ('PROJECT_ID=other_ref\n', 'JWT_SECRET_PROJETO=duplicate\n'):
             self.seed('test_alpha')
             env.write_text(env.read_text() + corruption)
-            with self.assertRaises(ValueError):
-                module.sync(self.root)
-            self.assertEqual(list((self.root / '.functions-tenants').iterdir()), [])
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), '--root', str(self.root), 'sync'],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('invalid_project_state', result.stderr)
+            self.assertFalse((self.root / '.functions-tenants/test_alpha.json').exists())
+            self.assertEqual(self.read('test_beta')['anon_key'], 'test_beta-anon-one')
         self.seed('test_alpha')
         source = env.read_text()
         env.write_text(source.replace('PROJECT_UUID=', 'OMITTED_UUID='))
@@ -119,6 +193,42 @@ class FunctionsProjectionLifecycleTest(unittest.TestCase):
         env.symlink_to(self.root / 'projects/test_beta/.env')
         with self.assertRaises(OSError):
             module.projection(self.root, 'test_alpha')
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), '--root', str(self.root), 'sync'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / '.functions-tenants/test_alpha.json').exists())
+        self.assertEqual(self.read('test_beta')['anon_key'], 'test_beta-anon-one')
+
+    def test_noncanonical_entries_and_stale_files_do_not_wipe_healthy_tenants(self):
+        module.sync(self.root)
+        (self.root / 'projects/Bad-Name').mkdir()
+        (self.root / '.functions-tenants/deleted_proj.json').write_text('{}', encoding='utf-8')
+        (self.root / '.functions-tenants/.publish-leftover').write_text('tmp', encoding='utf-8')
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), '--root', str(self.root), 'sync'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('noncanonical_project_ref', result.stderr)
+        self.assertEqual(sorted(p.name for p in (self.root / '.functions-tenants').iterdir()), ['test_alpha.json', 'test_beta.json'])
+
+    def test_global_projection_corruption_fails_loud_without_wiping_healthy_files(self):
+        module.sync(self.root)
+        bad_dir = self.root / '.functions-tenants/unexpected_subdir'
+        bad_dir.mkdir()
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), '--root', str(self.root), 'sync'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unexpected directory', result.stderr)
+        self.assertEqual(self.read('test_alpha')['anon_key'], 'test_alpha-anon-one')
+        self.assertEqual(self.read('test_beta')['anon_key'], 'test_beta-anon-one')
 
     def test_direct_publish_without_lifecycle_locks_is_refused(self):
         result = subprocess.run([sys.executable, str(SCRIPT), '--root', str(self.root), 'publish', 'test_alpha'], capture_output=True)

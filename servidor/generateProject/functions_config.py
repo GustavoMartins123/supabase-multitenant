@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tempfile
 import uuid
 from functions_network import ensure_network_hosts_file, network_hosts
@@ -96,10 +97,20 @@ def withdraw(root: Path, ref: str) -> None:
     fsync_directory(directory)
 
 
-def publish(root: Path, ref: str) -> None:
-    ensure_network_hosts_file(root / ".functions-hosts")
-    data = projection(root, ref)
-    directory = plain_directory(root / ".functions-tenants")
+def _emit_tenant_warning(ref: str, reason: str, detail: str) -> None:
+    payload = json.dumps(
+        {
+            "event": "functions_projection_isolated",
+            "project": ref,
+            "reason": reason,
+            "detail": detail,
+        },
+        sort_keys=True,
+    )
+    sys.stderr.write(f"AVISO: Functions projection isolated {payload}\n")
+
+
+def _write_projection(directory: Path, ref: str, data: dict[str, object]) -> None:
     fd, name = tempfile.mkstemp(prefix=".publish-", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -109,11 +120,18 @@ def publish(root: Path, ref: str) -> None:
             os.fsync(stream.fileno())
         os.replace(name, directory / (ref + ".json"))
         fsync_directory(directory)
-        locks = plain_directory(root / ".functions-locks")
-        (locks / (ref + ".withdrawn")).unlink(missing_ok=True)
-        fsync_directory(locks)
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+def publish(root: Path, ref: str) -> None:
+    ensure_network_hosts_file(root / ".functions-hosts")
+    data = projection(root, ref)
+    directory = plain_directory(root / ".functions-tenants")
+    _write_projection(directory, ref, data)
+    locks = plain_directory(root / ".functions-locks")
+    (locks / (ref + ".withdrawn")).unlink(missing_ok=True)
+    fsync_directory(locks)
 
 
 def validate_lock(fd: int | None, path: Path) -> None:
@@ -133,39 +151,121 @@ def initialize(root: Path) -> None:
     ensure_network_hosts_file(root / ".functions-hosts")
 
 
-def sync(root: Path) -> None:
+def _inspect_projects(root: Path, locks: Path) -> tuple[list[tuple[str, dict[str, object]]], list[dict[str, str]]]:
+    projects = root / "projects"
+    if projects.is_symlink() or not projects.is_dir():
+        raise ValueError("canonical projects directory required")
+    staged: list[tuple[str, dict[str, object]]] = []
+    isolated: list[dict[str, str]] = []
+    for entry in sorted(projects.iterdir(), key=lambda p: p.name):
+        if entry.name == ".gitkeep":
+            continue
+        try:
+            ref = canonical_ref(entry.name)
+        except ValueError as error:
+            isolated.append({"project": entry.name, "reason": "noncanonical_project_ref", "detail": str(error)})
+            continue
+        marker = locks / (ref + ".withdrawn")
+        if marker.exists() or marker.is_symlink():
+            isolated.append(
+                {
+                    "project": ref,
+                    "reason": "unfinished_lifecycle",
+                    "detail": "unfinished lifecycle requires explicit physical-state recovery",
+                }
+            )
+            continue
+        try:
+            data = projection(root, ref)
+        except (OSError, ValueError) as error:
+            isolated.append({"project": ref, "reason": "invalid_project_state", "detail": str(error)})
+            continue
+        staged.append((ref, data))
+    return staged, isolated
+
+
+def status(root: Path) -> dict[str, object]:
+    directory = root / ".functions-tenants"
+    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+        raise ValueError("invalid Functions projection directory")
+    locks = root / ".functions-locks"
+    if locks.is_symlink() or (locks.exists() and not locks.is_dir()):
+        raise ValueError("invalid Functions lock directory")
+    if directory.is_dir():
+        for path in directory.iterdir():
+            if path.is_dir() and not path.is_symlink():
+                raise ValueError("unexpected directory in Functions projection")
+    staged, isolated = _inspect_projects(root, locks)
+    published = []
+    if directory.is_dir():
+        published = sorted(
+            path.stem
+            for path in directory.iterdir()
+            if path.suffix == ".json" and not path.is_dir()
+        )
+    return {
+        "healthy": [ref for ref, _ in staged],
+        "published": published,
+        "isolated": isolated,
+    }
+
+
+def clear_withdrawn(root: Path, ref: str) -> dict[str, object]:
+    canonical = canonical_ref(ref)
+    initialize(root)
+    import fcntl
+    locks = plain_directory(root / ".functions-locks")
+    global_path = locks / "global"
+    tenant_path = locks / canonical
+    if global_path.is_symlink() or tenant_path.is_symlink():
+        raise ValueError("symlink lifecycle lock refused")
+    with os.fdopen(os.open(global_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as global_lock:
+        fcntl.flock(global_lock, fcntl.LOCK_SH)
+        with os.fdopen(os.open(tenant_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as tenant_lock:
+            fcntl.flock(tenant_lock, fcntl.LOCK_EX)
+            marker = locks / (canonical + ".withdrawn")
+            had_marker = marker.exists() or marker.is_symlink()
+            project_dir = root / "projects" / canonical
+            if project_dir.exists() or project_dir.is_symlink():
+                publish(root, canonical)
+                return {"project": canonical, "cleared": had_marker, "published": True}
+            directory = plain_directory(root / ".functions-tenants")
+            (directory / (canonical + ".json")).unlink(missing_ok=True)
+            fsync_directory(directory)
+            marker.unlink(missing_ok=True)
+            fsync_directory(locks)
+            return {"project": canonical, "cleared": had_marker, "published": False}
+
+
+def sync(root: Path) -> dict[str, object]:
     initialize(root)
     import fcntl
     locks = plain_directory(root / ".functions-locks")
     with os.fdopen(os.open(locks / "global", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         directory = plain_directory(root / ".functions-tenants")
-        # Withdraw before parsing: invalid canonical state must not retain stale credentials.
-        unexpected_directory = False
         for path in directory.iterdir():
             if path.is_dir() and not path.is_symlink():
-                unexpected_directory = True
-            else:
-                path.unlink()
-        fsync_directory(directory)
-        if unexpected_directory:
-            raise ValueError("unexpected directory in Functions projection")
-        projects = root / "projects"
-        if projects.is_symlink() or not projects.is_dir():
-            raise ValueError("canonical projects directory required")
-        refs = [canonical_ref(p.name) for p in projects.iterdir() if p.name != ".gitkeep"]
-        try:
-            for ref in refs:
-                marker = locks / (ref + ".withdrawn")
-                if marker.exists() or marker.is_symlink():
-                    raise ValueError("unfinished lifecycle requires explicit physical-state recovery")
-            for ref in refs:
-                publish(root, ref)
-        except Exception:
-            for ref in refs:
+                raise ValueError("unexpected directory in Functions projection")
+        # Inspect every project before mutating healthy projection files.
+        staged, isolated = _inspect_projects(root, locks)
+        healthy_refs = {ref for ref, _ in staged}
+        expected_files = {f"{ref}.json" for ref in healthy_refs}
+        for item in isolated:
+            ref = item["project"]
+            if REF.fullmatch(ref):
                 (directory / (ref + ".json")).unlink(missing_ok=True)
+            _emit_tenant_warning(ref, item["reason"], item["detail"])
+        for ref, data in staged:
+            _write_projection(directory, ref, data)
+        removed_stale = False
+        for path in list(directory.iterdir()):
+            if path.name not in expected_files:
+                path.unlink()
+                removed_stale = True
+        if isolated or removed_stale:
             fsync_directory(directory)
-            raise
+        return {"published": [ref for ref, _ in staged], "isolated": isolated}
 
 
 def main() -> None:
@@ -173,14 +273,35 @@ def main() -> None:
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--lock-fd", type=int)
     parser.add_argument("--tenant-lock-fd", type=int)
-    parser.add_argument("action", choices=("init", "sync", "publish", "withdraw"))
+    parser.add_argument(
+        "--clear-withdrawn",
+        metavar="PROJECT_REF",
+        help="Acquire lifecycle locks and clear a withdrawn marker after validating canonical project state",
+    )
+    parser.add_argument("action", nargs="?", choices=("init", "sync", "publish", "withdraw", "status"))
     parser.add_argument("ref", nargs="?")
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
-    if args.action in {"init", "sync"}:
+    if args.clear_withdrawn is not None:
+        if args.action is not None or args.ref is not None:
+            parser.error("--clear-withdrawn does not accept a positional action or tenant")
+        result = clear_withdrawn(root, args.clear_withdrawn)
+        print(json.dumps(result, sort_keys=True))
+        return
+    if args.action is None:
+        parser.error("action or --clear-withdrawn is required")
+    if args.action in {"init", "sync", "status"}:
         if args.ref is not None:
             parser.error("initialization does not accept a tenant")
-        {"init": initialize, "sync": sync}[args.action](root)
+        if args.action == "init":
+            initialize(root)
+        elif args.action == "sync":
+            sync(root)
+        else:
+            result = status(root)
+            print(json.dumps(result, sort_keys=True))
+            if result["isolated"]:
+                raise SystemExit(1)
     else:
         ref = canonical_ref(args.ref or "")
         validate_lock(args.lock_fd, root / ".functions-locks/global")

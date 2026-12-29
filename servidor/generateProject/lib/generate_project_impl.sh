@@ -278,7 +278,8 @@ generate_db() {
     || die "Falha ao provisionar roles de servico isoladas do projeto"
   docker exec supabase-db psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres -c \
     "ALTER ROLE supabase_storage_admin IN DATABASE $db SET search_path = storage, public;"
-  provision_platform_reader_role
+  provision_platform_reader_role \
+    || die "Falha ao provisionar a role platform_reader"
   vector_validate_database "$db" || die "Banco do projeto sem suporte a Storage Vectors"
 }
 

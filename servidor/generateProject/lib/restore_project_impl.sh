@@ -409,7 +409,8 @@ provision_tenant_service_roles "$DB" "$PROJECT_UUID" "$AUTH_DB_PASSWORD" "$POSTG
   || die "Falha ao reprovisionar roles de servico isoladas apos restore"
 reassign_tenant_auth_objects_to_auth_admin "$DB" \
   || die "Falha ao normalizar ownership de objetos Auth apos restore"
-provision_platform_reader_role
+provision_platform_reader_role \
+  || die "Falha ao provisionar a role platform_reader apos restore"
 
 vector_validate_database "$DB" || die "Banco restaurado sem contrato pgvector valido"
 

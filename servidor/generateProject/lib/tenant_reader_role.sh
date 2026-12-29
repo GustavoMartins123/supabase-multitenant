@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-tenant_reader_error() { echo "Erro: $*" >&2; exit 1; }
+tenant_reader_error() { echo "Erro: $*" >&2; return 1; }
 
 psql_exec_stdin() {
     local db="$1"
@@ -10,12 +10,12 @@ psql_exec_stdin() {
 
 provision_platform_reader_role() {
     [ -n "${PLATFORM_READER_DB_PASSWORD:-}" ] \
-        || tenant_reader_error "PLATFORM_READER_DB_PASSWORD ausente no .env raiz; gere com: openssl rand -base64 48 | tr '/+' '_-' | tr -d '=\n'"
+        || { tenant_reader_error "PLATFORM_READER_DB_PASSWORD ausente no .env raiz; gere com: openssl rand -base64 48 | tr '/+' '_-' | tr -d '=\n'"; return 1; }
     [[ "$PLATFORM_READER_DB_PASSWORD" =~ ^[A-Za-z0-9_-]{32,128}$ ]] \
-        || tenant_reader_error "PLATFORM_READER_DB_PASSWORD fora do formato esperado"
+        || { tenant_reader_error "PLATFORM_READER_DB_PASSWORD fora do formato esperado"; return 1; }
 
     psql_exec_stdin postgres <<SQL \
-        || tenant_reader_error "falha ao provisionar a role platform_reader"
+        || { tenant_reader_error "falha ao provisionar a role platform_reader"; return 1; }
 \set reader_pwd '${PLATFORM_READER_DB_PASSWORD}'
 SELECT format(
     'CREATE ROLE platform_reader LOGIN PASSWORD %L CONNECTION LIMIT 20',
@@ -45,10 +45,10 @@ wait_for_auth_sessions() {
 grant_platform_reader_on_tenant() {
     local db="$1"
     wait_for_auth_sessions "$db" "${PLATFORM_READER_WAIT_TIMEOUT:-60}" \
-        || tenant_reader_error "auth.sessions nao apareceu em $db; o GoTrue do projeto nao migrou"
+        || { tenant_reader_error "auth.sessions nao apareceu em $db; o GoTrue do projeto nao migrou"; return 1; }
 
     psql_exec_stdin "$db" <<SQL \
-        || tenant_reader_error "falha ao conceder permissoes de leitura em $db"
+        || { tenant_reader_error "falha ao conceder permissoes de leitura em $db"; return 1; }
 REVOKE ALL ON SCHEMA auth FROM platform_reader;
 REVOKE ALL ON TABLE auth.users, auth.sessions FROM platform_reader;
 GRANT USAGE ON SCHEMA auth TO platform_reader;
@@ -73,6 +73,6 @@ SQL
 
 provision_platform_reader() {
     local db="$1"
-    provision_platform_reader_role
-    grant_platform_reader_on_tenant "$db"
+    provision_platform_reader_role || return 1
+    grant_platform_reader_on_tenant "$db" || return 1
 }

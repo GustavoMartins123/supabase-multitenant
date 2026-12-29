@@ -79,9 +79,18 @@ if [ -n "$agent_docker_config" ]; then
     export DOCKER_CONFIG="$agent_docker_config"
 fi
 
-python3 "$ROOT_DIR/servidor/generateProject/functions_config.py" \
-    --root "$ROOT_DIR/servidor" sync \
-    || die "falha ao gerar projecao delimitada de credenciais das Functions."
+functions_sync_stderr="$(mktemp)"
+if ! python3 "$ROOT_DIR/servidor/generateProject/functions_config.py" \
+    --root "$ROOT_DIR/servidor" sync 2>"$functions_sync_stderr"; then
+    cat "$functions_sync_stderr" >&2
+    rm -f "$functions_sync_stderr"
+    die "falha ao gerar projecao delimitada de credenciais das Functions."
+fi
+if [ -s "$functions_sync_stderr" ]; then
+    echo "AVISO: um ou mais projetos tiveram credenciais de Functions isoladas; os projetos saudaveis foram sincronizados:" >&2
+    cat "$functions_sync_stderr" >&2
+fi
+rm -f "$functions_sync_stderr"
 
 [ -f "$ROOT_DIR/servidor/.storage.env" ] \
     || die "servidor/.storage.env ausente; execute setup.sh ou a migracao do Storage compartilhado."

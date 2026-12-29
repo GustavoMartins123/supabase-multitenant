@@ -360,7 +360,8 @@ docker exec supabase-db psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres -c
 CREATED_SERVICE_ROLES=1
 provision_tenant_service_roles "$NEW_DB" "$PROJECT_UUID" "$AUTH_DB_PASSWORD" "$POSTGREST_DB_PASSWORD" \
   || die "Falha ao provisionar roles de servico isoladas do clone"
-provision_platform_reader_role
+provision_platform_reader_role \
+  || die "Falha ao provisionar a role platform_reader"
 
 if [[ "$COPY_MODE" == "with-data" ]]; then
   echo "HOST_AGENT_PROGRESS=duplicate:pause_source"
@@ -615,7 +616,8 @@ storage_assert_project_gateway "$PROJECT_UUID" "$NEW_PROJECT" "$SERVICE_TOKEN" \
 echo "HOST_AGENT_PROGRESS=duplicate:configure_wrappers"
 vector_sync_project_wrappers "$NEW_PROJECT" || die "Falha ao recriar wrappers vetoriais do clone"
 echo "HOST_AGENT_PROGRESS=duplicate:configure_identity"
-grant_platform_reader_on_tenant "$NEW_DB"
+grant_platform_reader_on_tenant "$NEW_DB" \
+  || die "Falha ao conceder leitura de telemetria ao platform_reader"
 reassign_tenant_auth_objects_to_auth_admin "$NEW_DB" \
   || die "Falha ao normalizar ownership de objetos Auth do clone"
 provision_tenant_meta_role "$NEW_DB" "$PROJECT_UUID" \

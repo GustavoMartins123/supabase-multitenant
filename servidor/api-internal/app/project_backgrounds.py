@@ -7,6 +7,7 @@ import uuid
 import asyncpg
 import asyncio
 import json
+import logging
 from typing import Any
 from app.project_secret_service import store_project_secrets
 from app.jobs import serialize_job, set_job_status as _set_job_status
@@ -18,7 +19,7 @@ from app.opaque_key_service import bootstrap_project_opaque_keys
 from app.access_policy import copy_matching_slot_access_policies
 from app.control_plane_service import audit_studio_action, create_studio_notification
 from app.project_env_secrets import PROJECTS_ROOT, read_project_secret_keys as _read_project_secret_keys
-from app.service_key_cache import invalidate_service_key_cache
+from app.service_key_cache import invalidate_service_key_cache, invalidate_studio_context_cache
 from app.project_reference_jobs import rename_project_background as _rename_project_background
 from app.key_rotation import KeyRotationMetadataError, project_key_schedule
 from app.automatic_key_rotation import block_automatic_key_rotation
@@ -27,6 +28,8 @@ from app.project_identity import ProjectIdentityError, get_job_project_identity 
 from app.database import get_pool
 from app.dependencies import ensure_project_member_access
 from app.project_public_ref import get_provisioning_public_ref
+
+logger = logging.getLogger(__name__)
 
 
 async def _serialize_queued_job(
@@ -644,31 +647,65 @@ async def _delete_project_impl(
         )
 
     await report(5, "load_project_state", "Carregando estado do projeto...")
-    project_env = load_project_environment(PROJECTS_ROOT, project_name)
     identity_row = await pool.fetchrow(
-        "SELECT id, tenant_uuid FROM projects WHERE name = $1",
+        "SELECT id, name, tenant_uuid, public_ref FROM projects WHERE name = $1",
         project_name,
     )
+    row_data = dict(identity_row) if identity_row is not None else {}
+    row_name = str(row_data.get("name") or project_name)
+    if row_name != project_name:
+        raise ProjectIdentityError(
+            f"Projeto {project_name} divergiu da identidade persistida {row_name}"
+        )
     persisted_tenant_uuid = (
-        parse_tenant_uuid(identity_row["tenant_uuid"]) if identity_row else None
+        parse_tenant_uuid(row_data.get("tenant_uuid")) if identity_row is not None else None
     )
-    env_tenant_uuid = parse_tenant_uuid(project_env.get("PROJECT_UUID"))
+    public_ref = str(row_data.get("public_ref") or "").strip()
     if persisted_tenant_uuid is None:
         raise ProjectIdentityError(
             f"Projeto {project_name} precisa de tenant UUID persistido antes do delete"
-        )
-    if env_tenant_uuid is None:
-        raise ProjectIdentityError(
-            f"Projeto {project_name} não possui PROJECT_UUID válido no ambiente"
         )
     if job_tenant_uuid is None:
         raise ProjectIdentityError(
             f"Job de exclusão de {project_name} não possui tenant UUID válido"
         )
-    if len({persisted_tenant_uuid, env_tenant_uuid, job_tenant_uuid}) != 1:
+    if persisted_tenant_uuid != job_tenant_uuid:
         raise ProjectIdentityError(
             f"Projeto {project_name} possui tenant UUID divergente no delete"
         )
+
+    env_missing_on_load = False
+    try:
+        project_env = load_project_environment(PROJECTS_ROOT, project_name)
+    except ProjectDeletionError as exc:
+        if "fora da raiz permitida" in str(exc):
+            raise
+        env_missing_on_load = True
+        project_env = {
+            "PROJECT_ID": row_name,
+            "PROJECT_UUID": str(persisted_tenant_uuid),
+            "PROJECT_PUBLIC_REF": public_ref,
+            "DB_NAME": db_name,
+        }
+        logger.warning(
+            "Project %s environment file missing or incomplete during delete (%s); continuing with control-plane metadata for tenant %s",
+            project_name,
+            exc,
+            persisted_tenant_uuid,
+        )
+    else:
+        env_tenant_uuid = parse_tenant_uuid(project_env.get("PROJECT_UUID"))
+        if env_tenant_uuid is None:
+            raise ProjectIdentityError(
+                f"Projeto {project_name} não possui PROJECT_UUID válido no ambiente"
+            )
+        if env_tenant_uuid != persisted_tenant_uuid:
+            raise ProjectIdentityError(
+                f"Projeto {project_name} possui tenant UUID divergente no delete"
+            )
+        if not public_ref:
+            public_ref = str(project_env.get("PROJECT_PUBLIC_REF") or "").strip()
+
     tenant_uuid = persisted_tenant_uuid
     tenant_external_id = str(tenant_uuid)
     print(f"Deletando projeto com tenant UUID: {tenant_uuid}")
@@ -684,19 +721,42 @@ async def _delete_project_impl(
         errors.append("containers: " + "; ".join(str(item) for item in container_errors))
 
     await report(25, "remove_storage_tenant", "Removendo tenant e objetos do Storage...")
-    storage_record = await agent_step(
-        "delete_project_storage",
-        job_project_uuid,
-        {"tenant_uuid": str(tenant_uuid)},
-    )
-    if storage_record["status"] != "done":
-        detail = (
-            (storage_record["stderr_tail"] or "").strip()
-            or (storage_record["message"] or "").strip()
-            or storage_record["error_code"]
-            or "falha ao remover tenant Storage"
+    storage_already_deleted = False
+    if env_missing_on_load and not (PROJECTS_ROOT / project_name).exists():
+        prior_storage_done = await pool.fetchval(
+            """
+            SELECT 1
+            FROM host_agent_commands
+            WHERE project = $1
+              AND command = 'delete_project_storage'
+              AND status = 'done'
+              AND args->>'tenant_uuid' = $2
+            LIMIT 1
+            """,
+            project_name,
+            tenant_external_id,
         )
-        errors.append(f"storage: {detail}")
+        if prior_storage_done:
+            storage_already_deleted = True
+            logger.info(
+                "Skipping delete_project_storage for %s (%s): project directory is absent and prior command succeeded",
+                project_name,
+                tenant_external_id,
+            )
+    if not storage_already_deleted:
+        storage_record = await agent_step(
+            "delete_project_storage",
+            job_project_uuid,
+            {"tenant_uuid": str(tenant_uuid)},
+        )
+        if storage_record["status"] != "done":
+            detail = (
+                (storage_record["stderr_tail"] or "").strip()
+                or (storage_record["message"] or "").strip()
+                or storage_record["error_code"]
+                or "falha ao remover tenant Storage"
+            )
+            errors.append(f"storage: {detail}")
 
     await report(35, "remove_tenants", "Removendo tenants globais...")
     try:
@@ -754,6 +814,13 @@ async def _delete_project_impl(
     except Exception as exc:
         errors.append(f"database: {exc}")
 
+    if errors:
+        raise ProjectDeletionError(
+            "Exclusao parcial de "
+            f"{project_name}; etapas com falha: {'; '.join(errors)}. "
+            "Os arquivos do projeto e o registro permaneceram no control plane para nova tentativa."
+        )
+
     await report(82, "remove_files", "Removendo arquivos do projeto...")
     files_record = await agent_step(
         "delete_project_files",
@@ -768,8 +835,6 @@ async def _delete_project_impl(
             or "erro desconhecido"
         )
         errors.append(f"arquivos: {detail}")
-
-    if errors:
         raise ProjectDeletionError(
             "Exclusao parcial de "
             f"{project_name}; etapas com falha: {'; '.join(errors)}. "
@@ -796,6 +861,16 @@ async def _delete_project_impl(
                 project_id,
             )
             await conn.execute("DELETE FROM projects WHERE id = $1", project_id)
+
+    if public_ref:
+        try:
+            await invalidate_studio_context_cache(public_ref)
+        except Exception as exc:
+            logger.warning(
+                "Failed to invalidate Studio context cache for %s after deletion: %s",
+                project_name,
+                exc,
+            )
 
     await report(96, "verify_cleanup", "Verificando limpeza final...")
     async with global_admin_connection() as conn:
