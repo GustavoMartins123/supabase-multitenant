@@ -8,16 +8,25 @@ camada separada por X-User-Token nas rotas que representam acoes humanas.
 from __future__ import annotations
 
 import asyncio
-import re
-import socket
-import time
 from collections import OrderedDict
-from typing import Any
+from contextlib import contextmanager
+import errno
+import json
+import math
+import os
+import pathlib
+import re
+import tempfile
+import threading
+import time
+from typing import Iterator
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+import zstandard
 
+from app import runtime_config
 from app.internal_hmac import (
     INTERNAL_HMAC_VERSION,
     request_target_from_scope,
@@ -25,125 +34,52 @@ from app.internal_hmac import (
 )
 from app.runtime_config import (
     INTERNAL_HMAC_MAX_SKEW_SECONDS,
-    INTERNAL_HMAC_REDIS_HOST,
-    INTERNAL_HMAC_REDIS_PASSWORD,
-    INTERNAL_HMAC_REDIS_PORT,
-    INTERNAL_HMAC_REDIS_USERNAME,
     STUDIO_GATEWAY_HMAC_SECRET,
 )
 
+if os.name == "nt":
+    import msvcrt
+
+    fcntl = None
+else:
+    import fcntl
+
+    msvcrt = None
+
 _NONCE_RE = re.compile(r"^[0-9a-fA-F]{32,128}$")
 _SIGNATURE_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-_nonce_lock = asyncio.Lock()
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+_ZSTD_COMPRESS_LEVEL = 1
+
+_store_thread_lock = threading.Lock()
 _nonce_expirations: OrderedDict[str, float] = OrderedDict()
-_nonce_redis_client: Any = None
-_nonce_redis_loop: asyncio.AbstractEventLoop | None = None
+_loaded_store_path: str | None = None
+_loaded_store_sig: tuple[int, int, int] | None = None
+_loaded_offset: int = 0
+_journal_records: int = 0
 
 
 def _json_error(status_code: int, detail: str) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"detail": detail})
 
 
-def _create_nonce_redis_client() -> Any:
-    from redis.asyncio import ConnectionPool, Redis
-    from redis.asyncio.connection import Connection as RedisConnection
-
-    class _PreResolvedRedisConnection(RedisConnection):
-        """Resolve DNS via loop.getaddrinfo to prevent uvloop create_connection gaierror leaks on cancellation."""
-
-        async def _connect(self):
-            loop = asyncio.get_running_loop()
-            async with asyncio.timeout(self.socket_connect_timeout):
-                infos = await loop.getaddrinfo(
-                    self.host,
-                    self.port,
-                    type=socket.SOCK_STREAM,
-                    proto=socket.IPPROTO_TCP,
-                )
-                if not infos:
-                    raise OSError(f"Unable to resolve {self.host}:{self.port}")
-                last_error: OSError | None = None
-                for family, socktype, proto, _, sockaddr in infos:
-                    sock = None
-                    try:
-                        sock = socket.socket(family, socktype, proto)
-                        sock.setblocking(False)
-                        await loop.sock_connect(sock, sockaddr)
-                    except OSError as exc:
-                        if sock is not None:
-                            sock.close()
-                        last_error = exc
-                        continue
-                    except BaseException:
-                        if sock is not None:
-                            sock.close()
-                        raise
-                    try:
-                        reader, writer = await asyncio.open_connection(sock=sock)
-                    except BaseException:
-                        sock.close()
-                        raise
-                    break
-                else:
-                    raise last_error or OSError(
-                        f"Unable to connect to {self.host}:{self.port}"
-                    )
-            self._reader = reader
-            self._writer = writer
-            sock = writer.transport.get_extra_info("socket")
-            if sock:
-                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                try:
-                    if self.socket_keepalive:
-                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-                        for opt, val in self.socket_keepalive_options.items():
-                            sock.setsockopt(socket.SOL_TCP, opt, val)
-                except (OSError, TypeError):
-                    writer.close()
-                    raise
-
-    pool = ConnectionPool(
-        connection_class=_PreResolvedRedisConnection,
-        host=INTERNAL_HMAC_REDIS_HOST,
-        port=INTERNAL_HMAC_REDIS_PORT,
-        username=INTERNAL_HMAC_REDIS_USERNAME,
-        password=INTERNAL_HMAC_REDIS_PASSWORD,
-        decode_responses=True,
-        socket_timeout=2,
-        socket_connect_timeout=2,
-        retry_on_timeout=False,
-        lib_name=None,
-        lib_version=None,
-    )
-    return Redis.from_pool(pool)
+def _resolve_store_path() -> pathlib.Path:
+    raw = str(runtime_config.INTERNAL_HMAC_NONCE_STORE_PATH or "").strip()
+    if not raw or raw.endswith(("/", "\\")):
+        raise RuntimeError("INTERNAL_HMAC_NONCE_STORE_PATH must point to a file")
+    path = pathlib.Path(raw)
+    if path.exists() and path.is_dir():
+        raise RuntimeError("INTERNAL_HMAC_NONCE_STORE_PATH must not be a directory")
+    return path
 
 
-def _get_nonce_redis_client() -> Any:
-    global _nonce_redis_client, _nonce_redis_loop
-    loop = asyncio.get_running_loop()
-    if _nonce_redis_client is not None and _nonce_redis_loop is loop:
-        return _nonce_redis_client
-    _nonce_redis_client = _create_nonce_redis_client()
-    _nonce_redis_loop = loop
-    return _nonce_redis_client
-
-
-async def close_internal_nonce_client() -> None:
-    global _nonce_redis_client, _nonce_redis_loop
-    client = _nonce_redis_client
-    loop = _nonce_redis_loop
-    _nonce_redis_client = None
-    _nonce_redis_loop = None
-    if client is not None and loop is asyncio.get_running_loop():
-        await client.aclose()
-
-
-async def _claim_nonce_in_redis(service: str, nonce: str, *, ttl: int) -> bool:
-    """Reivindica o nonce atomicamente no Redis compartilhado (`SET ... NX EX`)."""
-    client = _get_nonce_redis_client()
-    key = f"internal:hmac:{service}:{nonce.lower()}"
-    claimed = await client.set(key, "1", nx=True, ex=int(ttl))
-    return claimed is True
+def _reset_store_state_locked(store_path: str | None) -> None:
+    global _loaded_store_path, _loaded_store_sig, _loaded_offset, _journal_records
+    _nonce_expirations.clear()
+    _loaded_store_path = store_path
+    _loaded_store_sig = None
+    _loaded_offset = 0
+    _journal_records = 0
 
 
 def _prune_expired_nonces_locked(now: float) -> None:
@@ -154,38 +90,307 @@ def _prune_expired_nonces_locked(now: float) -> None:
         _nonce_expirations.pop(first_key, None)
 
 
-async def _is_nonce_seen_in_memory(service: str, nonce: str, *, now: float) -> bool:
+def _record_nonce_in_memory_locked(cache_key: str, expires_at: float) -> None:
+    existing = _nonce_expirations.get(cache_key)
+    if existing is not None and existing >= expires_at:
+        return
+    _nonce_expirations[cache_key] = expires_at
+    _nonce_expirations.move_to_end(cache_key)
+
+
+@contextmanager
+def _exclusive_file_lock(lock_path: pathlib.Path) -> Iterator[None]:
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        else:
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"\x00")
+            os.lseek(fd, 0, os.SEEK_SET)
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EDEADLK):
+                        raise
+        yield
+    finally:
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            else:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        os.close(fd)
+
+
+def _compress_payload(payload: bytes) -> bytes:
+    compressor = zstandard.ZstdCompressor(
+        level=_ZSTD_COMPRESS_LEVEL,
+        write_checksum=True,
+    )
+    return compressor.compress(payload)
+
+
+def _decompress_zstd_frames(raw: bytes) -> list[bytes]:
+    if not raw:
+        raise ValueError("Empty internal HMAC nonce store")
+    decompressor = zstandard.ZstdDecompressor()
+    frames: list[bytes] = []
+    view = memoryview(raw)
+    pos = 0
+    total = len(raw)
+    while pos < total:
+        if total - pos < 4 or bytes(view[pos : pos + 4]) != _ZSTD_MAGIC:
+            raise ValueError("Invalid Zstd RFC 8878 frame magic")
+        decomp = decompressor.decompressobj()
+        out = decomp.decompress(view[pos:])
+        if not decomp.eof:
+            raise ValueError("Truncated Zstd frame")
+        consumed = (total - pos) - len(decomp.unused_data)
+        if consumed <= 0:
+            raise ValueError("Malformed Zstd frame")
+        frames.append(out)
+        pos += consumed
+    return frames
+
+
+def _parse_frame_records(frames: list[bytes]) -> list[tuple[str, float]]:
+    records: list[tuple[str, float]] = []
+    for frame_bytes in frames:
+        text = frame_bytes.decode("utf-8")
+        for line in text.splitlines():
+            if not line:
+                raise ValueError("Empty record in internal HMAC nonce store")
+            entry = json.loads(line)
+            if not isinstance(entry, dict) or set(entry.keys()) != {"k", "e"}:
+                raise ValueError("Invalid entry schema in internal HMAC nonce store")
+            key = entry["k"]
+            expires_at = entry["e"]
+            if not isinstance(key, str) or ":" not in key:
+                raise ValueError("Invalid nonce key in internal HMAC nonce store")
+            if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+                raise ValueError("Invalid nonce expiry in internal HMAC nonce store")
+            expires_float = float(expires_at)
+            if not math.isfinite(expires_float):
+                raise ValueError("Non-finite nonce expiry in internal HMAC nonce store")
+            records.append((key, expires_float))
+    if not records:
+        raise ValueError("Internal HMAC nonce store frame contained no records")
+    return records
+
+
+def _encode_record(cache_key: str, expires_at: float) -> bytes:
+    return (
+        json.dumps({"k": cache_key, "e": expires_at}, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        + b"\n"
+    )
+
+
+def _stat_signature(st: os.stat_result) -> tuple[int, int, int]:
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _fsync_parent_dir(parent: pathlib.Path) -> None:
+    if os.name == "nt" or not hasattr(os, "O_DIRECTORY"):
+        return
+    dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dir_fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.EBADF):
+            raise
+    finally:
+        os.close(dir_fd)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    total = len(data)
+    while written < total:
+        count = os.write(fd, view[written:])
+        if count <= 0:
+            raise OSError("Short write to internal HMAC nonce store")
+        written += count
+
+
+def _atomic_write_snapshot(store_path: pathlib.Path, entries: list[tuple[str, float]]) -> os.stat_result:
+    ordered = sorted(entries, key=lambda item: item[1])
+    raw_payload = b"".join(_encode_record(key, exp) for key, exp in ordered)
+    compressed = _compress_payload(raw_payload)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=store_path.parent,
+        prefix=f".{store_path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        if os.name != "nt":
+            os.fchmod(fd, 0o600)
+        _write_all(fd, compressed)
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.replace(tmp_path, store_path)
+        _fsync_parent_dir(store_path.parent)
+        return os.stat(store_path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _append_journal_frame(store_path: pathlib.Path, cache_key: str, expires_at: float) -> os.stat_result:
+    compressed = _compress_payload(_encode_record(cache_key, expires_at))
+    fd = os.open(store_path, os.O_RDWR | os.O_APPEND, 0o600)
+    try:
+        prev_size = os.fstat(fd).st_size
+        try:
+            _write_all(fd, compressed)
+            os.fsync(fd)
+        except OSError:
+            try:
+                os.ftruncate(fd, prev_size)
+                os.fsync(fd)
+            except OSError:
+                pass
+            raise
+        return os.fstat(fd)
+    finally:
+        os.close(fd)
+
+
+def _sync_store_locked(store_path: pathlib.Path, *, now: float) -> bool:
+    global _loaded_store_sig, _loaded_offset, _journal_records
+    try:
+        st = os.stat(store_path)
+    except FileNotFoundError:
+        return False
+
+    sig = _stat_signature(st)
+    if sig == _loaded_store_sig and _nonce_expirations:
+        return True
+
+    can_tail = (
+        _loaded_store_sig is not None
+        and st.st_ino == _loaded_store_sig[0]
+        and st.st_size > _loaded_offset
+        and st.st_mtime_ns >= _loaded_store_sig[1]
+    )
+    if can_tail:
+        with store_path.open("rb") as handle:
+            handle.seek(_loaded_offset)
+            raw = handle.read()
+        records = _parse_frame_records(_decompress_zstd_frames(raw))
+        for key, exp in records:
+            if exp > now:
+                _record_nonce_in_memory_locked(key, exp)
+        _journal_records += len(records)
+        _loaded_offset += len(raw)
+        _loaded_store_sig = sig
+        return True
+
+    with store_path.open("rb") as handle:
+        raw = handle.read()
+    records = _parse_frame_records(_decompress_zstd_frames(raw))
+    merged: dict[str, float] = {}
+    for key, exp in _nonce_expirations.items():
+        if exp > now:
+            merged[key] = exp
+    for key, exp in records:
+        if exp > now and exp > merged.get(key, float("-inf")):
+            merged[key] = exp
+    _nonce_expirations.clear()
+    for key, exp in sorted(merged.items(), key=lambda item: item[1]):
+        _nonce_expirations[key] = exp
+    _journal_records = len(records)
+    _loaded_offset = len(raw)
+    _loaded_store_sig = sig
+    return True
+
+
+def _claim_nonce_sync(
+    service: str,
+    nonce: str,
+    *,
+    now: float,
+    ttl: int,
+    store_path: pathlib.Path,
+) -> bool:
+    global _loaded_store_sig, _loaded_offset, _journal_records
     cache_key = f"{service}:{nonce.lower()}"
-    async with _nonce_lock:
+    path_str = str(store_path)
+    with _store_thread_lock:
+        if _loaded_store_path != path_str:
+            _reset_store_state_locked(path_str)
         _prune_expired_nonces_locked(now)
         current_expiry = _nonce_expirations.get(cache_key)
-        return current_expiry is not None and current_expiry > now
+        if current_expiry is not None and current_expiry > now:
+            return False
+
+        store_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = store_path.with_name(store_path.name + ".lock")
+        with _exclusive_file_lock(lock_path):
+            exists = _sync_store_locked(store_path, now=now)
+            _prune_expired_nonces_locked(now)
+            current_expiry = _nonce_expirations.get(cache_key)
+            if current_expiry is not None and current_expiry > now:
+                return False
+
+            expires_at = now + ttl
+            active_items = [
+                (key, exp) for key, exp in _nonce_expirations.items() if exp > now
+            ]
+            projected_active = len(active_items) + 1
+            projected_total = _journal_records + 1
+            projected_expired = projected_total - projected_active
+
+            if not exists or (
+                projected_expired > 0 and projected_expired >= projected_active
+            ):
+                active_items.append((cache_key, expires_at))
+                new_stat = _atomic_write_snapshot(store_path, active_items)
+                _journal_records = projected_active
+            else:
+                new_stat = _append_journal_frame(store_path, cache_key, expires_at)
+                _journal_records = projected_total
+
+            _record_nonce_in_memory_locked(cache_key, expires_at)
+            _loaded_offset = new_stat.st_size
+            _loaded_store_sig = _stat_signature(new_stat)
+            return True
 
 
-async def _record_nonce_in_memory(
-    service: str, nonce: str, *, now: float, ttl: int
-) -> None:
-    cache_key = f"{service}:{nonce.lower()}"
-    async with _nonce_lock:
-        _prune_expired_nonces_locked(now)
-        _nonce_expirations[cache_key] = now + ttl
-        _nonce_expirations.move_to_end(cache_key)
+async def close_internal_nonce_client() -> None:
+    with _store_thread_lock:
+        _reset_store_state_locked(None)
 
 
 async def _claim_nonce(service: str, nonce: str, *, now: float) -> bool:
     """Registra nonce por toda a janela na qual o timestamp seria aceito.
 
-    O cache em processo atua apenas como filtro previo de replays locais;
-    o nonce so entra nele depois que o Redis confirma `SET ... NX EX`, para
-    que indisponibilidade transitoria falhe fechado (503) sem poluir memoria.
+    O dicionario em RAM rejeita replays locais em O(1); novos nonces sao
+    serializados entre workers via flock e persistidos em frames Zstd RFC 8878.
+    Falhas de E/S ou corrupcao do arquivo falham fechado (503) sem poluir RAM.
     """
     ttl = INTERNAL_HMAC_MAX_SKEW_SECONDS * 2 + 5
-    if await _is_nonce_seen_in_memory(service, nonce, now=now):
-        return False
-    if not await _claim_nonce_in_redis(service, nonce, ttl=ttl):
-        return False
-    await _record_nonce_in_memory(service, nonce, now=now, ttl=ttl)
-    return True
+    store_path = _resolve_store_path()
+    return await asyncio.to_thread(
+        _claim_nonce_sync,
+        service,
+        nonce,
+        now=now,
+        ttl=ttl,
+        store_path=store_path,
+    )
 
 
 def _validate_internal_headers(

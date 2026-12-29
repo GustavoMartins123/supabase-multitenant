@@ -138,7 +138,6 @@ class SetupTopologyProfileContractTests(unittest.TestCase):
                 "IMGPROXY_WORKERS=2\n"
                 "IMGPROXY_MAX_SRC_RESOLUTION=32\n"
                 'ANALYTICS_ERL_AFLAGS="-proto_dist inet_tcp +MBas aobf +MBlmbcs 512 +sbwt none"\n'
-                "INTERNAL_HMAC_REDIS_PASSWORD=pass\n"
                 "ACCESS_ADMISSION_SECRET=pass\n"
                 "ACCESS_RATE_REDIS_PASSWORD=pass\n"
                 "ACCESS_ADMIN_CIDRS=pass\n",
@@ -183,7 +182,6 @@ class SetupTopologyProfileContractTests(unittest.TestCase):
                 "IMGPROXY_WORKERS=2",
                 "IMGPROXY_MAX_SRC_RESOLUTION=32",
                 'ANALYTICS_ERL_AFLAGS="-proto_dist inet_tcp +MBas aobf +MBlmbcs 512 +sbwt none"',
-                "INTERNAL_HMAC_REDIS_PASSWORD=pass",
                 "ACCESS_ADMISSION_SECRET=pass",
                 "ACCESS_RATE_REDIS_PASSWORD=pass",
                 "ACCESS_ADMIN_CIDRS=pass",

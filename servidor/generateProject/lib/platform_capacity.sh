@@ -475,6 +475,10 @@ platform_service_memswap_mib() {
             return 1
             ;;
     esac
+    if [ "$service" = "traffic-redis" ]; then
+        printf '%s' "$memory"
+        return 0
+    fi
     printf '%s' "$(( memory * 2 ))"
 }
 

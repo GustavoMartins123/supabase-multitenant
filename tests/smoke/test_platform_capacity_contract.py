@@ -399,7 +399,10 @@ class ComposeLimitsContract(unittest.TestCase):
                     self.assertNotIn("cpus", spec)
                     mem = int(str(spec["mem_limit"])[:-1])
                     swap = int(str(spec["memswap_limit"])[:-1])
-                    self.assertGreater(swap, mem)
+                    if name == "traffic-redis":
+                        self.assertEqual(swap, mem)
+                    else:
+                        self.assertGreater(swap, mem)
 
     def test_authelia_swap_is_present_in_base_compose_and_generated_override(self) -> None:
         import yaml

@@ -82,18 +82,6 @@ fi
 access_rate_redis_password="$(env_value "$SERVER_ENV" ACCESS_RATE_REDIS_PASSWORD)"
 [[ "$access_rate_redis_password" =~ ^[0-9a-f]{64}$ ]] \
   || fail "ACCESS_RATE_REDIS_PASSWORD deve conter 64 caracteres hexadecimais minusculos"
-internal_hmac_redis_password="$(env_value "$SERVER_ENV" INTERNAL_HMAC_REDIS_PASSWORD)"
-[[ "$internal_hmac_redis_password" =~ ^[0-9a-f]{64}$ ]] \
-  || fail "INTERNAL_HMAC_REDIS_PASSWORD deve conter 64 caracteres hexadecimais minusculos"
-[[ "$internal_hmac_redis_password" != "$access_rate_redis_password" ]] \
-  || fail "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de ACCESS_RATE_REDIS_PASSWORD"
-for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET STUDIO_GATEWAY_HMAC_SECRET PROJECTS_API_HMAC_SECRET; do
-  hmac_value="$(env_value "$SERVER_ENV" "$hmac_key")"
-  [[ "$internal_hmac_redis_password" != "$hmac_value" ]] \
-    || fail "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de $hmac_key"
-done
-[[ "$internal_hmac_redis_password" != "$studio_analytics_hmac" ]] \
-  || fail "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de STUDIO_ANALYTICS_HMAC_SECRET"
 
 assistant_execution_hmac="$(env_value "$SERVER_ENV" ASSISTANT_EXECUTION_HMAC_SECRET)"
 [[ "$assistant_execution_hmac" =~ ^[0-9a-f]{64}$ ]] \
@@ -101,7 +89,7 @@ assistant_execution_hmac="$(env_value "$SERVER_ENV" ASSISTANT_EXECUTION_HMAC_SEC
 if grep -Eq '^[[:space:]]*(export[[:space:]]+)?ASSISTANT_EXECUTION_HMAC_SECRET[[:space:]]*=' "$STUDIO_ENV"; then
   fail "ASSISTANT_EXECUTION_HMAC_SECRET nao pode constar em studio/.env"
 fi
-for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET STUDIO_GATEWAY_HMAC_SECRET PROJECTS_API_HMAC_SECRET ACCESS_ADMISSION_SECRET ACCESS_RATE_REDIS_PASSWORD INTERNAL_HMAC_REDIS_PASSWORD; do
+for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET STUDIO_GATEWAY_HMAC_SECRET PROJECTS_API_HMAC_SECRET ACCESS_ADMISSION_SECRET ACCESS_RATE_REDIS_PASSWORD; do
   hmac_value="$(env_value "$SERVER_ENV" "$hmac_key")"
   [[ "$assistant_execution_hmac" != "$hmac_value" ]] \
     || fail "ASSISTANT_EXECUTION_HMAC_SECRET deve ser distinto de $hmac_key"

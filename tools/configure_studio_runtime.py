@@ -468,7 +468,6 @@ def configure_assistant_runtime(
             "HOST_AGENT_HMAC_SECRET",
             "STUDIO_GATEWAY_HMAC_SECRET",
             "PROJECTS_API_HMAC_SECRET",
-            "INTERNAL_HMAC_REDIS_PASSWORD",
             "ACCESS_RATE_REDIS_PASSWORD",
             "ACCESS_ADMISSION_SECRET",
         )

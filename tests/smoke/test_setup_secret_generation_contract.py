@@ -143,8 +143,7 @@ class SetupSecretGenerationContract(unittest.TestCase):
             ("_PASSWORD=pass" in line and not IDENTITY_PASSWORD_RE.match(line)
              and not line.startswith(("#", "POSTGRES_PASSWORD=", "SMTP_PASS",
                                       "DASHBOARD_PASSWORD=", "META_GUEST_PASSWORD=",
-                                      "ACCESS_RATE_REDIS_PASSWORD=",
-                                      "INTERNAL_HMAC_REDIS_PASSWORD=")))
+                                      "ACCESS_RATE_REDIS_PASSWORD=")))
         ]
         self.assertEqual(leftovers, [], f"senhas sem contrato de geracao: {leftovers}")
 
@@ -153,7 +152,6 @@ class SetupSecretGenerationContract(unittest.TestCase):
         for key in (
             "ACCESS_ADMISSION_SECRET",
             "ACCESS_RATE_REDIS_PASSWORD",
-            "INTERNAL_HMAC_REDIS_PASSWORD",
             "ASSISTANT_EXECUTION_HMAC_SECRET",
         ):
             with self.subTest(key=key):
@@ -206,7 +204,6 @@ class SetupSecretGenerationContract(unittest.TestCase):
                 "ASSISTANT_EXECUTION_HMAC_SECRET": key_hex("0"),
                 "ACCESS_ADMISSION_SECRET": key_hex("7"),
                 "ACCESS_RATE_REDIS_PASSWORD": key_hex("8"),
-                "INTERNAL_HMAC_REDIS_PASSWORD": key_hex("9"),
                 "KEY_AUTHORIZER_DB_PASSWORD": key_hex("a"),
                 "ACCESS_ADMIN_CIDRS": "192.0.2.10/32,172.50.0.0/16",
                 "PROJECTS_API_ALLOWED_IP_RANGES": "192.0.2.10/32,172.50.0.0/16",
@@ -285,14 +282,6 @@ class SetupSecretGenerationContract(unittest.TestCase):
             cases = [
                 ("servidor/.env", "ACCESS_ADMISSION_SECRET", "bad", "ACCESS_ADMISSION_SECRET"),
                 ("servidor/.env", "ACCESS_RATE_REDIS_PASSWORD", "A" * 64, "ACCESS_RATE_REDIS_PASSWORD"),
-                ("servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "A" * 64, "INTERNAL_HMAC_REDIS_PASSWORD"),
-                ("servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "8" * 64, "ACCESS_RATE_REDIS_PASSWORD"),
-                ("servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "2" * 64, "NGINX_HMAC_SECRET"),
-                ("servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "3" * 64, "INTERNAL_HMAC_SECRET"),
-                ("servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "4" * 64, "HOST_AGENT_HMAC_SECRET"),
-                ("servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "5" * 64, "STUDIO_GATEWAY_HMAC_SECRET"),
-                ("servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "6" * 64, "PROJECTS_API_HMAC_SECRET"),
-                ("servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "f" * 64, "STUDIO_ANALYTICS_HMAC_SECRET"),
                 ("servidor/.env", "ASSISTANT_EXECUTION_HMAC_SECRET", "A" * 64, "ASSISTANT_EXECUTION_HMAC_SECRET"),
                 ("servidor/.env", "ASSISTANT_EXECUTION_HMAC_SECRET", "5" * 64, "STUDIO_GATEWAY_HMAC_SECRET"),
                 ("studio/secrets/assistant/EXECUTION_HMAC_SECRET", None, "d" * 64, "diverge"),
@@ -347,12 +336,6 @@ class SetupSecretGenerationContract(unittest.TestCase):
             res = subprocess.run([bash, "-c", script], cwd=root, capture_output=True, text=True)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("ACCESS_RATE_REDIS_PASSWORD", res.stderr)
-
-            self._seed_valid_env_tree(root)
-            self._replace_env_key(root / "servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "8" * 64)
-            res = subprocess.run([bash, "-c", script], cwd=root, capture_output=True, text=True)
-            self.assertNotEqual(res.returncode, 0)
-            self.assertIn("INTERNAL_HMAC_REDIS_PASSWORD", res.stderr)
 
             self._seed_valid_env_tree(root)
             self._replace_env_key(root / "servidor/.env", "ASSISTANT_EXECUTION_HMAC_SECRET", "5" * 64)

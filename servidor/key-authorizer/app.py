@@ -111,7 +111,7 @@ def _candidate_key(
 
 
 
-def _create_redis_client(host: str, port: int, password: str) -> Redis:
+def _create_redis_client(host: str, port: int, password: str, *, username: str = 'key_authorizer') -> Redis:
     from redis.asyncio import ConnectionPool
     from redis.asyncio.connection import Connection as RedisConnection
 
@@ -171,11 +171,14 @@ def _create_redis_client(host: str, port: int, password: str) -> Redis:
         connection_class=_PreResolvedRedisConnection,
         host=host,
         port=port,
+        username=username,
         password=password,
         decode_responses=True,
         socket_timeout=2,
         socket_connect_timeout=2,
         retry_on_timeout=False,
+        lib_name=None,
+        lib_version=None,
     )
     return Redis.from_pool(pool)
 
@@ -190,7 +193,8 @@ async def startup():
     pool_max = max(1, total_pool_max // workers)
     pool_min = min(2, pool_max)
     _pool = await asyncpg.create_pool(DB_DSN, min_size=pool_min, max_size=pool_max, command_timeout=3)
-    redis = _create_redis_client('traffic-redis', 6379, os.environ['ACCESS_RATE_REDIS_PASSWORD'])
+    redis_username = os.environ.get('ACCESS_RATE_REDIS_USERNAME', 'key_authorizer').strip() or 'key_authorizer'
+    redis = _create_redis_client('traffic-redis', 6379, os.environ['ACCESS_RATE_REDIS_PASSWORD'], username=redis_username)
     _engine = AdmissionEngine(_pool, redis, os.environ['ACCESS_ADMIN_CIDRS'])
     await _engine.startup()
 

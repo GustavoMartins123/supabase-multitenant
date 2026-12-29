@@ -81,9 +81,7 @@ KNOWN_OPTIONAL = {
     "TENANT_SQL_TEST_ADMIN_DSN": "cluster exclusivo do runner de seguranca SQL, nunca runtime",
     "STUDIO_DIRECTORY_TEST_URL": "OpenResty sintetico do runner de seguranca, nunca runtime",
     "ANALYTICS_INTERNAL_URL": "default em runtime_config.py",
-    "INTERNAL_HMAC_REDIS_HOST": "default traffic-redis em runtime_config.py",
-    "INTERNAL_HMAC_REDIS_PORT": "default 6379 em runtime_config.py",
-    "INTERNAL_HMAC_REDIS_USERNAME": "default internal_hmac em runtime_config.py",
+    "INTERNAL_HMAC_NONCE_STORE_PATH": "default /var/lib/projects-api/hmac-nonces.zst em runtime_config.py",
     "DB_DSN": "computado no environment do Compose",
     "DB_POOL_TOTAL_MAX": "orcamento opcional de conexoes asyncpg por container (padrao 32 em key-authorizer e 10 em client-configuration)",
     "LEGACY_FERNET_SECRET": "migracao opt-in (migrate_project_secrets.py)",
@@ -117,7 +115,6 @@ REQUIRED_IN_REAL_ENV = [
     "HOST_AGENT_HMAC_SECRET",
     "ACCESS_ADMISSION_SECRET",
     "ACCESS_RATE_REDIS_PASSWORD",
-    "INTERNAL_HMAC_REDIS_PASSWORD",
     "ACCESS_ADMIN_CIDRS",
 ]
 

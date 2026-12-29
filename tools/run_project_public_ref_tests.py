@@ -160,22 +160,20 @@ def execute(executor_image: str, postgres_image: str, redis_image: str = "redis:
         )
         password = secrets.token_hex(24)
         access_redis_password = secrets.token_hex(32)
-        hmac_redis_password = secrets.token_hex(32)
-        while hmac_redis_password == access_redis_password:
-            hmac_redis_password = secrets.token_hex(32)
         redis_id = docker(
             "run", "--detach", "--pull=never", "--name", f"public-ref-redis-{token[:12]}",
             "--label", f"{LABEL}={token}", "--network", network_id, "--network-alias", "traffic-redis",
-            "--tmpfs", "/tmp:rw,size=16m", "--tmpfs", "/data:rw,size=64m",
+            "--user", "999:1000", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,uid=999,gid=1000,mode=0700,size=16m",
+            "--tmpfs", "/data:rw,uid=999,gid=1000,size=64m",
             "-e", f"ACCESS_RATE_REDIS_PASSWORD={access_redis_password}",
-            "-e", f"INTERNAL_HMAC_REDIS_PASSWORD={hmac_redis_password}",
             "--mount", f"type=bind,source={ROOT / 'servidor/traffic-redis/start.sh'},target=/start-traffic.sh,readonly",
             "--entrypoint", "/bin/sh", redis_image, "/start-traffic.sh",
         )
         redis_deadline = time.monotonic() + 60
         while True:
             ready = subprocess.run(
-                ["docker", "exec", "-e", f"REDISCLI_AUTH={access_redis_password}", redis_id, "redis-cli", "ping"],
+                ["docker", "exec", "-e", f"REDISCLI_AUTH={access_redis_password}", redis_id, "redis-cli", "--user", "key_authorizer", "ping"],
                 capture_output=True, text=True,
             )
             if ready.returncode == 0 and ready.stdout.strip() == "PONG":
@@ -244,7 +242,7 @@ def execute(executor_image: str, postgres_image: str, redis_image: str = "redis:
         ))
         print(docker(
             *common, "-e", f"CONTROL_PLANE_TEST_DSN=postgresql://postgres:{password}@db:5432/postgres",
-            "-e", f"INTERNAL_HMAC_REDIS_PASSWORD={hmac_redis_password}",
+            "-e", "INTERNAL_HMAC_NONCE_STORE_PATH=/tmp/hmac-nonces.zst",
             "--entrypoint", "python", executor_image,
             "-m", "unittest", "discover", "-s", "tests/smoke",
             "-p", "test_authorization_behavior.py", "-v",

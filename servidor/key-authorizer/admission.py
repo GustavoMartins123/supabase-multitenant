@@ -5,7 +5,9 @@ from contextvars import ContextVar
 import hashlib
 import ipaddress
 import json
+import logging
 import math
+import os
 import re
 import secrets
 import time
@@ -53,6 +55,8 @@ _current_networks: ContextVar[dict[int, tuple] | None] = ContextVar(
     "admission_current_networks", default=None
 )
 
+logger = logging.getLogger("key_authorizer.admission")
+
 _ADMIN_POLICY = AccessPolicy(
     geo_mode="unrestricted",
     allowed_countries=None,
@@ -60,13 +64,36 @@ _ADMIN_POLICY = AccessPolicy(
     rate_limit={"requests_per_second": 20, "burst": 40},
     request_quota=None,
 )
-_DISCOVERY_POLICY = AccessPolicy(
-    geo_mode="unrestricted",
-    allowed_countries=None,
-    allowed_networks=[],
-    rate_limit={"requests_per_second": 10, "burst": 20},
-    request_quota=None,
-)
+
+
+def _read_positive_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, str(default)).strip()
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer") from exc
+    if value < 1:
+        raise RuntimeError(f"{name} must be at least 1")
+    return value
+
+
+def _discovery_policy(rps_env: str, burst_env: str, default_rps: int, default_burst: int) -> AccessPolicy:
+    return AccessPolicy(
+        geo_mode="unrestricted",
+        allowed_countries=None,
+        allowed_networks=[],
+        rate_limit={
+            "requests_per_second": _read_positive_int_env(rps_env, default_rps),
+            "burst": _read_positive_int_env(burst_env, default_burst),
+        },
+        request_quota=None,
+    )
+
+
+def _discovery_client_bucket(address) -> str:
+    if isinstance(address, ipaddress.IPv6Address):
+        return str(ipaddress.IPv6Network((address, 64), strict=False))
+    return str(address)
 
 
 class AdmissionRequest(BaseModel):
@@ -180,6 +207,24 @@ class AdmissionEngine:
             limits=httpx.Limits(max_connections=None, max_keepalive_connections=None, keepalive_expiry=60),
         )
         self.epoch = None
+        self._discovery_client_policy = _discovery_policy(
+            "ACCESS_DISCOVERY_CLIENT_RPS",
+            "ACCESS_DISCOVERY_CLIENT_BURST",
+            10,
+            20,
+        )
+        self._discovery_project_policy = _discovery_policy(
+            "ACCESS_DISCOVERY_PROJECT_RPS",
+            "ACCESS_DISCOVERY_PROJECT_BURST",
+            100,
+            200,
+        )
+        self._discovery_global_policy = _discovery_policy(
+            "ACCESS_DISCOVERY_GLOBAL_RPS",
+            "ACCESS_DISCOVERY_GLOBAL_BURST",
+            1000,
+            2000,
+        )
         self._policy_cache: OrderedDict[
             tuple[str, object], tuple[int, object, AccessPolicy, tuple, float]
         ] = OrderedDict()
@@ -205,8 +250,28 @@ class AdmissionEngine:
                     await self.redis.set("access:epoch", self.epoch, nx=True)
                     await conn.execute("SELECT initialize_access_rate_epoch()")
                 elif stored != self.epoch:
-                    raise RuntimeError(
-                        "Traffic counter state lost; explicit maintenance is required"
+                    previous_epoch = row["epoch"]
+                    new_epoch = await conn.fetchval(
+                        "SELECT reconcile_access_rate_epoch($1)",
+                        previous_epoch,
+                    )
+                    if new_epoch is None:
+                        raise RuntimeError("Failed to reconcile access-rate epoch")
+                    new_epoch_str = str(new_epoch)
+                    await self.redis.set("access:epoch", new_epoch_str)
+                    self.epoch = new_epoch_str
+                    reason = "epoch_missing" if stored is None else "epoch_mismatch"
+                    logger.warning(
+                        json.dumps(
+                            {
+                                "event": "access_rate_epoch_reconciled",
+                                "reason": reason,
+                                "previous_epoch": str(previous_epoch),
+                                "stored_epoch": stored,
+                                "new_epoch": new_epoch_str,
+                            },
+                            sort_keys=True,
+                        )
                     )
 
     async def country(self, ip):
@@ -350,8 +415,17 @@ class AdmissionEngine:
             scopes = [str(project["id"]) + ":admin"]
         elif discovery:
             await self._call_geographic(policies, ip, networks)
-            policies = [_DISCOVERY_POLICY]
-            scopes = ["discovery:" + hashlib.sha256(ip.encode()).hexdigest()]
+            client_bucket = _discovery_client_bucket(address)
+            policies = [
+                self._discovery_global_policy,
+                self._discovery_project_policy,
+                self._discovery_client_policy,
+            ]
+            scopes = [
+                "discovery:global",
+                "discovery:project:" + str(project["id"]),
+                "discovery:" + hashlib.sha256(client_bucket.encode()).hexdigest(),
+            ]
         else:
             await self._call_geographic(policies, ip, networks)
             scopes = [str(project["id"]) + ":project"] + (

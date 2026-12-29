@@ -177,6 +177,7 @@ async def ensure_key_authorizer_role(
                 GRANT SELECT ON project_access_policies, slot_access_policies,
                     access_rate_epoch TO key_authorizer;
                 GRANT EXECUTE ON FUNCTION initialize_access_rate_epoch(),
+                    reconcile_access_rate_epoch(uuid),
                     consume_access_quota(uuid,uuid,boolean) TO key_authorizer;
                 GRANT SELECT (public_ref) ON projects TO key_authorizer;
                 GRANT SELECT (application_ref) ON project_api_key_slots TO key_authorizer;

@@ -14,21 +14,24 @@ services:
     container_name: traffic-redis
     oom_score_adj: -700
     image: redis:8.8.6-alpine3.23
+    user: "999:1000"
     restart: unless-stopped
-    networks: [traffic-admission, control-plane-redis]
+    networks: [traffic-admission]
     environment:
       ACCESS_RATE_REDIS_PASSWORD: ${ACCESS_RATE_REDIS_PASSWORD:?defina ACCESS_RATE_REDIS_PASSWORD}
-      INTERNAL_HMAC_REDIS_PASSWORD: ${INTERNAL_HMAC_REDIS_PASSWORD:?defina INTERNAL_HMAC_REDIS_PASSWORD}
     entrypoint: ["/bin/sh", "/start-traffic.sh"]
     volumes:
       - ./traffic-redis/start.sh:/start-traffic.sh:ro
       - traffic-rate-data:/data
-    tmpfs: [/tmp]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,uid=999,gid=1000,mode=0700
+    cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 768m
-    memswap_limit: 1536m
+    memswap_limit: 768m
     healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=$$ACCESS_RATE_REDIS_PASSWORD redis-cli ping | grep -qx PONG"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$ACCESS_RATE_REDIS_PASSWORD redis-cli --user key_authorizer ping | grep -qx PONG"]
       interval: 5s
       timeout: 3s
       retries: 6
@@ -190,21 +193,21 @@ services:
     container_name: projects-api
     oom_score_adj: 0
     user: ${STORAGE_RUN_AS_USER:?defina STORAGE_RUN_AS_USER}
-    build: 
+    build:
       context: .
       dockerfile: ./api-internal/Dockerfile
+      args:
+        STORAGE_RUN_AS_USER: ${STORAGE_RUN_AS_USER:?defina STORAGE_RUN_AS_USER}
     restart: unless-stopped
     logging: *vector-logging
     stop_grace_period: ${PROJECTS_API_STOP_GRACE_PERIOD}
     env_file:
       - .analytics.env
-    networks: [rede-supabase, analytics-internal, functions-gateways, control-plane-redis]
+    networks: [rede-supabase, analytics-internal, functions-gateways]
     expose: ["${PROJECTS_API_PORT}"]
     depends_on:
       control-plane-migrations:
         condition: service_completed_successfully
-      traffic-redis:
-        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18000/healthz', timeout=2)"]
       interval: 30s
@@ -228,7 +231,7 @@ services:
       STUDIO_GATEWAY_HMAC_SECRET: ${STUDIO_GATEWAY_HMAC_SECRET:?defina STUDIO_GATEWAY_HMAC_SECRET}
       PROJECTS_API_HMAC_SECRET: ${PROJECTS_API_HMAC_SECRET:?defina PROJECTS_API_HMAC_SECRET}
       ASSISTANT_EXECUTION_HMAC_SECRET: ${ASSISTANT_EXECUTION_HMAC_SECRET:?defina ASSISTANT_EXECUTION_HMAC_SECRET}
-      INTERNAL_HMAC_REDIS_PASSWORD: ${INTERNAL_HMAC_REDIS_PASSWORD:?defina INTERNAL_HMAC_REDIS_PASSWORD}
+      INTERNAL_HMAC_NONCE_STORE_PATH: /var/lib/projects-api/hmac-nonces.zst
       INTERNAL_HMAC_MAX_SKEW_SECONDS: ${INTERNAL_HMAC_MAX_SKEW_SECONDS:-60}
       USER_TOKEN_MAX_CLOCK_SKEW_SECONDS: ${USER_TOKEN_MAX_CLOCK_SKEW_SECONDS}
       KEY_EXPIRY_WARNING_DAYS: ${KEY_EXPIRY_WARNING_DAYS}
@@ -254,6 +257,7 @@ services:
       - ./.functions-runtime:/docker/.functions-runtime:rw
       - ./.functions-locks:/docker/.functions-locks:rw
       - ./.functions-tenants:/docker/.functions-tenants:ro
+      - projects-api-nonces:/var/lib/projects-api
   postgres-meta-global:
     container_name: postgres-meta-global
     oom_score_adj: 0
@@ -322,8 +326,6 @@ services:
 networks:
   traffic-admission:
     internal: true
-  control-plane-redis:
-    internal: true
   client-configuration-data:
     external: true
   rede-supabase:
@@ -340,3 +342,4 @@ networks:
 
 volumes:
   traffic-rate-data:
+  projects-api-nonces:

@@ -186,18 +186,19 @@ def validate(root: Path, suffix: str, topology: str, values: dict[str, str], ben
     # Derive the real API service and verify its canonical networks directly.
     model = yaml.safe_load((server / 'p1-compose.yml').read_text(encoding='utf-8'))
     api = yaml.safe_load((server / 'docker-compose-api.yml').read_text(encoding='utf-8'))['services']['projects-api']
-    assert api['networks'] == ['rede-supabase', 'analytics-internal', 'functions-gateways', 'control-plane-redis']
+    assert api['networks'] == ['rede-supabase', 'analytics-internal', 'functions-gateways']
     api.pop('build')
     api.update(image='servidor-projects-api:latest', labels=labels, logging={'driver': 'json-file'}, restart='no',
-               networks=['rede-supabase', 'p1-link', 'control-plane-redis'])
+               networks=['rede-supabase', 'p1-link'])
     api.pop('depends_on')
     api['user'] = str(os.getuid()) + ':' + str(os.getgid())
     api['volumes'] += [str(server / 'api-internal/app') + ':/docker/app:ro']
     model['services'] = {'projects-api': api}
     model['networks']['p1-link'] = {'external': True, 'name': wire}
-    redis_networks = json.loads(run('docker', 'inspect', 'traffic-redis'))[0]['NetworkSettings']['Networks']
-    control_plane_redis_net = next(name for name in redis_networks if name.endswith('control-plane-redis'))
-    model['networks']['control-plane-redis'] = {'external': True, 'name': control_plane_redis_net}
+    model.setdefault('volumes', {})['projects-api-nonces'] = {
+        'name': 'p1-projects-api-nonces-' + suffix,
+        'labels': labels.copy(),
+    }
     (server / 'p1-api-compose.yml').write_text(yaml.safe_dump(model), encoding='utf-8')
     run('docker', 'compose', '-p', 'p1-api-' + suffix, '--env-file', str(env_path),
         '-f', str(server / 'p1-api-compose.yml'), 'up', '-d', '--wait', '--wait-timeout', '90', cwd=server)
@@ -488,7 +489,7 @@ if(!response.ok){console.error(response.status+': '+await response.text());proce
     api_inventory = json.loads(run('docker', 'inspect', 'projects-api'))[0]
     assert {m['Destination'] for m in api_inventory['Mounts']} == {'/docker/projects', '/docker/push-certs', '/docker/app',
         '/docker/.functions-studio', '/docker/.functions-runtime', '/docker/.functions-locks', '/docker/.functions-tenants',
-        '/run/secrets/mailer/ADMIN_KEY', '/run/secrets/mailer/PUBLISH_KEY'}
+        '/var/lib/projects-api', '/run/secrets/mailer/ADMIN_KEY', '/run/secrets/mailer/PUBLISH_KEY'}
     assert not any(e.startswith(('POSTGRES_PASSWORD=', 'SERVER_ADMIN_API_KEYS=', 'API_GATEWAY_TOKEN_PROJETO=')) for e in api_inventory['Config']['Env'])
     edge_inventory = json.loads(run('docker', 'inspect', 'supabase-edge-functions'))[0]
     assert {m['Destination'] for m in edge_inventory['Mounts']} == {'/home/deno/main', '/home/deno/tenant-config', '/home/deno/runtime', '/etc/hosts'}

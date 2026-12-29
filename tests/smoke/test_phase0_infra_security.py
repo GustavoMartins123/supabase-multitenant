@@ -47,7 +47,6 @@ class Phase0InfraSecuritySmokeTests(unittest.TestCase):
             "STUDIO_GATEWAY_HMAC_SECRET": "studio-gateway-hmac",
             "PROJECTS_API_HMAC_SECRET": "projects-api-hmac",
             "ASSISTANT_EXECUTION_HMAC_SECRET": "5" * 64,
-            "INTERNAL_HMAC_REDIS_PASSWORD": "4" * 64,
             "LOGFLARE_PRIVATE_ACCESS_TOKEN": "logflare-token",
             "HOST_AGENT_HMAC_SECRET": "host-agent-hmac",
             "JWT_SECRET": "global-secret-for-realtime-admin",

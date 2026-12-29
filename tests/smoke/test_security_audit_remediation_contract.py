@@ -407,14 +407,14 @@ class UserTokenClaimsTest(unittest.TestCase):
 
 
 class SharedNonceStoreTest(unittest.TestCase):
-    def test_replay_protection_uses_shared_storage(self):
+    def test_replay_protection_uses_local_zstd_store(self):
         source = read(APP / "internal_service_auth.py")
-        self.assertIn("internal:hmac:", source)
-        self.assertIn("nx=True, ex=int(ttl)", source)
-        self.assertIn("_is_nonce_seen_in_memory", source)
-        self.assertIn("_claim_nonce_in_redis", source)
-        self.assertIn("_record_nonce_in_memory", source)
+        self.assertIn("zstandard", source)
+        self.assertIn(r'b"\x28\xb5\x2f\xfd"', source)
+        self.assertIn("_exclusive_file_lock", source)
+        self.assertIn("_atomic_write_snapshot", source)
         self.assertIn("close_internal_nonce_client", source)
+        self.assertNotIn("redis", source.lower())
         self.assertNotIn("INSERT INTO internal_hmac_nonces", source)
         self.assertNotIn("DELETE FROM internal_hmac_nonces", source)
         self.assertNotIn("from app.database import get_pool", source)
@@ -426,32 +426,39 @@ class SharedNonceStoreTest(unittest.TestCase):
 
     def test_redis_acl_and_network_isolation(self):
         start_sh = read(ROOT / "servidor" / "traffic-redis" / "start.sh")
-        self.assertIn("user default on >%s ~* &* +@all", start_sh)
+        self.assertIn("user default off", start_sh)
         self.assertIn(
-            "user internal_hmac on >%s ~internal:hmac:* -@all +set +ping", start_sh
-        )
-        self.assertIn(
-            'if [ "$INTERNAL_HMAC_REDIS_PASSWORD" = "$ACCESS_RATE_REDIS_PASSWORD" ]; then',
+            "user key_authorizer on >%s ~access:* -@all +ping +get +set +getdel +hmget +hset +expire +time +dbsize +eval",
             start_sh,
         )
+        self.assertNotIn("INTERNAL_HMAC_REDIS_PASSWORD", start_sh)
+        self.assertNotIn("internal_hmac", start_sh)
+        self.assertNotIn("+@all", start_sh)
         compose = read(ROOT / "servidor" / "docker-compose-api.yml")
-        self.assertIn("control-plane-redis:\n    internal: true", compose)
+        self.assertNotIn("control-plane-redis", compose)
         redis_block = compose[
             compose.index("  traffic-redis:") : compose.index("  control-plane-migrations:")
         ]
-        self.assertIn("networks: [traffic-admission, control-plane-redis]", redis_block)
-        self.assertIn("INTERNAL_HMAC_REDIS_PASSWORD:", redis_block)
+        self.assertIn("networks: [traffic-admission]", redis_block)
+        self.assertNotIn("INTERNAL_HMAC_REDIS_PASSWORD", redis_block)
+        self.assertIn("read_only: true", redis_block)
+        self.assertIn('cap_drop: ["ALL"]', redis_block)
+        self.assertIn('security_opt: ["no-new-privileges:true"]', redis_block)
+        self.assertIn("mem_limit: 768m", redis_block)
+        self.assertIn("memswap_limit: 768m", redis_block)
         api_block = compose[
             compose.index("  projects-api:") : compose.index("  postgres-meta-global:")
         ]
         self.assertIn(
-            "networks: [rede-supabase, analytics-internal, functions-gateways, control-plane-redis]",
+            "networks: [rede-supabase, analytics-internal, functions-gateways]",
             api_block,
         )
         self.assertNotIn("traffic-admission", api_block)
         self.assertNotIn("project-gateways", api_block)
-        self.assertIn("INTERNAL_HMAC_REDIS_PASSWORD:", api_block)
-        self.assertIn("traffic-redis:\n        condition: service_healthy", api_block)
+        self.assertNotIn("INTERNAL_HMAC_REDIS_PASSWORD", api_block)
+        self.assertNotIn("traffic-redis:", api_block)
+        self.assertIn("INTERNAL_HMAC_NONCE_STORE_PATH: /var/lib/projects-api/hmac-nonces.zst", api_block)
+        self.assertIn("projects-api-nonces:/var/lib/projects-api", api_block)
 
     def test_table_is_created_by_a_migration(self):
         # Migration 0007 permanece intacta para historico de bancos ja aplicados.

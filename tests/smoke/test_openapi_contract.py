@@ -29,7 +29,6 @@ os.environ.setdefault("NGINX_HMAC_SECRET", "v" * 32)
 os.environ.setdefault("STUDIO_GATEWAY_HMAC_SECRET", "u" * 32)
 os.environ.setdefault("PROJECTS_API_HMAC_SECRET", "t" * 32)
 os.environ.setdefault("ASSISTANT_EXECUTION_HMAC_SECRET", "5" * 64)
-os.environ.setdefault("INTERNAL_HMAC_REDIS_PASSWORD", "4" * 64)
 os.environ.setdefault("LOGFLARE_PRIVATE_ACCESS_TOKEN", "s" * 16)
 
 EXPECTED_TAGS = {

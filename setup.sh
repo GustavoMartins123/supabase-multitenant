@@ -382,7 +382,7 @@ validate_env_contract() {
         fail=1
     fi
     local studio_analytics_hmac="$value"
-    local access_admission_secret access_rate_redis_password internal_hmac_redis_password
+    local access_admission_secret access_rate_redis_password
     access_admission_secret=$(read_env_value servidor/.env ACCESS_ADMISSION_SECRET 2>/dev/null || true)
     if [[ ! "$access_admission_secret" =~ ^[0-9a-fA-F]{64}$ ]]; then
         print_error "ACCESS_ADMISSION_SECRET invalido em servidor/.env (exige 64 hex)"
@@ -393,28 +393,7 @@ validate_env_contract() {
         print_error "ACCESS_RATE_REDIS_PASSWORD invalido em servidor/.env (exige 64 hex minusculo)"
         fail=1
     fi
-    internal_hmac_redis_password=$(read_env_value servidor/.env INTERNAL_HMAC_REDIS_PASSWORD 2>/dev/null || true)
-    if [[ ! "$internal_hmac_redis_password" =~ ^[0-9a-f]{64}$ ]]; then
-        print_error "INTERNAL_HMAC_REDIS_PASSWORD invalido em servidor/.env (exige 64 hex minusculo)"
-        fail=1
-    fi
-    if [[ -n "$internal_hmac_redis_password" && "$internal_hmac_redis_password" == "$access_rate_redis_password" ]]; then
-        print_error "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de ACCESS_RATE_REDIS_PASSWORD"
-        fail=1
-    fi
-    local hmac_key hmac_value
-    for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET STUDIO_GATEWAY_HMAC_SECRET PROJECTS_API_HMAC_SECRET; do
-        hmac_value=$(read_env_value servidor/.env "$hmac_key" 2>/dev/null || true)
-        if [[ -n "$internal_hmac_redis_password" && "$internal_hmac_redis_password" == "$hmac_value" ]]; then
-            print_error "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de $hmac_key"
-            fail=1
-        fi
-    done
-    if [[ -n "$internal_hmac_redis_password" && "$internal_hmac_redis_password" == "$studio_analytics_hmac" ]]; then
-        print_error "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de STUDIO_ANALYTICS_HMAC_SECRET"
-        fail=1
-    fi
-    local assistant_execution_hmac
+    local hmac_key hmac_value assistant_execution_hmac
     assistant_execution_hmac=$(read_env_value servidor/.env ASSISTANT_EXECUTION_HMAC_SECRET 2>/dev/null || true)
     if [[ ! "$assistant_execution_hmac" =~ ^[0-9a-f]{64}$ ]]; then
         print_error "ASSISTANT_EXECUTION_HMAC_SECRET invalido em servidor/.env (exige 64 hex minusculo)"
@@ -424,7 +403,7 @@ validate_env_contract() {
         print_error "ASSISTANT_EXECUTION_HMAC_SECRET nao pode constar em studio/.env"
         fail=1
     fi
-    for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET STUDIO_GATEWAY_HMAC_SECRET PROJECTS_API_HMAC_SECRET ACCESS_ADMISSION_SECRET ACCESS_RATE_REDIS_PASSWORD INTERNAL_HMAC_REDIS_PASSWORD; do
+    for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET STUDIO_GATEWAY_HMAC_SECRET PROJECTS_API_HMAC_SECRET ACCESS_ADMISSION_SECRET ACCESS_RATE_REDIS_PASSWORD; do
         hmac_value=$(read_env_value servidor/.env "$hmac_key" 2>/dev/null || true)
         if [[ -n "$assistant_execution_hmac" && "$assistant_execution_hmac" == "$hmac_value" ]]; then
             print_error "ASSISTANT_EXECUTION_HMAC_SECRET deve ser distinto de $hmac_key"
@@ -808,8 +787,7 @@ PYEOF
     echo "  - INTERNAL_HMAC_SECRET (servidor e studio)"
     echo "  - HOST_AGENT_HMAC_SECRET (servidor e host-agent)"
     echo "  - ACCESS_ADMISSION_SECRET (servidor; admissao entre Traefik, key-authorizer e client-configuration)"
-    echo "  - ACCESS_RATE_REDIS_PASSWORD (servidor; senha default do traffic-redis)"
-    echo "  - INTERNAL_HMAC_REDIS_PASSWORD (servidor; senha ACL internal_hmac do traffic-redis)"
+    echo "  - ACCESS_RATE_REDIS_PASSWORD (servidor; senha ACL key_authorizer do traffic-redis)"
     echo "  - SERVER_ADMIN_API_KEYS/AUTH_ENCRYPTION_KEY (somente Storage global)"
     echo ""
     print_status "Lifecycle fisico agora roda no host-agent. Instale-o com:"

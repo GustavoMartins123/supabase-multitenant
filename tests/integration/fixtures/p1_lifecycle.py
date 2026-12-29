@@ -77,7 +77,7 @@ def main() -> None:
                 'STUDIO_GATEWAY_HMAC_SECRET', 'PROJECTS_API_HMAC_SECRET', 'ASSISTANT_EXECUTION_HMAC_SECRET', 'HOST_AGENT_HMAC_SECRET',
                 'IMGPROXY_KEY', 'IMGPROXY_SALT',
                 'PG_META_CRYPTO_KEY', 'SECRET_KEY_BASE', 'ACCESS_ADMISSION_SECRET',
-                'ACCESS_RATE_REDIS_PASSWORD', 'INTERNAL_HMAC_REDIS_PASSWORD'):
+                'ACCESS_RATE_REDIS_PASSWORD'):
         values[key] = secrets.token_hex(32)
     values['DB_ENC_KEY'] = secrets.token_hex(8)
     values['VAULT_ENC_KEY'] = secrets.token_hex(16)

@@ -573,7 +573,6 @@ class StudioTenantHeaderPlatformAuthProxyTest(unittest.TestCase):
             "STUDIO_GATEWAY_HMAC_SECRET": "1" * 64,
             "PROJECTS_API_HMAC_SECRET": "2" * 64,
             "ASSISTANT_EXECUTION_HMAC_SECRET": "5" * 64,
-            "INTERNAL_HMAC_REDIS_PASSWORD": "4" * 64,
             "STUDIO_ANALYTICS_HMAC_SECRET": "3" * 64,
             "LOGFLARE_PRIVATE_ACCESS_TOKEN": "logflare-test",
             "HOST_AGENT_HMAC_SECRET": "host-agent-test",

@@ -35,7 +35,6 @@ ADMIN_DSN = os.environ.get("CONTROL_PLANE_TEST_DSN", "").strip()
 GATEWAY_SECRET = "1" * 64
 PROJECTS_API_SECRET = "2" * 64
 ANALYTICS_SECRET = "3" * 64
-INTERNAL_HMAC_REDIS_PASSWORD = "4" * 64
 ASSISTANT_EXECUTION_SECRET = "5" * 64
 NGINX_HMAC_SECRET = "n" * 48
 
@@ -52,7 +51,6 @@ def _seed_environment() -> None:
         "STUDIO_GATEWAY_HMAC_SECRET": GATEWAY_SECRET,
         "PROJECTS_API_HMAC_SECRET": PROJECTS_API_SECRET,
         "ASSISTANT_EXECUTION_HMAC_SECRET": ASSISTANT_EXECUTION_SECRET,
-        "INTERNAL_HMAC_REDIS_PASSWORD": INTERNAL_HMAC_REDIS_PASSWORD,
         "STUDIO_ANALYTICS_HMAC_SECRET": ANALYTICS_SECRET,
         "LOGFLARE_PRIVATE_ACCESS_TOKEN": "logflare-test",
         "HOST_AGENT_HMAC_SECRET": "host-agent-test",
@@ -1215,7 +1213,7 @@ class AuthorizationBehaviorTest(unittest.IsolatedAsyncioTestCase):
         # Simula o replay chegando em outro worker: sem isso o cache em
         # processo rejeitaria sozinho e o store compartilhado nunca seria
         # exercitado.
-        internal_service_auth._nonce_expirations.clear()
+        await internal_service_auth.close_internal_nonce_client()
 
         replay = await self.request("GET", path, headers=headers)
         self.assertEqual(

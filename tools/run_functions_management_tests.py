@@ -58,9 +58,6 @@ def main():
             if subprocess.run(['docker','exec',db,'pg_isready','-U','postgres'],capture_output=True).returncode==0:break
             time.sleep(.2)
         access_redis_password = secrets.token_hex(32)
-        hmac_redis_password = secrets.token_hex(32)
-        while hmac_redis_password == access_redis_password:
-            hmac_redis_password = secrets.token_hex(32)
         env={
             'FIXTURE_ADMIN_DSN':'postgres://postgres:synthetic-test-password@database:5432/postgres',
             'DB_DSN':'postgres://platform_app:'+'p'*32+'@database:5432/postgres',
@@ -70,7 +67,7 @@ def main():
             'STUDIO_SERVICE_KEY_ENCRYPTION_KEY':base64.urlsafe_b64encode(b'2'*32).decode(),
             'NGINX_HMAC_SECRET':'n'*48,'STUDIO_GATEWAY_HMAC_SECRET':'1'*64,'PROJECTS_API_HMAC_SECRET':'2'*64,
             'ASSISTANT_EXECUTION_HMAC_SECRET':'5'*64,
-            'INTERNAL_HMAC_REDIS_PASSWORD':hmac_redis_password,
+            'INTERNAL_HMAC_NONCE_STORE_PATH':'/tmp/hmac-nonces.zst',
             'LOGFLARE_PRIVATE_ACCESS_TOKEN':'synthetic-test-logflare','HOST_AGENT_HMAC_SECRET':'h'*32,
             'STUDIO_CACHE_INVALIDATION_URL':'http://functions-api:19090','STUDIO_CACHE_INVALIDATION_CA_FILE':'',
             'PYTHONPATH':'/workspace/servidor/api-internal:/workspace/tests/integration/fixtures','PYTHONDONTWRITEBYTECODE':'1',
@@ -83,11 +80,14 @@ def main():
             api_origin='http://127.0.0.1:'+port(api,18000);wait(api_origin+'/healthz',client)
             state=json.loads((fixture/'state.json').read_text());projects=state['projects']
             record('real_database_migrations_and_least_privilege_api_bootstrap')
-            redis=start('redis','--network-alias','traffic-redis','--tmpfs','/tmp:rw,size=16m','--tmpfs','/data:rw,size=64m',
-                '-e','ACCESS_RATE_REDIS_PASSWORD='+access_redis_password,'-e','INTERNAL_HMAC_REDIS_PASSWORD='+hmac_redis_password,
+            redis=start('redis','--network-alias','traffic-redis',
+                '--user','999:1000','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true',
+                '--tmpfs','/tmp:rw,noexec,nosuid,uid=999,gid=1000,mode=0700,size=16m',
+                '--tmpfs','/data:rw,uid=999,gid=1000,size=64m',
+                '-e','ACCESS_RATE_REDIS_PASSWORD='+access_redis_password,
                 *mount(ROOT/'servidor/traffic-redis/start.sh','/start-traffic.sh'),'--entrypoint','/bin/sh',args.redis_image,'/start-traffic.sh')
             for _ in range(100):
-                probe=subprocess.run(['docker','exec','-e','REDISCLI_AUTH='+access_redis_password,redis,'redis-cli','ping'],capture_output=True,text=True)
+                probe=subprocess.run(['docker','exec','-e','REDISCLI_AUTH='+access_redis_password,redis,'redis-cli','--user','key_authorizer','ping'],capture_output=True,text=True)
                 if probe.returncode==0 and probe.stdout.strip()=='PONG':break
                 time.sleep(.2)
             else:

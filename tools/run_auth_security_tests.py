@@ -53,22 +53,20 @@ def main() -> None:
     redis_container = 'auth-security-redis-' + suffix
     password = secrets.token_hex(24)
     access_redis_password = secrets.token_hex(32)
-    hmac_redis_password = secrets.token_hex(32)
-    while hmac_redis_password == access_redis_password:
-        hmac_redis_password = secrets.token_hex(32)
     started: list[str] = []
     try:
         run('docker', 'run', '-d', '--pull=never', '--name', redis_container, '-p', '127.0.0.1::6379',
-            '--tmpfs', '/tmp:rw,size=16m', '--tmpfs', '/data:rw,size=64m',
+            '--user', '999:1000', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+            '--tmpfs', '/tmp:rw,noexec,nosuid,uid=999,gid=1000,mode=0700,size=16m',
+            '--tmpfs', '/data:rw,uid=999,gid=1000,size=64m',
             '-e', 'ACCESS_RATE_REDIS_PASSWORD=' + access_redis_password,
-            '-e', 'INTERNAL_HMAC_REDIS_PASSWORD=' + hmac_redis_password,
             *mount(ROOT / 'servidor/traffic-redis/start.sh', '/start-traffic.sh'),
             '--entrypoint', '/bin/sh', args.redis_image, '/start-traffic.sh')
         started.append(redis_container)
         redis_deadline = time.monotonic() + 60
         while True:
             probe = subprocess.run(
-                ['docker', 'exec', '-e', 'REDISCLI_AUTH=' + access_redis_password, redis_container, 'redis-cli', 'ping'],
+                ['docker', 'exec', '-e', 'REDISCLI_AUTH=' + access_redis_password, redis_container, 'redis-cli', '--user', 'key_authorizer', 'ping'],
                 capture_output=True, text=True,
             )
             if probe.returncode == 0 and probe.stdout.strip() == 'PONG':
@@ -76,7 +74,6 @@ def main() -> None:
             if time.monotonic() > redis_deadline:
                 raise RuntimeError('Redis startup timeout: ' + run('docker', 'logs', redis_container))
             time.sleep(0.5)
-        redis_port = port(redis_container, '6379/tcp')
         run('docker', 'run', '-d', '--pull=never', '--name', database, '-p', '127.0.0.1::5432',
             '-e', 'POSTGRES_USER=' + args.postgres_user, '-e', 'POSTGRES_PASSWORD=' + password,
             '-e', 'POSTGRES_DB=postgres', args.postgres_image)
@@ -139,26 +136,24 @@ def main() -> None:
             raise RuntimeError('Required actual OpenResty identity batch checks failed: ' + checked.stderr)
         print(checked.stdout.strip())
         # Separate interpreters preserve each module's import-time environment.
-        script = '''import importlib.util, os, sys, unittest
+        script = '''import importlib.util, os, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[2]))
 os.environ['CONTROL_PLANE_TEST_DSN'] = sys.argv[2]
 os.environ['TENANT_SQL_TEST_ADMIN_DSN'] = sys.argv[2]
 os.environ['STUDIO_DIRECTORY_TEST_URL'] = sys.argv[3]
-os.environ['INTERNAL_HMAC_REDIS_HOST'] = '127.0.0.1'
-os.environ['INTERNAL_HMAC_REDIS_PORT'] = sys.argv[4]
-os.environ['INTERNAL_HMAC_REDIS_USERNAME'] = 'internal_hmac'
-os.environ['INTERNAL_HMAC_REDIS_PASSWORD'] = sys.argv[5]
-spec = importlib.util.spec_from_file_location('required_security_test', sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(module))
+with tempfile.TemporaryDirectory(prefix='hmac-nonces-') as nonce_dir:
+    os.environ['INTERNAL_HMAC_NONCE_STORE_PATH'] = str(Path(nonce_dir) / 'hmac-nonces.zst')
+    spec = importlib.util.spec_from_file_location('required_security_test', sys.argv[1])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(module))
 sys.exit(0 if result.wasSuccessful() and not result.skipped and result.testsRun > 0 else 1)
 '''
         for relative in ('tests/smoke/test_authorization_behavior.py', 'tests/integration/test_studio_content.py', 'tests/integration/test_studio_edge_functions.py', 'tests/integration/test_studio_directory.py',
                          'tests/integration/test_tenant_sql_isolation.py'):
             # Stream output; do not include the synthetic DSN in failure messages.
-            status = subprocess.call([sys.executable, '-c', script, str(ROOT / relative), dsn, url, redis_port, hmac_redis_password])
+            status = subprocess.call([sys.executable, '-c', script, str(ROOT / relative), dsn, url])
             if status != 0:
                 raise RuntimeError('required checks failed or skipped: ' + relative)
     finally:

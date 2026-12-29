@@ -107,10 +107,16 @@ class AntiOomComposeContractTest(unittest.TestCase):
                     self.assertNotIn("cpus", spec)
                     if "mem_limit" in spec:
                         self.assertIn("memswap_limit", spec)
-                        self.assertGreater(
-                            parse_mib(spec["memswap_limit"]),
-                            parse_mib(spec["mem_limit"]),
-                        )
+                        if name == "api" and svc == "traffic-redis":
+                            self.assertEqual(
+                                parse_mib(spec["memswap_limit"]),
+                                parse_mib(spec["mem_limit"]),
+                            )
+                        else:
+                            self.assertGreater(
+                                parse_mib(spec["memswap_limit"]),
+                                parse_mib(spec["mem_limit"]),
+                            )
 
     def test_redis_services_have_cow_headroom_and_swap(self) -> None:
         traffic_redis = self.composes["api"]["services"]["traffic-redis"]
@@ -123,7 +129,10 @@ class AntiOomComposeContractTest(unittest.TestCase):
                 text = start_script.read_text(encoding="utf-8")
                 mem_mib = parse_mib(spec["mem_limit"])
                 swap_mib = parse_mib(spec["memswap_limit"])
-                self.assertGreaterEqual(swap_mib, mem_mib * 2)
+                if name == "traffic-redis":
+                    self.assertEqual(swap_mib, mem_mib)
+                else:
+                    self.assertGreaterEqual(swap_mib, mem_mib * 2)
                 match = re.search(r"maxmemory\s+(\d+)mb", text)
                 if match is not None:
                     maxmemory_mib = int(match.group(1))
