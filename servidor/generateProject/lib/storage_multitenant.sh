@@ -456,6 +456,101 @@ storage_assert_tenant_absent() {
   [[ -z "$payload" ]] || storage_fail "tenant $tenant_id ja existe no Storage"
 }
 
+storage_maintenance_journal_dir() {
+  printf '%s' "${STORAGE_MAINTENANCE_JOURNAL_DIR:-$STORAGE_SERVER_ROOT/.host-agent-state/storage-maintenance}"
+}
+
+storage_maintenance_journal_write() {
+  local tenant_id="$1" project_ref="$2" journal_dir project_dir
+  storage_validate_tenant_id "$tenant_id" || return 1
+  storage_validate_project_ref "$project_ref" || return 1
+  storage_require_command python3 || return 1
+  journal_dir="$(storage_maintenance_journal_dir)"
+  project_dir="$STORAGE_SERVER_ROOT/projects/$project_ref"
+  python3 - "$journal_dir" "$tenant_id" "$project_ref" "$project_dir" "$$" "${HOST_AGENT_COMMAND_ID:-}" <<'PY'
+import json
+import os
+import pathlib
+import socket
+import sys
+import tempfile
+import time
+
+journal_dir = pathlib.Path(sys.argv[1])
+tenant_uuid = sys.argv[2]
+project_name = sys.argv[3]
+project_dir = sys.argv[4]
+pid = int(sys.argv[5])
+command_id = sys.argv[6].strip() or None
+
+if journal_dir.parent.is_symlink() or journal_dir.is_symlink():
+    raise SystemExit("diretorio de journal de manutencao nao pode ser symlink")
+journal_dir.mkdir(parents=True, exist_ok=True)
+os.chmod(journal_dir, 0o700)
+
+target = journal_dir / f"{tenant_uuid}.json"
+if target.is_symlink():
+    raise SystemExit("journal de manutencao nao pode ser symlink")
+
+payload = {
+    "project_name": project_name,
+    "tenant_uuid": tenant_uuid,
+    "project_dir": project_dir,
+    "timestamp": int(time.time()),
+    "pid": pid,
+    "hostname": socket.gethostname(),
+    "command_id": command_id,
+}
+
+fd, tmp_name = tempfile.mkstemp(prefix=f".{tenant_uuid}.", suffix=".tmp", dir=journal_dir)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+        os.fchmod(handle.fileno(), 0o600)
+        json.dump(payload, handle, sort_keys=True, separators=(",", ":"))
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp_name, target)
+    dir_fd = os.open(journal_dir, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+finally:
+    if os.path.exists(tmp_name):
+        os.unlink(tmp_name)
+PY
+}
+
+storage_maintenance_journal_remove() {
+  local tenant_id="$1" journal_dir
+  storage_validate_tenant_id "$tenant_id" || return 1
+  storage_require_command python3 || return 1
+  journal_dir="$(storage_maintenance_journal_dir)"
+  python3 - "$journal_dir" "$tenant_id" <<'PY'
+import os
+import pathlib
+import sys
+
+journal_dir = pathlib.Path(sys.argv[1])
+tenant_uuid = sys.argv[2]
+if journal_dir.parent.is_symlink() or journal_dir.is_symlink() or not journal_dir.is_dir():
+    raise SystemExit(0)
+target = journal_dir / f"{tenant_uuid}.json"
+if target.is_symlink():
+    raise SystemExit("journal de manutencao nao pode ser symlink")
+try:
+    target.unlink()
+except FileNotFoundError:
+    raise SystemExit(0)
+dir_fd = os.open(journal_dir, os.O_RDONLY)
+try:
+    os.fsync(dir_fd)
+finally:
+    os.close(dir_fd)
+PY
+}
+
 storage_patch_tenant_connection() {
   local tenant_id="$1" project_ref="$2" urls database_url pool_url payload
   storage_validate_tenant_id "$tenant_id" || return 1
@@ -465,7 +560,9 @@ storage_patch_tenant_connection() {
   payload="$(printf '%s\n%s\n' "$database_url" "$pool_url" \
     | jq -Rn '[inputs] | {databaseUrl: .[0], databasePoolUrl: .[1]}')" \
     || return 1
-  storage_admin_request PATCH "/tenants/$tenant_id" "204" "$payload" >/dev/null
+  storage_admin_request PATCH "/tenants/$tenant_id" "204" "$payload" >/dev/null || return 1
+  storage_maintenance_journal_remove "$tenant_id" \
+    || echo "AVISO Storage: conexao restaurada, mas journal de manutencao de $tenant_id nao foi removido" >&2
 }
 
 storage_patch_tenant_keys() {
@@ -541,6 +638,11 @@ storage_quiesce_tenant() {
   }
 
   payload="$(jq -cn --arg url "$maintenance_url" '{databasePoolUrl:$url}')" || return 1
+  storage_maintenance_journal_write "$tenant_id" "$project_ref" \
+    || {
+      storage_fail "nao foi possivel gravar journal duravel antes da quiescencia"
+      return 1
+    }
   storage_admin_request PATCH "/tenants/$tenant_id" "204" "$payload" >/dev/null \
     || return 1
 

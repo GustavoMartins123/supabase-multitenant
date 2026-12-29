@@ -325,13 +325,35 @@ async def create_project(
                 connection=conn,
             )
 
-    position = await _enqueue_project_action(
-        name,
-        job_id,
-        lambda: _provision_and_store_keys(
-            job_id, name, auth_user["db_user_id"]
-        ),
-    )
+    try:
+        position = await _enqueue_project_action(
+            name,
+            job_id,
+            lambda: _provision_and_store_keys(
+                job_id, name, auth_user["db_user_id"]
+            ),
+        )
+    except Exception as exc:
+        try:
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    UPDATE jobs
+                    SET status = 'failed',
+                        error_code = 'queue_submit_failed',
+                        message = $2,
+                        finished_at = now(),
+                        updated_at = now()
+                    WHERE job_id = $1 AND status = 'queued'
+                    """,
+                    uuid.UUID(str(job_id)),
+                    "Nao foi possivel enfileirar a criacao do projeto.",
+                )
+        finally:
+            await rollback_project_from_db(pool, name, project_id)
+        raise HTTPException(
+            503, "Nao foi possivel enfileirar a criacao do projeto"
+        ) from exc
     message = (
         "Criação enfileirada."
         if position == 0
@@ -430,17 +452,39 @@ async def duplicate_project(
                 connection=conn,
             )
 
-    position = await _enqueue_project_action(
-        new_name,
-        job_id,
-        lambda: _duplicate_and_store_keys(
-            job_id,
-            original,
+    try:
+        position = await _enqueue_project_action(
             new_name,
-            auth_user["db_user_id"],
-            body.copy_data,
-        ),
-    )
+            job_id,
+            lambda: _duplicate_and_store_keys(
+                job_id,
+                original,
+                new_name,
+                auth_user["db_user_id"],
+                body.copy_data,
+            ),
+        )
+    except Exception as exc:
+        try:
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    UPDATE jobs
+                    SET status = 'failed',
+                        error_code = 'queue_submit_failed',
+                        message = $2,
+                        finished_at = now(),
+                        updated_at = now()
+                    WHERE job_id = $1 AND status = 'queued'
+                    """,
+                    uuid.UUID(str(job_id)),
+                    "Nao foi possivel enfileirar a duplicacao do projeto.",
+                )
+        finally:
+            await rollback_project_from_db(pool, new_name, project_id)
+        raise HTTPException(
+            503, "Nao foi possivel enfileirar a duplicacao do projeto"
+        ) from exc
 
     message = (
         "Duplicação enfileirada."
@@ -500,11 +544,30 @@ async def delete_project(
                 project_uuid=project_id,
                 connection=conn,
             )
-    position = await _enqueue_project_action(
-        project_name,
-        job_id,
-        lambda: _delete_project_background(job_id, project_name),
-    )
+    try:
+        position = await _enqueue_project_action(
+            project_name,
+            job_id,
+            lambda: _delete_project_background(job_id, project_name),
+        )
+    except Exception as exc:
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE jobs
+                SET status = 'failed',
+                    error_code = 'queue_submit_failed',
+                    message = $2,
+                    finished_at = now(),
+                    updated_at = now()
+                WHERE job_id = $1 AND status = 'queued'
+                """,
+                uuid.UUID(str(job_id)),
+                "Nao foi possivel enfileirar a exclusao do projeto.",
+            )
+        raise HTTPException(
+            503, "Nao foi possivel enfileirar a exclusao do projeto"
+        ) from exc
     message = (
         "Exclusão enfileirada. Será executada quando não houver outras ações "
         "em andamento para este projeto."

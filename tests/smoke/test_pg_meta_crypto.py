@@ -48,6 +48,25 @@ class PgMetaCryptoTest(unittest.TestCase):
             wrong_plaintext = None
         self.assertNotEqual(wrong_plaintext, uri)
 
+    def test_non_ascii_utf8_round_trip_across_block_boundaries(self) -> None:
+        transport_key = "pg-meta-crypto-key-is-distinct-and-long-enough"
+        samples = [
+            "postgresql://user:sênhã@db:5432/café",
+            "postgresql://user:密码测试@db:5432/db_αβγ",
+            "postgresql://user:🔑🔒@db:5432/emoji",
+            "a" * 15 + "é",
+            "a" * 14 + "é",
+            "a" * 13 + "é",
+            "é" * 8,
+            "é" * 9,
+            "🔑" * 4,
+            "🔑" * 5,
+        ]
+        for uri in samples:
+            with self.subTest(uri=uri, chars=len(uri), utf8_bytes=len(uri.encode("utf-8"))):
+                encrypted = crypto.encrypt_postgres_meta_uri(uri, transport_key)
+                self.assertEqual(decrypt_for_contract_test(encrypted, transport_key), uri)
+
 
 if __name__ == "__main__":
     unittest.main()

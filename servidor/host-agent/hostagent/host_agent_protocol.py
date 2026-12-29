@@ -62,6 +62,7 @@ COMMAND_TERM_GRACE: dict[str, int] = {
     "duplicate_project": 180,
     "rename_project": 240,
     "restore_project": 240,
+    "rotate_keys": 180,
 }
 DEFAULT_TERM_GRACE = 30
 

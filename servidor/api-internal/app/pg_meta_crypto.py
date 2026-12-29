@@ -30,7 +30,8 @@ def encrypt_postgres_meta_uri(uri: str, passphrase: str) -> str:
 
     cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
     encryptor = cipher.encryptor()
-    pad_len = 16 - (len(uri) % 16)
-    padded_uri = uri.encode("utf-8") + bytes([pad_len] * pad_len)
+    raw_uri = uri.encode("utf-8")
+    pad_len = 16 - (len(raw_uri) % 16)
+    padded_uri = raw_uri + bytes([pad_len] * pad_len)
     ciphertext = encryptor.update(padded_uri) + encryptor.finalize()
     return base64.b64encode(b"Salted__" + salt + ciphertext).decode("utf-8")

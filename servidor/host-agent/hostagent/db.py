@@ -344,6 +344,38 @@ async def reject_command(
     )
 
 
+async def requeue_command(
+    pool: asyncpg.Pool,
+    command_id: uuid.UUID,
+    worker_id: str,
+    *,
+    message: str,
+) -> bool:
+    """Devolve o comando a fila para nova tentativa apos falha transitoria."""
+    updated = await pool.fetchval(
+        """
+        WITH updated AS (
+            UPDATE host_agent_commands
+            SET status = 'queued',
+                worker_id = NULL,
+                lease_expires_at = NULL,
+                heartbeat_at = NULL,
+                error_code = NULL,
+                message = $3,
+                updated_at = now()
+            WHERE id = $1 AND worker_id = $2 AND status = 'running'
+            RETURNING id
+        )
+        SELECT pg_notify($4, id::text) IS NOT NULL FROM updated
+        """,
+        command_id,
+        worker_id,
+        message,
+        COMMAND_EVENTS_CHANNEL,
+    )
+    return updated is not None
+
+
 async def load_authorization_context(
     pool: asyncpg.Pool,
     *,

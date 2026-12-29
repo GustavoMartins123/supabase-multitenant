@@ -1125,14 +1125,22 @@ async def _rotate_project_key_background(
         )
         try:
             await invalidate_service_key_cache(project_row["public_ref"], key_version)
-        except Exception as cache_exc:
-            await fail_rotation(
-                message="Chaves rotacionadas, mas a invalidacao obrigatoria do cache falhou.",
-                current_step="invalidate_service_key_cache",
-                error_code="service_key_cache_invalidation_failed",
-                detail=str(cache_exc),
-            )
-            return
+        except Exception as first_cache_exc:
+            try:
+                await asyncio.sleep(1.0)
+                await invalidate_service_key_cache(project_row["public_ref"], key_version)
+            except Exception as cache_exc:
+                _schedule_service_key_cache_reconciliation(project_row["id"], key_version)
+                await fail_rotation(
+                    message=(
+                        "Chaves rotacionadas, mas a invalidacao obrigatoria do cache "
+                        "falhou temporariamente; reconciliacao automatica agendada."
+                    ),
+                    current_step="invalidate_service_key_cache",
+                    error_code="service_key_cache_invalidation_failed",
+                    detail=f"{first_cache_exc}; retry: {cache_exc}",
+                )
+                return
 
         await _set_job_status(
             job_id,
@@ -1154,6 +1162,55 @@ async def _rotate_project_key_background(
             detail=str(exc),
         )
         print(f"[rotate-key] {project_name}: {exc}")
+
+
+_service_key_cache_reconcile_tasks: set[asyncio.Task[None]] = set()
+
+
+async def _reconcile_service_key_cache_until_done(
+    project_id: uuid.UUID,
+    key_version: int,
+    *,
+    initial_delay: float = 1.0,
+) -> None:
+    delay = max(0.1, initial_delay)
+    while True:
+        await asyncio.sleep(delay)
+        try:
+            pool = await get_pool()
+            row = await pool.fetchrow(
+                "SELECT public_ref, project_key_version FROM projects WHERE id = $1",
+                project_id,
+            )
+            if row is None or row["project_key_version"] != key_version:
+                return
+            await invalidate_service_key_cache(row["public_ref"], key_version)
+            print(
+                f"[rotate-key] cache service_key reconciliado: "
+                f"project_id={project_id} version={key_version}"
+            )
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(
+                f"[rotate-key] reconciliacao do cache service_key pendente "
+                f"(project_id={project_id} version={key_version}): {exc}"
+            )
+            delay = min(60.0, delay * 2.0)
+
+
+def _schedule_service_key_cache_reconciliation(
+    project_id: uuid.UUID,
+    key_version: int,
+) -> asyncio.Task[None]:
+    task = asyncio.create_task(
+        _reconcile_service_key_cache_until_done(project_id, key_version),
+        name=f"reconcile-service-key-cache:{project_id}:{key_version}",
+    )
+    _service_key_cache_reconcile_tasks.add(task)
+    task.add_done_callback(_service_key_cache_reconcile_tasks.discard)
+    return task
 
 
 async def _update_rename_history(

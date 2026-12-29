@@ -11,6 +11,9 @@ from pathlib import Path
 
 from . import db
 from .envfile import read_env_file
+from .host_agent_protocol import COMMAND_TERM_GRACE, COMMAND_TIMEOUTS
+
+DEFAULT_SHUTDOWN_GRACE = max(COMMAND_TIMEOUTS.values()) + max(COMMAND_TERM_GRACE.values())
 
 
 class ConfigError(RuntimeError):
@@ -117,6 +120,12 @@ def load_config(root: str | Path) -> AgentConfig:
         raise ConfigError("STUDIO_CACHE_INVALIDATION_URL/PROJECTS_API_HMAC_SECRET required for canonical user authorization")
 
     worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+    if "STUDIO_CACHE_INVALIDATION_CA_FILE" in os.environ:
+        studio_directory_ca_file = os.environ["STUDIO_CACHE_INVALIDATION_CA_FILE"].strip() or None
+    elif "STUDIO_CACHE_INVALIDATION_CA_FILE" in env:
+        studio_directory_ca_file = env["STUDIO_CACHE_INVALIDATION_CA_FILE"].strip() or None
+    else:
+        studio_directory_ca_file = str(root_path / "certs" / "ca.pem")
 
     return AgentConfig(
         root=root_path,
@@ -126,7 +135,7 @@ def load_config(root: str | Path) -> AgentConfig:
         dsn=dsn,
         studio_directory_url=directory_url,
         studio_directory_secret=directory_secret,
-        studio_directory_ca_file=str(root_path / "certs" / "ca.pem"),
+        studio_directory_ca_file=studio_directory_ca_file,
         hmac_secret=hmac_secret,
         worker_id=worker_id,
         poll_interval=_float_env(env, "HOST_AGENT_POLL_INTERVAL", 2.0),
@@ -134,7 +143,7 @@ def load_config(root: str | Path) -> AgentConfig:
         lease_seconds=_int_env(env, "HOST_AGENT_LEASE_SECONDS", 60),
         state_refresh_interval=_float_env(env, "HOST_AGENT_STATE_REFRESH_INTERVAL", 10.0),
         max_parallel_commands=_int_env(env, "HOST_AGENT_MAX_PARALLEL_COMMANDS", 3),
-        shutdown_grace=_int_env(env, "HOST_AGENT_SHUTDOWN_GRACE", 300),
+        shutdown_grace=_int_env(env, "HOST_AGENT_SHUTDOWN_GRACE", DEFAULT_SHUTDOWN_GRACE),
         schema_wait_timeout=_float_env(env, "HOST_AGENT_SCHEMA_WAIT_TIMEOUT", 180.0),
         db_command_timeout=_float_env(
             env, "HOST_AGENT_DB_COMMAND_TIMEOUT", db.DEFAULT_COMMAND_TIMEOUT

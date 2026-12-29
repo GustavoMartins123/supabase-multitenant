@@ -17,6 +17,67 @@ STORAGE_KEYS_UPDATED=false
 REALTIME_JWT_UPDATED=false
 ROTATE_JWT_SECRET="${ROTATE_JWT_SECRET:-false}"
 SERVICES_TO_RECREATE=(nginx)
+ENV_LOCK_FD=""
+ENV_LOCK_HELD=0
+
+release_project_env_lock() {
+  if [[ "$ENV_LOCK_HELD" == "1" && -n "$ENV_LOCK_FD" ]]; then
+    exec {ENV_LOCK_FD}>&- || true
+    ENV_LOCK_FD=""
+    ENV_LOCK_HELD=0
+  fi
+}
+
+acquire_project_env_lock() {
+  local project_dir="$1"
+  local lock_path="$project_dir/.env.lock"
+  [[ ! -L "$project_dir" ]] || die "Diretorio do projeto nao pode ser symlink"
+  [[ ! -L "$lock_path" ]] || die "Lock do .env nao pode ser symlink"
+  command -v flock >/dev/null || die "Comando obrigatorio ausente: flock"
+  exec {ENV_LOCK_FD}>"$lock_path"
+  flock -x "$ENV_LOCK_FD"
+  ENV_LOCK_HELD=1
+}
+
+atomic_copy_file() {
+  local src="$1" dst="$2"
+  python3 - "$src" "$dst" <<'PY'
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+
+src = pathlib.Path(sys.argv[1])
+dst = pathlib.Path(sys.argv[2])
+if dst.is_symlink() or dst.parent.is_symlink():
+    raise SystemExit(f"caminho nao pode usar symlink: {dst}")
+ref_stat = os.stat(dst) if dst.exists() else os.stat(src)
+mode = stat.S_IMODE(ref_stat.st_mode)
+data = src.read_bytes()
+dst.parent.mkdir(parents=True, exist_ok=True)
+fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=dst.parent)
+try:
+    with os.fdopen(fd, "wb") as handle:
+        os.fchmod(handle.fileno(), mode)
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(tmp_name, mode)
+    tmp_stat = os.stat(tmp_name)
+    if (tmp_stat.st_uid, tmp_stat.st_gid) != (ref_stat.st_uid, ref_stat.st_gid):
+        os.chown(tmp_name, ref_stat.st_uid, ref_stat.st_gid)
+    os.replace(tmp_name, dst)
+    dir_fd = os.open(dst.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+finally:
+    if os.path.exists(tmp_name):
+        os.unlink(tmp_name)
+PY
+}
 
 init_transaction() {
   mkdir -p "$TRANSACTION_DIR"
@@ -28,13 +89,15 @@ backup_file() {
   if [[ -f "$file" ]]; then
     local backup_path
     backup_path="$TRANSACTION_DIR/$(echo "$file" | tr '/' '_')"
-    cp "$file" "$backup_path"
+    cp -p "$file" "$backup_path"
     MODIFIED_FILES+=("$file")
     echo "   Backup criado: $(basename "$file")"
   fi
 }
 
 commit_transaction() {
+  trap - ERR TERM INT HUP
+  release_project_env_lock
   if [[ -d "$TRANSACTION_DIR" ]]; then
     rm -rf "$TRANSACTION_DIR"
     echo "✅ Transação confirmada. Backups removidos."
@@ -54,7 +117,9 @@ realtime_patch_tenant_jwt_secret() {
 }
 
 rollback_transaction() {
-  trap - ERR
+  local status="${1:-$?}"
+  [[ "$status" =~ ^[0-9]+$ && "$status" -ne 0 ]] || status=1
+  trap - ERR TERM INT HUP
   set +e
   local runtime_restored=true
   if [[ "$FUNCTIONS_CONFIG_LOCKED" == 1 ]] && [[ "${FUNCTIONS_WITHDRAWN[$PROJECT_ID]:-0}" == 1 ]]; then
@@ -85,7 +150,7 @@ rollback_transaction() {
       local backup_path
       backup_path="$TRANSACTION_DIR/$(echo "$file" | tr '/' '_')"
       if [[ -f "$backup_path" ]]; then
-        cp "$backup_path" "$file" || runtime_restored=false
+        atomic_copy_file "$backup_path" "$file" || runtime_restored=false
         echo "   Restaurado: $(basename "$file")"
       fi
     done
@@ -113,11 +178,15 @@ rollback_transaction() {
       echo "⚠️  Backups preservados em $TRANSACTION_DIR para recuperação manual." >&2
     fi
   fi
-  
-  exit 1
+
+  release_project_env_lock
+  exit "$status"
 }
 
-trap rollback_transaction ERR
+trap 'rollback_transaction $?' ERR
+trap 'rollback_transaction 143' TERM
+trap 'rollback_transaction 130' INT
+trap 'rollback_transaction 129' HUP
 
 set -a
 source "$PROJECT_ROOT/.env"
@@ -161,7 +230,7 @@ done
 functions_config_lock "$PROJECT_ID"
 PROJECT_DIR="$PROJECT_ROOT/projects/$PROJECT_ID"
 [[ -d "$PROJECT_DIR" ]] || die "Projeto '$PROJECT_ID' não encontrado em $PROJECT_DIR"
-for command in docker openssl sed grep; do
+for command in docker openssl sed grep python3 flock; do
   command -v "$command" >/dev/null || die "Comando obrigatorio ausente: $command"
 done
 for template in nginxtemplate Dockerfile dockercomposetemplate .dockerignore; do
@@ -189,10 +258,53 @@ replace_env_value() {
   local key="$1"
   local value="$2"
   local file="$3"
-  local escaped_value
-  escaped_value=$(escape_sed_replacement "$value")
   get_env_value "$key" "$file" >/dev/null
-  sed -i "s|^${key}=.*|${key}=${escaped_value}|" "$file"
+  printf '%s' "$value" | python3 -c '
+import os
+import pathlib
+import sys
+import tempfile
+
+env_path = pathlib.Path(sys.argv[1])
+key = sys.argv[2]
+value = sys.stdin.read()
+
+if env_path.is_symlink() or env_path.parent.is_symlink():
+    raise SystemExit(f"caminho .env nao pode usar symlink: {env_path}")
+if not value or any(ch in value for ch in "\r\n\x00"):
+    raise SystemExit(f"valor invalido para {key}")
+
+original_stat = os.stat(env_path)
+lines = env_path.read_text(encoding="utf-8").splitlines(keepends=True)
+matches = [idx for idx, line in enumerate(lines) if line.startswith(f"{key}=")]
+if len(matches) != 1:
+    raise SystemExit(f"{key} deve ter exatamente uma atribuicao canonica em {env_path}")
+ending = "\n" if lines[matches[0]].endswith("\n") or len(lines) == 1 else ""
+lines[matches[0]] = f"{key}={value}{ending}"
+
+fd, tmp_name = tempfile.mkstemp(prefix=f".{env_path.name}.", suffix=".tmp", dir=env_path.parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+        os.fchmod(handle.fileno(), 0o600)
+        handle.writelines(lines)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(tmp_name, 0o600)
+    tmp_stat = os.stat(tmp_name)
+    if (tmp_stat.st_uid, tmp_stat.st_gid) != (original_stat.st_uid, original_stat.st_gid):
+        os.chown(tmp_name, original_stat.st_uid, original_stat.st_gid)
+    if env_path.is_symlink() or env_path.parent.is_symlink():
+        raise SystemExit(f"caminho .env nao pode usar symlink: {env_path}")
+    os.replace(tmp_name, env_path)
+    dir_fd = os.open(env_path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+finally:
+    if os.path.exists(tmp_name):
+        os.unlink(tmp_name)
+' "$file" "$key"
 }
 
 JWT_SECRET_PROJETO=$(get_env_value "JWT_SECRET_PROJETO" "$PROJECT_DIR/.env")
@@ -284,40 +396,21 @@ PUBLIC_BASE_URL="$(normalize_public_base_url "$SERVER_URL" "${SERVER_PROTO:-}")"
 PROJECT_PUBLIC_URL="$PUBLIC_BASE_URL/$PROJECT_PUBLIC_REF"
 PROJECT_AUTH_EXTERNAL_URL="$PROJECT_PUBLIC_URL/auth/v1"
 
-escape_regex() { printf '%s' "$1" | sed -e 's/[][\^$.*+?(){}|"]/\\&/g'; }
+render_project_files() {
+  PYTHONPATH="$PROJECT_ROOT/host-agent" python3 - "$PROJECT_ROOT" "$PROJECT_ID" <<'PY'
+import pathlib
+import sys
+from hostagent.templates import sync_project_generated_files
 
-template_to_file() {
-  local template="$1" outfile="$2"
-  local anon_key service_role_key project_id project_uuid jwt_secret
-  local server_url server_url_regex public_base_url project_public_url project_auth_external_url project_root
-
-  anon_key="$(escape_sed_replacement "$NEW_ANON")"
-  service_role_key="$(escape_sed_replacement "$NEW_SERVICE")"
-  project_id="$(escape_sed_replacement "$PROJECT_ID")"
-  project_uuid="$(escape_sed_replacement "$PROJECT_UUID")"
-  jwt_secret="$(escape_sed_replacement "$JWT_SECRET_PROJETO")"
-  server_url="$(escape_sed_replacement "$SERVER_URL")"
-  server_url_regex="$(escape_sed_replacement "$(escape_regex "$SERVER_URL")")"
-  public_base_url="$(escape_sed_replacement "$PUBLIC_BASE_URL")"
-  project_public_url="$(escape_sed_replacement "$PROJECT_PUBLIC_URL")"
-  project_auth_external_url="$(escape_sed_replacement "$PROJECT_AUTH_EXTERNAL_URL")"
-  project_root="$(escape_sed_replacement "$HOST_PROJECT_ROOT")"
-
-  sed \
-    -e "s|{{anon_key}}|$anon_key|g" \
-    -e "s|{{service_role_key}}|$service_role_key|g" \
-    -e "s|{{project_id}}|$project_id|g" \
-    -e "s|{{project_uuid}}|$project_uuid|g" \
-    -e "s|{{project_public_ref}}|$PROJECT_PUBLIC_REF|g" \
-    -e "s|{{jwt_secret}}|$jwt_secret|g" \
-    -e "s|{{api_gateway_token}}|$(escape_sed_replacement "$API_GATEWAY_TOKEN_PROJETO")|g" \
-    -e "s|{{server_url}}|$server_url|g" \
-    -e "s|{{server_url_regex}}|$server_url_regex|g" \
-    -e "s|{{public_base_url}}|$public_base_url|g" \
-    -e "s|{{project_public_url}}|$project_public_url|g" \
-    -e "s|{{project_auth_external_url}}|$project_auth_external_url|g" \
-    -e "s|{{project_root}}|$project_root|g" \
-    "$template" > "$outfile"
+root = pathlib.Path(sys.argv[1]).resolve()
+project = sys.argv[2]
+sync_project_generated_files(
+    root=root,
+    scripts_dir=root / "generateProject",
+    project_dir=root / "projects" / project,
+    project=project,
+)
+PY
 }
 
 functions_config_withdraw "$PROJECT_ID"
@@ -339,30 +432,23 @@ if [[ "$ROTATE_JWT_SECRET" == "true" ]]; then
   REALTIME_JWT_UPDATED=true
 fi
 
+acquire_project_env_lock "$PROJECT_DIR"
 backup_file "$PROJECT_DIR/nginx/nginx_${PROJECT_ID}.conf"
 backup_file "$PROJECT_DIR/Dockerfile"
 backup_file "$PROJECT_DIR/docker-compose.yml"
 backup_file "$PROJECT_DIR/.env"
 backup_file "$PROJECT_DIR/.dockerignore"
+backup_file "$PROJECT_DIR/Dockerfile.dockerignore"
 
 echo "HOST_AGENT_PROGRESS=rotate:render_files"
-template_to_file "$SCRIPT_DIR/nginxtemplate" "$PROJECT_DIR/nginx/nginx_${PROJECT_ID}.conf"
-template_to_file "$SCRIPT_DIR/Dockerfile" "$PROJECT_DIR/Dockerfile"
-template_to_file "$SCRIPT_DIR/dockercomposetemplate" "$PROJECT_DIR/docker-compose.yml"
-template_to_file "$SCRIPT_DIR/.dockerignore" "$PROJECT_DIR/.dockerignore"
-chmod 600 "$PROJECT_DIR/.env"
-chmod 644 "$PROJECT_DIR/nginx/nginx_${PROJECT_ID}.conf" "$PROJECT_DIR/.dockerignore"
-
 if [[ "$ROTATE_JWT_SECRET" == "true" ]]; then
   replace_env_value "JWT_SECRET_PROJETO" "$JWT_SECRET_PROJETO" "$PROJECT_DIR/.env"
 fi
-if ! grep -q '^PROJECT_INTERNAL_SUBNET=' "$PROJECT_DIR/.env"; then
-  PROJECT_INTERNAL_SUBNET="$(python3 "$SCRIPT_DIR/allocate_project_subnet.py" "$PROJECT_ID" "$PROJECT_ROOT/projects")" \
-    || die "Falha ao alocar subnet interna do projeto"
-  printf '\nPROJECT_INTERNAL_SUBNET=%s\n' "$PROJECT_INTERNAL_SUBNET" >> "$PROJECT_DIR/.env"
-fi
 replace_env_value "ANON_KEY_PROJETO" "$NEW_ANON" "$PROJECT_DIR/.env"
 replace_env_value "SERVICE_ROLE_KEY_PROJETO" "$NEW_SERVICE" "$PROJECT_DIR/.env"
+render_project_files || die "Falha ao renderizar arquivos do projeto com ativos do mailer"
+chmod 600 "$PROJECT_DIR/.env"
+chmod 644 "$PROJECT_DIR/.dockerignore"
 
 echo "HOST_AGENT_PROGRESS=rotate:restart_services"
 cd "$PROJECT_DIR"

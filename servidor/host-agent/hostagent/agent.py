@@ -45,6 +45,7 @@ from .host_agent_protocol import (
 )
 from .security import PathConfinementError, resolve_project_dir
 from .envfile import read_canonical_env_value
+from .storage_recovery import recover_stale_storage_maintenance_journals
 
 AGENT_VERSION = "1.0.0"
 LEASE_REAP_GRACE_SECONDS = 60
@@ -108,6 +109,15 @@ class HostAgent:
             AGENT_VERSION,
         )
         logger.info("host-agent iniciado: worker_id=%s", self.config.worker_id)
+
+        try:
+            await recover_stale_storage_maintenance_journals(
+                self.pool,
+                self.config,
+                busy_projects=self._busy_projects,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("recuperacao inicial de manutencao Storage falhou: %s", exc)
 
         await self._start_listener()
         tasks = [
@@ -210,6 +220,14 @@ class HostAgent:
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("reaper de leases falhou: %s", exc)
+            try:
+                await recover_stale_storage_maintenance_journals(
+                    pool,
+                    self.config,
+                    busy_projects=self._busy_projects,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("recuperacao de manutencao Storage no reaper falhou: %s", exc)
             await asyncio.sleep(self.config.lease_seconds)
 
     async def _state_refresh_loop(self) -> None:
@@ -299,6 +317,26 @@ class HostAgent:
         rejection = await self._revalidate(record, command, project, args)
         if rejection is not None:
             code, detail = rejection
+            if code == "authorization_denied:directory_unavailable":
+                logger.warning(
+                    "comando %s adiado por indisponibilidade transitoria do diretorio canonico (%s)",
+                    command_id,
+                    detail,
+                )
+                await db.requeue_command(
+                    self.pool,
+                    command_id,
+                    self.config.worker_id,
+                    message="Diretorio canonico temporariamente indisponivel; aguardando nova tentativa.",
+                )
+                try:
+                    await asyncio.wait_for(
+                        self._stopping.wait(),
+                        timeout=self.config.poll_interval,
+                    )
+                except asyncio.TimeoutError:
+                    pass
+                return
             logger.warning("comando %s rejeitado: %s (%s)", command_id, code, detail)
             await db.reject_command(self.pool, command_id, self.config.worker_id, code, detail)
             return
@@ -311,6 +349,7 @@ class HostAgent:
             timeout_seconds=timeout_seconds,
             command=command,
             project_uuid=str(record["project_uuid"]) if record["project_uuid"] else None,
+            command_id=str(command_id),
         )
         heartbeat = asyncio.create_task(self._command_heartbeat_loop(command_id, state))
         try:

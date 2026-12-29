@@ -1,9 +1,12 @@
 """Leitura, validacao e escrita atomica das configuracoes de projeto."""
 
+from contextlib import contextmanager
+import fcntl
 import os
 import pathlib
 import re
 import tempfile
+from typing import Iterator
 
 from dotenv import dotenv_values
 from fastapi import HTTPException
@@ -201,7 +204,32 @@ def _normalize_settings_updates(settings: dict[str, str]) -> dict[str, str]:
     }
 
 
-def _write_env_whitelisted(env_path: pathlib.Path, updates: dict[str, str]) -> None:
+@contextmanager
+def project_env_lock(env_path: pathlib.Path) -> Iterator[None]:
+    """Serialize read-modify-write operations on a project's .env file."""
+    if env_path.is_symlink() or env_path.parent.is_symlink():
+        raise ValueError("Caminho .env não pode usar symlink")
+    lock_path = env_path.parent / f"{env_path.name}.lock"
+    if lock_path.is_symlink():
+        raise ValueError("Caminho de lock do .env não pode usar symlink")
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _write_env_whitelisted(
+    env_path: pathlib.Path,
+    updates: dict[str, str],
+    *,
+    _locked: bool = False,
+) -> None:
     if env_path.is_symlink() or env_path.parent.is_symlink():
         raise ValueError("Caminho .env não pode usar symlink")
 
@@ -211,61 +239,71 @@ def _write_env_whitelisted(env_path: pathlib.Path, updates: dict[str, str]) -> N
         if not isinstance(value, str) or "\n" in value or "\r" in value or "\x00" in value:
             raise ValueError(f"Valor inválido para {key}: contém quebra de linha ou byte nulo")
 
-    with open(env_path, "r", encoding="utf-8") as f:
-        lines = f.readlines()
-
-    updated_keys: set[str] = set()
-    new_lines: list[str] = []
-
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            new_lines.append(line)
-            continue
-        if "=" in stripped:
-            key = stripped.split("=", 1)[0].strip()
-            if key in updates and key in SETTINGS_WHITELIST:
-                value = updates[key]
-                new_lines.append(f"{key}={value}\n")
-                updated_keys.add(key)
-                continue
-
-        new_lines.append(line)
-
-    for key, value in updates.items():
-        if key not in updated_keys and key in SETTINGS_WHITELIST:
-            new_lines.append(f"{key}={value}\n")
-
-    original = os.stat(env_path)
-    temp_path: pathlib.Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            newline="",
-            dir=env_path.parent,
-            prefix=f".{env_path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as temp_file:
-            temp_path = pathlib.Path(temp_file.name)
-            os.chmod(temp_file.fileno(), 0o600)
-            temp_file.writelines(new_lines)
-            temp_file.flush()
-            os.fsync(temp_file.fileno())
-        os.chmod(temp_path, 0o600)
-        temp_stat = os.stat(temp_path)
-        if (temp_stat.st_uid, temp_stat.st_gid) != (
-            original.st_uid,
-            original.st_gid,
-        ):
-            os.chown(temp_path, original.st_uid, original.st_gid)
+    def _apply_locked() -> None:
         if env_path.is_symlink() or env_path.parent.is_symlink():
             raise ValueError("Caminho .env não pode usar symlink")
-        os.replace(temp_path, env_path)
-    finally:
-        if temp_path is not None and temp_path.exists():
-            temp_path.unlink()
+
+        with open(env_path, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+
+        updated_keys: set[str] = set()
+        new_lines: list[str] = []
+
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                new_lines.append(line)
+                continue
+            if "=" in stripped:
+                key = stripped.split("=", 1)[0].strip()
+                if key in updates and key in SETTINGS_WHITELIST:
+                    value = updates[key]
+                    new_lines.append(f"{key}={value}\n")
+                    updated_keys.add(key)
+                    continue
+
+            new_lines.append(line)
+
+        for key, value in updates.items():
+            if key not in updated_keys and key in SETTINGS_WHITELIST:
+                new_lines.append(f"{key}={value}\n")
+
+        original = os.stat(env_path)
+        temp_path: pathlib.Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                newline="",
+                dir=env_path.parent,
+                prefix=f".{env_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temp_file:
+                temp_path = pathlib.Path(temp_file.name)
+                os.chmod(temp_file.fileno(), 0o600)
+                temp_file.writelines(new_lines)
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
+            os.chmod(temp_path, 0o600)
+            temp_stat = os.stat(temp_path)
+            if (temp_stat.st_uid, temp_stat.st_gid) != (
+                original.st_uid,
+                original.st_gid,
+            ):
+                os.chown(temp_path, original.st_uid, original.st_gid)
+            if env_path.is_symlink() or env_path.parent.is_symlink():
+                raise ValueError("Caminho .env não pode usar symlink")
+            os.replace(temp_path, env_path)
+        finally:
+            if temp_path is not None and temp_path.exists():
+                temp_path.unlink()
+
+    if _locked:
+        _apply_locked()
+    else:
+        with project_env_lock(env_path):
+            _apply_locked()
 
 
 def _get_affected_services(changed_keys: list[str]) -> list[str]:

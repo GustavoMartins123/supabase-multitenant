@@ -40,6 +40,7 @@ from app.project_settings import (
     _normalize_settings_updates,
     _read_env_whitelisted,
     _write_env_whitelisted,
+    project_env_lock,
 )
 from app.schemas import RecreateServices, UpdateSettings
 from app.validation import validate_project_ref
@@ -455,14 +456,17 @@ async def update_project_settings(
 
     await configure_project(project_ref, functions_updates, request, pool)
     if updates:
-        _write_env_whitelisted(env_path, updates)
-
-    affected = (_get_affected_services(list(updates.keys())) if updates else
-                _read_project_pending_settings(project_name).get("affected_services", []))
-    if affected:
-        _write_project_pending_settings(project_name, affected)
-    elif updates:
-        _clear_project_pending_settings(project_name)
+        with project_env_lock(env_path):
+            _write_env_whitelisted(env_path, updates, _locked=True)
+            affected = _get_affected_services(list(updates.keys()))
+            if affected:
+                _write_project_pending_settings(project_name, affected)
+            else:
+                _clear_project_pending_settings(project_name)
+    else:
+        affected = _read_project_pending_settings(project_name).get("affected_services", [])
+        if affected:
+            _write_project_pending_settings(project_name, affected)
 
     return {
         "status": "updated",

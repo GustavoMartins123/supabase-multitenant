@@ -17,8 +17,8 @@ Restart=always
 RestartSec=5
 # A espera tem timeout proprio (HOST_AGENT_SCHEMA_WAIT_TIMEOUT).
 TimeoutStartSec=0
-# Comandos longos (rename/duplicate) precisam terminar ou fazer rollback.
-TimeoutStopSec=600
+# Comandos longos (rename/duplicate/restore) precisam terminar ou fazer rollback.
+TimeoutStopSec=3900
 KillMode=mixed
 NoNewPrivileges=true
 ProtectKernelModules=true

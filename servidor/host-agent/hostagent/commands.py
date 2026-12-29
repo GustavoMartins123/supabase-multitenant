@@ -234,6 +234,7 @@ class CommandContext:
     timeout_seconds: int
     command: str
     project_uuid: str | None = None
+    command_id: str | None = None
 
 
 @dataclass
@@ -317,10 +318,13 @@ async def run_process(
 ) -> ProcessResult:
     """Executa um processo com captura incremental, timeout e killpg."""
     term_grace = COMMAND_TERM_GRACE.get(ctx.command, DEFAULT_TERM_GRACE)
+    process_env = dict(env) if env is not None else os.environ.copy()
+    if ctx.command_id:
+        process_env["HOST_AGENT_COMMAND_ID"] = ctx.command_id
     proc = await asyncio.create_subprocess_exec(
         *argv,
         cwd=str(cwd) if cwd else None,
-        env=dict(env) if env is not None else None,
+        env=process_env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
@@ -1001,14 +1005,13 @@ async def handle_delete_project_storage(
 async def handle_rotate_keys(ctx: CommandContext, project: str, args: dict[str, Any]) -> CommandOutcome:
     resolve_project_dir(ctx.config.projects_root, project, must_exist=True)
     ctx.state.report(progress=10, step="rotate_keys", message="Rotacionando chaves...")
-    env: dict[str, str] = {}
-    if bool(args.get("rotate_jwt_secret")):
-        env["ROTATE_JWT_SECRET"] = "true"
+    env = os.environ.copy()
+    env["ROTATE_JWT_SECRET"] = "true" if bool(args.get("rotate_jwt_secret")) else "false"
     outcome, _ = await _run_lifecycle_script(
         ctx,
         "rotate_key.sh",
         [project],
-        env=env or None,
+        env=env,
         error_code="rotate_script_failed",
         progress_events=ROTATE_PROGRESS_EVENTS,
     )

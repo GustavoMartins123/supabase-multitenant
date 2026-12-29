@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import pathlib
 import sys
@@ -117,6 +118,62 @@ class ProjectSettingsHardeningTests(unittest.TestCase):
             ),
             "public,storage,graphql_public,extensions,app_v1",
         )
+
+    def test_write_env_whitelisted_serializes_concurrent_updates(self) -> None:
+        env_path = self.base / ".env"
+        keys = [
+            "DISABLE_SIGNUP",
+            "ENABLE_EMAIL_SIGNUP",
+            "ENABLE_EMAIL_AUTOCONFIRM",
+            "ENABLE_ANONYMOUS_USERS",
+            "ENABLE_PHONE_SIGNUP",
+            "ENABLE_PHONE_AUTOCONFIRM",
+            "JWT_EXPIRY",
+            "GOTRUE_MAILER_OTP_EXP",
+            "GOTRUE_PASSWORD_MIN_LENGTH",
+            "PGRST_DB_MAX_ROWS",
+            "PGRST_DB_POOL",
+            "PGRST_DB_POOL_TIMEOUT",
+            "PGRST_DB_POOL_ACQUISITION_TIMEOUT",
+            "FILE_SIZE_LIMIT",
+            "ENABLE_IMAGE_TRANSFORMATION",
+            "S3_PROTOCOL_ENABLED",
+            "VECTOR_BUCKETS_ENABLED",
+            "VECTOR_MAX_BUCKETS",
+            "VECTOR_MAX_INDEXES",
+        ]
+        env_path.write_text("JWT_SECRET_PROJETO=keep-me\n", encoding="utf-8")
+
+        def update_one(idx: int) -> None:
+            key = keys[idx]
+            val = "true" if key in ps.BOOLEAN_SETTINGS else str(1000 + idx)
+            ps._write_env_whitelisted(env_path, {key: val})
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(keys)) as pool:
+            futures = [pool.submit(update_one, idx) for idx in range(len(keys))]
+            for future in futures:
+                future.result()
+
+        lines = dict(
+            line.split("=", 1)
+            for line in env_path.read_text(encoding="utf-8").splitlines()
+            if "=" in line
+        )
+        self.assertEqual(lines["JWT_SECRET_PROJETO"], "keep-me")
+        for idx, key in enumerate(keys):
+            expected = "true" if key in ps.BOOLEAN_SETTINGS else str(1000 + idx)
+            self.assertEqual(lines.get(key), expected)
+        self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+
+    def test_project_env_lock_rejects_symlink_lock_file(self) -> None:
+        env_path = self.base / ".env"
+        env_path.write_text("JWT_EXPIRY=3600\n", encoding="utf-8")
+        victim = self.base / "victim"
+        victim.write_text("untouched\n", encoding="utf-8")
+        (self.base / ".env.lock").symlink_to(victim)
+        with self.assertRaises(ValueError):
+            ps._write_env_whitelisted(env_path, {"JWT_EXPIRY": "7200"})
+        self.assertEqual(victim.read_text(encoding="utf-8"), "untouched\n")
 
 
 if __name__ == "__main__":
