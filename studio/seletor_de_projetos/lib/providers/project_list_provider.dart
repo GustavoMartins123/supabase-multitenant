@@ -28,13 +28,21 @@ class ProjectListNotifier extends AsyncNotifier<List<Map<String, dynamic>>> {
     _listRequest?.cancel();
     final cancellation = RequestCancellation();
     _listRequest = cancellation;
+    if (!ref.mounted) return;
     state = const AsyncLoading();
     try {
       final projects = await ref.read(projectRepositoryProvider).fetchProjects(
             cancellation: cancellation,
           );
+      if (!ref.mounted || !identical(_listRequest, cancellation)) return;
       state = AsyncData(projects);
     } catch (error, stackTrace) {
+      if (!ref.mounted || !identical(_listRequest, cancellation)) return;
+      if (error is ApiException &&
+          error.kind == ApiFailureKind.cancelled &&
+          cancellation.isCancelled) {
+        return;
+      }
       state = AsyncError(error, stackTrace);
       if (throwOnError) Error.throwWithStackTrace(error, stackTrace);
     } finally {
@@ -95,6 +103,7 @@ class ProjectListNotifier extends AsyncNotifier<List<Map<String, dynamic>>> {
   }
 
   void _removeLoading(String name) {
+    if (!ref.mounted) return;
     final current = state.value ?? [];
     state = AsyncData(
       current

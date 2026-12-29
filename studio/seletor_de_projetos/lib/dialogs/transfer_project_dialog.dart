@@ -4,7 +4,7 @@ import 'package:seletor_de_projetos/supabase_colors.dart';
 
 class TransferProjectDialog extends StatefulWidget {
   final String projectName;
-  final Function(String) onTransfer;
+  final Future<void> Function(String) onTransfer;
   final Future<List<AvailableUser>> Function(String projectName)
       loadAvailableUsers;
 
@@ -23,6 +23,7 @@ class TransferProjectDialogState extends State<TransferProjectDialog>
     with SingleTickerProviderStateMixin {
   List<AvailableUser> _availableUsers = [];
   bool _loading = true;
+  bool _submitting = false;
   String? _error;
   AvailableUser? _selectedUser;
   late AnimationController _animController;
@@ -53,11 +54,13 @@ class TransferProjectDialogState extends State<TransferProjectDialog>
   Future<void> _loadUsers() async {
     try {
       final users = await widget.loadAvailableUsers(widget.projectName);
+      if (!mounted) return;
       setState(() {
         _availableUsers = users;
         _loading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -187,23 +190,29 @@ class TransferProjectDialogState extends State<TransferProjectDialog>
                     ),
                     const SizedBox(width: 8),
                     _ActionButton(
-                      label: 'Transferir',
+                      label: _submitting ? 'Transferindo...' : 'Transferir',
                       icon: Icons.check_rounded,
                       color: SupabaseColors.warning,
-                      enabled: _selectedUser != null,
-                      onPressed: _selectedUser == null
+                      enabled: _selectedUser != null && !_submitting,
+                      onPressed: _selectedUser == null || _submitting
                           ? null
                           : () async {
                               final userId = _selectedUser!.userId;
+                              setState(() => _submitting = true);
                               try {
                                 await widget.onTransfer(userId);
                                 if (!mounted) return;
                                 Navigator.of(this.context).pop();
                               } catch (e) {
+                                if (!mounted) return;
                                 _showSnack(
-                                  'Erro ao transferir: $e',
+                                  'Erro ao transferir: ${e.toString().replaceFirst('Exception: ', '')}',
                                   SupabaseColors.error,
                                 );
+                              } finally {
+                                if (mounted) {
+                                  setState(() => _submitting = false);
+                                }
                               }
                             },
                     ),

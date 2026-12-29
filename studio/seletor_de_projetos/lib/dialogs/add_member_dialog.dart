@@ -23,6 +23,7 @@ class _AddMemberDialogState extends ConsumerState<AddMemberDialog>
     with SingleTickerProviderStateMixin {
   List<AvailableUserShort> _shown = [];
   AvailableUserShort? _sel;
+  bool _submitting = false;
   final _searchCtl = TextEditingController();
   late AnimationController _animController;
   late Animation<double> _scaleAnimation;
@@ -142,6 +143,7 @@ class _AddMemberDialogState extends ConsumerState<AddMemberDialog>
                         _shown.isEmpty &&
                         users.isNotEmpty) {
                       WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (!mounted) return;
                         setState(() => _shown = users);
                       });
                     }
@@ -175,14 +177,32 @@ class _AddMemberDialogState extends ConsumerState<AddMemberDialog>
                     ),
                     const SizedBox(width: 8),
                     _PrimaryButton(
-                      label: 'Adicionar',
+                      label: _submitting ? 'Adicionando...' : 'Adicionar',
                       icon: Icons.check_rounded,
-                      enabled: _sel != null,
-                      onPressed: _sel == null
+                      enabled: _sel != null && !_submitting,
+                      onPressed: _sel == null || _submitting
                           ? null
                           : () async {
-                              await widget.onAdd(_sel!.userId, 'member');
-                              if (context.mounted) Navigator.pop(context);
+                              setState(() => _submitting = true);
+                              try {
+                                await widget.onAdd(_sel!.userId, 'member');
+                                if (!mounted) return;
+                                Navigator.of(this.context).pop();
+                              } catch (e) {
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(this.context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Erro ao adicionar membro: ${e.toString().replaceFirst('Exception: ', '')}',
+                                    ),
+                                    backgroundColor: SupabaseColors.error,
+                                  ),
+                                );
+                              } finally {
+                                if (mounted) {
+                                  setState(() => _submitting = false);
+                                }
+                              }
                             },
                     ),
                   ],

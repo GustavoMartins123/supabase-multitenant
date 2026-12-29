@@ -48,6 +48,7 @@ class ProjectSettingsDialog extends ConsumerStatefulWidget {
     required this.automaticKeyRotationLeadDays,
     required this.displayName,
     this.automaticKeyRotationLastError,
+    this.opaqueGatewayReady,
   });
 
   final String ref;
@@ -56,6 +57,7 @@ class ProjectSettingsDialog extends ConsumerStatefulWidget {
   final bool automaticKeyRotationBlocked;
   final String? automaticKeyRotationLastError;
   final int automaticKeyRotationLeadDays;
+  final bool? opaqueGatewayReady;
 
   @override
   ConsumerState<ProjectSettingsDialog> createState() =>
@@ -378,8 +380,22 @@ class _ProjectSettingsDialogState extends ConsumerState<ProjectSettingsDialog>
     String? myRole,
     bool projectBusy,
   ) {
+    final listedProjects = ref.watch(projectListProvider).value;
+    bool? opaqueGatewayReady;
+    if (listedProjects != null) {
+      for (final project in listedProjects) {
+        if (project['public_ref'] == widget.ref) {
+          opaqueGatewayReady = project['opaque_api_keys_status'] == 'active';
+          break;
+        }
+      }
+    }
+    opaqueGatewayReady ??= widget.opaqueGatewayReady;
     return _buildTabBody([
-      StatusSection(projectRef: widget.ref),
+      StatusSection(
+        projectRef: widget.ref,
+        opaqueGatewayReady: opaqueGatewayReady,
+      ),
       const SizedBox(height: 20),
       _buildUrlSection(projectUrl, myRole, projectBusy),
       const SizedBox(height: 20),
@@ -736,28 +752,18 @@ class _ProjectSettingsDialogState extends ConsumerState<ProjectSettingsDialog>
       builder: (ctx) => TransferProjectDialog(
         projectName: widget.ref,
         onTransfer: (newOwnerId) async {
-          try {
-            await ref
-                .read(projectRepositoryProvider)
-                .transferProject(widget.ref, newOwnerId);
+          await ref
+              .read(projectRepositoryProvider)
+              .transferProject(widget.ref, newOwnerId);
 
-            ref.invalidate(projectMembersProvider(widget.ref));
-            ref.invalidate(availableUsersProvider(widget.ref));
+          ref.invalidate(projectMembersProvider(widget.ref));
+          ref.invalidate(availableUsersProvider(widget.ref));
 
-            if (mounted) {
-              _showSnack(
-                'Projeto "${widget.ref}" transferido com sucesso!',
-                SupabaseColors.success,
-              );
-            }
-          } catch (e) {
-            final msg = e.toString().replaceFirst('Exception: ', '');
-            if (mounted) {
-              _showSnack(
-                'Erro ao transferir projeto: $msg',
-                SupabaseColors.error,
-              );
-            }
+          if (mounted) {
+            _showSnack(
+              'Projeto "${widget.ref}" transferido com sucesso!',
+              SupabaseColors.success,
+            );
           }
         },
         loadAvailableUsers: (projectName) async {

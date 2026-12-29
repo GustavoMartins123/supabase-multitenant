@@ -1,18 +1,30 @@
-// ignore_for_file: deprecated_member_use, avoid_web_libraries_in_flutter
 import 'dart:async';
 import 'dart:convert';
-import 'dart:html' as html;
+import 'dart:js_interop';
 import 'dart:typed_data';
 
+import 'package:web/web.dart' as web;
+
 Future<String?> pickMailerHtml() async {
-  final picker = html.FileUploadInputElement()..accept = '.html,.htm,text/html';
-  final selection = Completer<html.File?>();
-  final change = picker.onChange.listen((_) {
-    if (!selection.isCompleted) selection.complete(picker.files?.firstOrNull);
-  });
-  final cancel = picker.on['cancel'].listen((_) {
+  final picker = web.HTMLInputElement()
+    ..type = 'file'
+    ..accept = '.html,.htm,text/html';
+  final selection = Completer<web.File?>();
+  late final JSFunction onChange;
+  late final JSFunction onCancel;
+  onChange = ((web.Event _) {
+    if (!selection.isCompleted) {
+      final files = picker.files;
+      selection.complete(
+        files != null && files.length > 0 ? files.item(0) : null,
+      );
+    }
+  }).toJS;
+  onCancel = ((web.Event _) {
     if (!selection.isCompleted) selection.complete(null);
-  });
+  }).toJS;
+  picker.addEventListener('change', onChange);
+  picker.addEventListener('cancel', onCancel);
   picker.click();
   try {
     final file = await selection.future;
@@ -20,15 +32,11 @@ Future<String?> pickMailerHtml() async {
     if (file.size == 0 || file.size > 1024 * 1024) {
       throw const FormatException('O HTML deve conter entre 1 byte e 1 MB.');
     }
-    final reader = html.FileReader()..readAsArrayBuffer(file);
-    await reader.onLoadEnd.first;
-    if (reader.error != null) {
-      throw const FormatException('Não foi possível ler o arquivo.');
-    }
-    return utf8.decode(reader.result as Uint8List, allowMalformed: false);
+    final buffer = (await file.arrayBuffer().toDart).toDart;
+    return utf8.decode(Uint8List.view(buffer), allowMalformed: false);
   } finally {
-    await change.cancel();
-    await cancel.cancel();
+    picker.removeEventListener('change', onChange);
+    picker.removeEventListener('cancel', onCancel);
     picker.remove();
   }
 }

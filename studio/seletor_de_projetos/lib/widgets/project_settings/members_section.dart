@@ -30,10 +30,11 @@ class MembersSection extends ConsumerWidget {
             )
             .role ??
         'member';
+    final canManage = myRole == 'admin' || Session().isSysAdmin;
 
     return SectionWidget(
       title: 'MEMBROS',
-      trailing: myRole == 'admin'
+      trailing: canManage
           ? SecondaryButton(
               label: 'Adicionar',
               icon: Icons.person_add_rounded,
@@ -76,7 +77,7 @@ class MembersSection extends ConsumerWidget {
             children: members
                 .map(
                   (member) =>
-                      _buildMemberItem(context, ref, member, myRole, myId),
+                      _buildMemberItem(context, ref, member, canManage, myId),
                 )
                 .toList(),
           );
@@ -89,11 +90,11 @@ class MembersSection extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     ProjectMember member,
-    String myRole,
+    bool canManage,
     String myId,
   ) {
     final isMe = member.userId == myId;
-    final canRemove = myRole == 'admin' && member.role != 'admin' && !isMe;
+    final canRemove = canManage && member.role != 'admin' && !isMe;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -227,29 +228,18 @@ class MembersSection extends ConsumerWidget {
       builder: (_) => AddMemberDialog(
         projectRef: projectRef,
         onAdd: (userId, role) async {
-          try {
-            await ref
-                .read(projectRepositoryProvider)
-                .addMember(projectRef, userId, role);
-            ref.invalidate(projectMembersProvider(projectRef));
-            ref.invalidate(availableUsersProvider(projectRef));
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Membro adicionado!'),
-                  backgroundColor: SupabaseColors.success,
-                ),
-              );
-            }
-          } catch (e) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Erro: $e'),
-                  backgroundColor: SupabaseColors.error,
-                ),
-              );
-            }
+          await ref
+              .read(projectRepositoryProvider)
+              .addMember(projectRef, userId, role);
+          ref.invalidate(projectMembersProvider(projectRef));
+          ref.invalidate(availableUsersProvider(projectRef));
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Membro adicionado!'),
+                backgroundColor: SupabaseColors.success,
+              ),
+            );
           }
         },
       ),

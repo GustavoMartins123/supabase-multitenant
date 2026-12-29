@@ -74,6 +74,7 @@ class _ProjectCardState extends ConsumerState<ProjectCard>
         automaticKeyRotationBlocked: widget.automaticKeyRotationBlocked,
         automaticKeyRotationLastError: widget.automaticKeyRotationLastError,
         automaticKeyRotationLeadDays: widget.automaticKeyRotationLeadDays,
+        opaqueGatewayReady: widget.opaqueApiKeysStatus == 'active',
       ),
     );
 
@@ -106,11 +107,12 @@ class _ProjectCardState extends ConsumerState<ProjectCard>
     ref.invalidate(restorePointsProvider(widget.refKey));
   }
 
-  String get _projectUrl {
-    if (widget.serverDomain == null || widget.serverDomain!.isEmpty) {
-      throw StateError('URL do servidor indisponivel');
+  String? get _projectUrl {
+    final domain = widget.serverDomain;
+    if (domain == null || domain.isEmpty) {
+      return null;
     }
-    return '${widget.serverDomain}/${widget.refKey}';
+    return '$domain/${widget.refKey}';
   }
 
   (String, Color, IconData) get _opaqueKeySummary =>
@@ -160,6 +162,7 @@ class _ProjectCardState extends ConsumerState<ProjectCard>
     final statusLoading =
         statusAsync != null && statusAsync.isLoading && !statusAsync.hasValue;
     final tags = collaborationAsync.value?.assignedTags ?? [];
+    final projectUrl = _projectUrl;
 
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
@@ -256,7 +259,7 @@ class _ProjectCardState extends ConsumerState<ProjectCard>
                             children: [
                               Expanded(
                                 child: Text(
-                                  _projectUrl,
+                                  projectUrl ?? 'URL do servidor indisponível',
                                   style: const TextStyle(
                                     fontSize: 13,
                                     color: SupabaseColors.textMuted,
@@ -268,18 +271,24 @@ class _ProjectCardState extends ConsumerState<ProjectCard>
                               const SizedBox(width: 4),
                               IconBtn(
                                 icon: Icons.link_rounded,
-                                tooltip: 'Copiar URL',
-                                onPressed: () {
-                                  Clipboard.setData(
-                                    ClipboardData(text: _projectUrl),
-                                  );
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('URL copiada!'),
-                                      backgroundColor: SupabaseColors.success,
-                                    ),
-                                  );
-                                },
+                                tooltip: projectUrl == null
+                                    ? 'URL indisponível'
+                                    : 'Copiar URL',
+                                onPressed: projectUrl == null
+                                    ? null
+                                    : () {
+                                        Clipboard.setData(
+                                          ClipboardData(text: projectUrl),
+                                        );
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          const SnackBar(
+                                            content: Text('URL copiada!'),
+                                            backgroundColor:
+                                                SupabaseColors.success,
+                                          ),
+                                        );
+                                      },
                               ),
                             ],
                           ),

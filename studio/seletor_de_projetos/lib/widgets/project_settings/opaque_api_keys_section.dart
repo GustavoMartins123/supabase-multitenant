@@ -472,47 +472,11 @@ class _OpaqueApiKeysSectionState extends ConsumerState<OpaqueApiKeysSection> {
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        backgroundColor: SupabaseColors.bg200,
-        title: const Text('Copie a API key agora'),
-        content: SizedBox(
-          width: 560,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'O valor completo nao sera armazenado nem mostrado novamente.',
-                style: TextStyle(color: SupabaseColors.warning),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                issued.expiresAt == null
-                    ? 'Lifetime da credencial: Não expira'
-                    : 'Lifetime da credencial: expira em '
-                        '${_date(issued.expiresAt!)}',
-                style: const TextStyle(
-                  color: SupabaseColors.textMuted,
-                  fontSize: 11,
-                ),
-              ),
-              const SizedBox(height: 12),
-              SelectableText(
-                issued.apiKey,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: issued.apiKey));
-              if (context.mounted) Navigator.pop(context);
-            },
-            child: const Text('Copiar e fechar'),
-          ),
-        ],
+      builder: (context) => IssuedOpaqueApiKeyDialog(
+        issued: issued,
+        formattedExpiration: issued.expiresAt == null
+            ? 'Lifetime da credencial: Não expira'
+            : 'Lifetime da credencial: expira em ${_date(issued.expiresAt!)}',
       ),
     );
   }
@@ -922,4 +886,91 @@ class _OpaqueApiKeysSectionState extends ConsumerState<OpaqueApiKeysSection> {
     border: Border.all(color: SupabaseColors.border),
     borderRadius: BorderRadius.circular(6),
   );
+}
+
+class IssuedOpaqueApiKeyDialog extends StatefulWidget {
+  const IssuedOpaqueApiKeyDialog({
+    super.key,
+    required this.issued,
+    required this.formattedExpiration,
+  });
+
+  final IssuedOpaqueApiKey issued;
+  final String formattedExpiration;
+
+  @override
+  State<IssuedOpaqueApiKeyDialog> createState() =>
+      _IssuedOpaqueApiKeyDialogState();
+}
+
+class _IssuedOpaqueApiKeyDialogState extends State<IssuedOpaqueApiKeyDialog> {
+  String? _clipboardError;
+
+  Future<void> _copyAndClose() async {
+    try {
+      await Clipboard.setData(ClipboardData(text: widget.issued.apiKey));
+      if (!mounted) return;
+      Navigator.pop(context);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _clipboardError = opaqueApiKeyErrorMessage(error));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const ValueKey('issued-opaque-api-key-dialog'),
+      backgroundColor: SupabaseColors.bg200,
+      title: const Text('Copie a API key agora'),
+      content: SizedBox(
+        width: 560,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'O valor completo nao sera armazenado nem mostrado novamente.',
+              style: TextStyle(color: SupabaseColors.warning),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              widget.formattedExpiration,
+              style: const TextStyle(
+                color: SupabaseColors.textMuted,
+                fontSize: 11,
+              ),
+            ),
+            const SizedBox(height: 12),
+            SelectableText(
+              widget.issued.apiKey,
+              key: const ValueKey('issued-opaque-api-key-plaintext'),
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+            ),
+            if (_clipboardError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Não foi possível copiar automaticamente: $_clipboardError. '
+                'Selecione e copie o valor acima antes de fechar.',
+                style: const TextStyle(
+                  color: SupabaseColors.error,
+                  fontSize: 11,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _copyAndClose,
+          child: const Text('Copiar e fechar'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Fechar'),
+        ),
+      ],
+    );
+  }
 }

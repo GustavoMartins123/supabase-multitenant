@@ -6,7 +6,7 @@ import '../../data/project_repository.dart';
 import '../../supabase_colors.dart';
 import 'mailer_preview_panel.dart';
 import 'mailer_file_picker_stub.dart'
-    if (dart.library.html) 'mailer_file_picker_web.dart';
+    if (dart.library.js_interop) 'mailer_file_picker_web.dart';
 
 const _labels = {
   'confirmation': 'Confirmação de cadastro',
@@ -291,82 +291,22 @@ class _MailerTemplatesState extends ConsumerState<MailerTemplatesSection> {
   Future<void> _publish() async {
     final current = Map<String, dynamic>.from(_current);
     final kind = _kind;
-    final password = TextEditingController();
-    String? token;
-    try {
-      token = await showDialog<String>(
-          context: context,
-          barrierDismissible: false,
-          builder: (dialogContext) =>
-              StatefulBuilder(builder: (context, update) {
-                bool sending = _confirming;
-                return AlertDialog(
-                  title: const Text('Publicar template de e-mail'),
-                  content: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text(
-                        'Confirme sua senha para publicar o rascunho de ${_labels[kind]}. Os próximos envios usarão esta versão.'),
-                    const SizedBox(height: 12),
-                    TextField(
-                        controller: password,
-                        obscureText: true,
-                        enabled: !sending,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        decoration: const InputDecoration(
-                            labelText: 'Sua senha atual')),
-                    if (_confirmationError != null) Text(_confirmationError!),
-                  ]),
-                  actions: [
-                    TextButton(
-                        onPressed:
-                            sending ? null : () => Navigator.pop(dialogContext),
-                        child: const Text('Cancelar')),
-                    FilledButton(
-                        onPressed: sending
-                            ? null
-                            : () async {
-                                update(() {
-                                  _confirming = true;
-                                  _confirmationError = null;
-                                });
-                                try {
-                                  final result = await ref
-                                      .read(projectRepositoryProvider)
-                                      .confirmMailerPublication(
-                                          widget.projectRef,
-                                          kind,
-                                          current['version'] as int,
-                                          current['draft_digest'] as String,
-                                          password.text);
-                                  if (dialogContext.mounted) {
-                                    Navigator.pop(dialogContext, result);
-                                  }
-                                } catch (e) {
-                                  if (dialogContext.mounted) {
-                                    update(() =>
-                                        _confirmationError = e.toString());
-                                  }
-                                } finally {
-                                  if (dialogContext.mounted) {
-                                    update(() => _confirming = false);
-                                  } else {
-                                    _confirming = false;
-                                  }
-                                }
-                              },
-                        child: Text(sending
-                            ? 'Confirmando...'
-                            : 'Confirmar publicação')),
-                  ],
-                );
-              }));
-    } finally {
-      password.clear();
-      // Let the dialog finish its closing animation before disposing its field.
-      Future<void>.delayed(const Duration(milliseconds: 300), password.dispose);
-      _confirming = false;
-      _confirmationError = null;
-    }
+    final token = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _MailerPublicationStepUpDialog(
+        kindLabel: _labels[kind]!,
+        onConfirm: (password) => ref
+            .read(projectRepositoryProvider)
+            .confirmMailerPublication(
+              widget.projectRef,
+              kind,
+              current['version'] as int,
+              current['draft_digest'] as String,
+              password,
+            ),
+      ),
+    );
     if (token == null || !mounted) return;
     setState(() {
       _busy = true;
@@ -400,9 +340,6 @@ class _MailerTemplatesState extends ConsumerState<MailerTemplatesSection> {
       if (mounted) setState(() => _busy = false);
     }
   }
-
-  bool _confirming = false;
-  String? _confirmationError;
 
   Future<void> _history() async {
     setState(() {
@@ -604,5 +541,89 @@ class _MailerTemplatesState extends ConsumerState<MailerTemplatesSection> {
         Padding(
             padding: const EdgeInsets.only(top: 12), child: Text(_message!)),
     ]);
+  }
+}
+
+class _MailerPublicationStepUpDialog extends StatefulWidget {
+  const _MailerPublicationStepUpDialog({
+    required this.kindLabel,
+    required this.onConfirm,
+  });
+
+  final String kindLabel;
+  final Future<String> Function(String password) onConfirm;
+
+  @override
+  State<_MailerPublicationStepUpDialog> createState() =>
+      _MailerPublicationStepUpDialogState();
+}
+
+class _MailerPublicationStepUpDialogState
+    extends State<_MailerPublicationStepUpDialog> {
+  final _password = TextEditingController();
+  bool _confirming = false;
+  String? _confirmationError;
+
+  @override
+  void dispose() {
+    _password.clear();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    setState(() {
+      _confirming = true;
+      _confirmationError = null;
+    });
+    try {
+      final token = await widget.onConfirm(_password.text);
+      _password.clear();
+      if (mounted) Navigator.pop(context, token);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _confirmationError = e.toString());
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _confirming = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Publicar template de e-mail'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Confirme sua senha para publicar o rascunho de '
+            '${widget.kindLabel}. Os próximos envios usarão esta versão.',
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _password,
+            obscureText: true,
+            enabled: !_confirming,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: const InputDecoration(labelText: 'Sua senha atual'),
+          ),
+          if (_confirmationError != null) Text(_confirmationError!),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _confirming ? null : () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: _confirming ? null : _submit,
+          child: Text(_confirming ? 'Confirmando...' : 'Confirmar publicação'),
+        ),
+      ],
+    );
   }
 }

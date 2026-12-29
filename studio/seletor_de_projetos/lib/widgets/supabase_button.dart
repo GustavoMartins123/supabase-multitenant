@@ -31,7 +31,7 @@ class SupabaseButton extends StatelessWidget {
 
 class IconBtn extends StatelessWidget {
   final IconData icon;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final String tooltip;
   final Color? color;
 
@@ -45,6 +45,9 @@ class IconBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final effectiveColor = onPressed == null
+        ? SupabaseColors.textMuted
+        : (color ?? SupabaseColors.textSecondary);
     return Tooltip(
       message: tooltip,
       child: Material(
@@ -58,7 +61,7 @@ class IconBtn extends StatelessWidget {
             child: Icon(
               icon,
               size: 18,
-              color: color ?? SupabaseColors.textSecondary,
+              color: effectiveColor,
             ),
           ),
         ),

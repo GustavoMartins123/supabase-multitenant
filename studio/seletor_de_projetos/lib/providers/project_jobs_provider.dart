@@ -10,6 +10,16 @@ import '../models/job.dart';
 import '../services/project_service.dart';
 import '../session.dart';
 
+final jobWatchBackoffProvider = Provider<Duration Function(int attempt)>(
+  (_) => defaultJobWatchBackoff,
+);
+
+Duration defaultJobWatchBackoff(int attempt) {
+  final shift = attempt < 0 ? 0 : (attempt > 5 ? 5 : attempt);
+  final seconds = 1 << shift;
+  return Duration(seconds: seconds > 30 ? 30 : seconds);
+}
+
 final projectJobsProvider =
     AsyncNotifierProvider<ProjectJobsNotifier, List<Job>>(
   ProjectJobsNotifier.new,
@@ -25,11 +35,17 @@ final activeProjectJobProvider = Provider.family<Job?, String>((ref, project) {
 class ProjectJobsNotifier extends AsyncNotifier<List<Job>> {
   RequestCancellation? _request;
   AppLifecycleListener? _lifecycle;
+  Timer? _retryTimer;
+  Completer<void>? _retryWait;
+  Completer<void>? _refreshWait;
   bool _disposed = false;
   bool _watching = false;
   bool _initializing = true;
   bool _visible = false;
   bool _failed = false;
+  bool _forceImmediateWatch = false;
+  bool _retryOnStart = false;
+  int _retryAttempt = 0;
   String? _cursor;
   final Map<String, Job> _trackedJobs = {};
   final Map<String, _JobWaiter> _waiters = {};
@@ -38,8 +54,10 @@ class ProjectJobsNotifier extends AsyncNotifier<List<Job>> {
   Future<List<Job>> build() async {
     ref.onDispose(() {
       _disposed = true;
+      _cancelRetry();
       _request?.cancel();
       _lifecycle?.dispose();
+      _completeRefreshWait();
       _failWaiters(const ApiException(ApiFailureKind.cancelled,
           'Acompanhamento de jobs encerrado'), StackTrace.current);
     });
@@ -49,19 +67,32 @@ class ProjectJobsNotifier extends AsyncNotifier<List<Job>> {
       _visible = _isVisible(state);
       if (_visible && !wasVisible && !_failed) {
         _startWatching();
+      } else if (!_visible && wasVisible && !_forceImmediateWatch) {
+        _cancelRetry();
       }
     });
     _request = RequestCancellation();
     final JobSnapshot snapshot;
     try {
       snapshot = await ref.watch(jobRepositoryProvider).watch(cancellation: _request);
-    } catch (_) {
-      _failed = true;
+    } catch (error, stack) {
+      if (_isPermanentWatchError(error)) {
+        _failed = true;
+        _forceImmediateWatch = false;
+        _completeRefreshWait(error, stack);
+      } else {
+        _retryOnStart = true;
+        Timer.run(_startWatching);
+      }
       rethrow;
     } finally {
       _initializing = false;
     }
+    if (_disposed) {
+      return const <Job>[];
+    }
     _cursor = snapshot.cursor;
+    _retryAttempt = 0;
     final jobs = _accept(snapshot.jobs);
     Timer.run(_startWatching);
     return jobs;
@@ -70,39 +101,118 @@ class ProjectJobsNotifier extends AsyncNotifier<List<Job>> {
   static bool _isVisible(AppLifecycleState? state) =>
       state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
 
+  static bool _isPermanentWatchError(Object error) {
+    if (error is ApiException) {
+      return error.kind == ApiFailureKind.unauthorized ||
+          error.kind == ApiFailureKind.forbidden ||
+          error.kind == ApiFailureKind.cancelled;
+    }
+    return false;
+  }
+
+  void _cancelRetry() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    final wait = _retryWait;
+    _retryWait = null;
+    if (wait != null && !wait.isCompleted) {
+      wait.complete();
+    }
+  }
+
+  Future<void> _waitForRetry(Duration delay) {
+    _cancelRetry();
+    final wait = Completer<void>();
+    _retryWait = wait;
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      if (identical(_retryWait, wait)) _retryWait = null;
+      if (!wait.isCompleted) wait.complete();
+    });
+    return wait.future;
+  }
+
+  void _completeRefreshWait([Object? error, StackTrace? stack]) {
+    final wait = _refreshWait;
+    _refreshWait = null;
+    if (wait == null || wait.isCompleted) return;
+    if (error != null) {
+      wait.completeError(error, stack ?? StackTrace.current);
+    } else {
+      wait.complete();
+    }
+  }
+
   Set<String> get _watchedIds => {
     ..._trackedJobs.keys, ..._waiters.keys,
     for (final job in state.value ?? const <Job>[]) job.id,
   };
 
   void _startWatching() {
-    if (_initializing || _watching || _disposed || !_visible || _failed) return;
+    if (_initializing || _watching || _disposed || _failed) return;
+    if (!_visible && !_forceImmediateWatch) return;
     unawaited(_watch());
   }
 
   Future<void> _watch() async {
     _watching = true;
     try {
-      while (!_disposed && _visible && !_failed) {
+      while (!_disposed && !_failed && (_visible || _forceImmediateWatch)) {
+        if (_retryOnStart && !_forceImmediateWatch) {
+          _retryOnStart = false;
+          final delay = ref.read(jobWatchBackoffProvider)(_retryAttempt);
+          _retryAttempt++;
+          await _waitForRetry(delay);
+          if (_disposed || _failed || (!_visible && !_forceImmediateWatch)) {
+            continue;
+          }
+        }
+        _retryOnStart = false;
+        final isForcedRefresh = _forceImmediateWatch;
         final request = _request = RequestCancellation();
         try {
           final snapshot = await ref.read(jobRepositoryProvider).watch(
             cursor: _cursor, watchedIds: _watchedIds, cancellation: request);
           if (_disposed || request.isCancelled) continue;
           _cursor = snapshot.cursor;
+          _retryAttempt = 0;
+          _forceImmediateWatch = false;
           state = AsyncData(_accept(snapshot.jobs));
+          if (isForcedRefresh) {
+            _completeRefreshWait();
+          }
         } catch (error, stack) {
+          if (_disposed) break;
           if (error is ApiException && error.kind == ApiFailureKind.cancelled &&
               request.isCancelled) {
             continue;
           }
-          _failed = true;
-          if (!_disposed) state = AsyncError(error, stack);
-          _failWaiters(error, stack);
+          if (_isPermanentWatchError(error)) {
+            _failed = true;
+            _forceImmediateWatch = false;
+            state = AsyncError(error, stack);
+            _failWaiters(error, stack);
+            _completeRefreshWait(error, stack);
+            break;
+          }
+          _forceImmediateWatch = false;
+          if (!state.hasValue) {
+            state = AsyncError(error, stack);
+          }
+          if (isForcedRefresh) {
+            _completeRefreshWait(error, stack);
+          }
+          if (!_visible) break;
+          final delay = ref.read(jobWatchBackoffProvider)(_retryAttempt);
+          _retryAttempt++;
+          await _waitForRetry(delay);
         }
       }
     } finally {
       _watching = false;
+      if (!_disposed && !_failed && _forceImmediateWatch && !_initializing) {
+        _startWatching();
+      }
     }
   }
 
@@ -110,8 +220,14 @@ class ProjectJobsNotifier extends AsyncNotifier<List<Job>> {
     if (_disposed) return;
     _failed = false;
     _cursor = null;
+    _retryAttempt = 0;
+    _retryOnStart = false;
+    _forceImmediateWatch = true;
+    _cancelRetry();
+    final refreshWait = _refreshWait ??= Completer<void>();
     if (!_initializing) _request?.cancel();
     _startWatching();
+    await refreshWait.future;
   }
 
   void track(Job job, {String? project, String? action, String? createdBy}) {
@@ -125,6 +241,9 @@ class ProjectJobsNotifier extends AsyncNotifier<List<Job>> {
         ? tracked : mergeJobSnapshots(previous, tracked);
     state = AsyncData(_merge(state.value ?? const []));
     _cursor = null;
+    _retryAttempt = 0;
+    _retryOnStart = false;
+    _cancelRetry();
     if (!_initializing) _request?.cancel();
     _startWatching();
   }

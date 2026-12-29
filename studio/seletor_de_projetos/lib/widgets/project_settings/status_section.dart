@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers/project_settings_provider.dart';
 import '../../providers/project_jobs_provider.dart';
+import '../../providers/opaque_api_keys_provider.dart';
 import '../../data/project_repository.dart';
 import '../../models/job.dart';
 import '../../supabase_colors.dart';
@@ -14,7 +15,13 @@ import '../../models/project_member.dart';
 
 class StatusSection extends ConsumerStatefulWidget {
   final String projectRef;
-  const StatusSection({super.key, required this.projectRef});
+  final bool? opaqueGatewayReady;
+
+  const StatusSection({
+    super.key,
+    required this.projectRef,
+    this.opaqueGatewayReady,
+  });
 
   @override
   ConsumerState<StatusSection> createState() => _StatusSectionState();
@@ -22,6 +29,9 @@ class StatusSection extends ConsumerStatefulWidget {
 
 class _StatusSectionState extends ConsumerState<StatusSection> {
   bool _busy = false;
+  bool? _verifiedOpaqueGatewayReady;
+  bool _verificationFailed = false;
+  bool _verifyingGateway = false;
 
   @override
   void initState() {
@@ -43,12 +53,44 @@ class _StatusSectionState extends ConsumerState<StatusSection> {
     }
   }
 
+  static bool _migrationReady(Map<String, dynamic> migration) {
+    final status = migration['status'];
+    if (migration.containsKey('gateway_ready_at')) {
+      final readyAt = migration['gateway_ready_at'];
+      return status == 'active' &&
+          readyAt != null &&
+          readyAt.toString().isNotEmpty;
+    }
+    return status == 'active';
+  }
+
+  bool? _isOpaqueGatewayReady(AsyncValue<OpaqueApiKeysState>? opaqueState) {
+    if (opaqueState != null) {
+      if (opaqueState.isLoading) return null;
+      if (opaqueState.hasError) return false;
+      return _migrationReady(opaqueState.requireValue.migration);
+    }
+    if (_verifiedOpaqueGatewayReady != null) {
+      return _verifiedOpaqueGatewayReady;
+    }
+    return widget.opaqueGatewayReady;
+  }
+
+  static const _legacyRecreateMessage =
+      'Recriação completa bloqueada: este projeto legado exige o cutover '
+      'coordenado do gateway opaco na aba Chaves antes de recriar todos os '
+      'serviços.';
+
+  static const _unverifiedRecreateMessage =
+      'Recriação completa bloqueada: não foi possível verificar o cutover do '
+      'gateway opaco.';
+
   @override
   Widget build(BuildContext context) {
     final statusAsync = ref.watch(projectStatusProvider(widget.projectRef));
     final membersAsync = ref.watch(projectMembersProvider(widget.projectRef));
     final activeJob = ref.watch(activeProjectJobProvider(widget.projectRef));
-    final busy = _busy || activeJob != null;
+    final busy = _busy || _verifyingGateway || activeJob != null;
 
     final myId = Session().myId;
     final myRole = membersAsync.value
@@ -59,6 +101,13 @@ class _StatusSectionState extends ConsumerState<StatusSection> {
             .role ??
         'member';
     final canManageProject = myRole == 'admin' || Session().isSysAdmin;
+    final opaqueProvider = opaqueApiKeysProvider(widget.projectRef);
+    final opaqueState = canManageProject && ref.exists(opaqueProvider)
+        ? ref.watch(opaqueProvider)
+        : null;
+    final opaqueGatewayReady = _isOpaqueGatewayReady(opaqueState);
+    final gatewayCheckError =
+        opaqueState?.hasError == true || _verificationFailed;
 
     return SectionWidget(
       title: 'STATUS',
@@ -173,12 +222,26 @@ class _StatusSectionState extends ConsumerState<StatusSection> {
                         icon: Icons.refresh_rounded,
                         label: 'Recreate',
                         color: SupabaseColors.warning,
-                        onPressed: busy ? null : () => _doRecreate(),
+                        onPressed: busy || opaqueGatewayReady == false
+                            ? null
+                            : () => _doRecreate(),
                         busy: busy,
                       ),
                     ),
                   ],
                 ),
+                if (opaqueGatewayReady == false) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    gatewayCheckError
+                        ? _unverifiedRecreateMessage
+                        : _legacyRecreateMessage,
+                    style: const TextStyle(
+                      color: SupabaseColors.warning,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
               ],
             ],
           );
@@ -295,7 +358,74 @@ class _StatusSectionState extends ConsumerState<StatusSection> {
     }
   }
 
+  Future<bool> _ensureOpaqueGatewayReady() async {
+    final opaqueProvider = opaqueApiKeysProvider(widget.projectRef);
+    final opaqueState =
+        ref.exists(opaqueProvider) ? ref.read(opaqueProvider) : null;
+    final known = _isOpaqueGatewayReady(opaqueState);
+    if (known != null) {
+      if (!known && mounted) {
+        final hasError = opaqueState?.hasError == true || _verificationFailed;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              hasError ? _unverifiedRecreateMessage : _legacyRecreateMessage,
+            ),
+            backgroundColor: SupabaseColors.warning,
+          ),
+        );
+      }
+      return known;
+    }
+
+    if (mounted) {
+      setState(() {
+        _verifyingGateway = true;
+        _verificationFailed = false;
+      });
+    }
+    try {
+      final migration = await ref
+          .read(projectRepositoryProvider)
+          .fetchOpaqueApiKeyMigration(widget.projectRef);
+      final ready = _migrationReady(migration);
+      if (mounted) {
+        setState(() {
+          _verifiedOpaqueGatewayReady = ready;
+          _verificationFailed = false;
+        });
+      }
+      if (!ready && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(_legacyRecreateMessage),
+            backgroundColor: SupabaseColors.warning,
+          ),
+        );
+      }
+      return ready;
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _verifiedOpaqueGatewayReady = false;
+          _verificationFailed = true;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(_unverifiedRecreateMessage),
+            backgroundColor: SupabaseColors.warning,
+          ),
+        );
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _verifyingGateway = false);
+    }
+  }
+
   void _doRecreate() async {
+    if (!await _ensureOpaqueGatewayReady() || !mounted) return;
+
     final confirm = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -337,6 +467,8 @@ class _StatusSectionState extends ConsumerState<StatusSection> {
     );
 
     if (confirm != true || !mounted) return;
+
+    if (!await _ensureOpaqueGatewayReady() || !mounted) return;
 
     final tracker = Session();
     if (tracker.isBusy(widget.projectRef)) return;

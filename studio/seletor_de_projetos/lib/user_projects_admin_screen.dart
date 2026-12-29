@@ -1,4 +1,4 @@
-import 'package:collection/collection.dart';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -34,6 +34,8 @@ class _UserProjectsAdminScreenState
     extends ConsumerState<UserProjectsAdminScreen>
     with SingleTickerProviderStateMixin {
   List<ProjectInfo> _projects = [];
+  final Map<String, ProjectDockerStatus> _liveStatuses = {};
+  int _loadGeneration = 0;
   bool _loading = true;
   String? _loadError;
   String? _serverDomain;
@@ -68,10 +70,6 @@ class _UserProjectsAdminScreenState
 
   void _onBusyChanged() {
     if (!mounted) return;
-
-    if (!_projects.any((p) => _session.isBusy(p.publicRef))) {
-      _fetchProjects();
-    }
     _safeSetState(() {});
   }
 
@@ -82,9 +80,13 @@ class _UserProjectsAdminScreenState
   Future<void> _fetchConfig() async {
     try {
       final data = await ref.read(projectRepositoryProvider).fetchConfig();
-      _safeSetState(() => _serverDomain = data['server_domain']?.toString());
-    } catch (error) {
-      _safeSetState(() => _loadError = error.toString());
+      final domain = data['server_domain'];
+      _safeSetState(
+        () => _serverDomain =
+            domain is String && domain.isNotEmpty ? domain : null,
+      );
+    } catch (_) {
+      _safeSetState(() => _serverDomain = null);
     }
   }
 
@@ -106,18 +108,14 @@ class _UserProjectsAdminScreenState
   }
 
   Future<void> _transferProject(String projectName, String newOwnerId) async {
-    try {
-      await ref
-          .read(projectRepositoryProvider)
-          .transferProject(projectName, newOwnerId);
-      _showSnack(
-        'Projeto "$projectName" transferido!',
-        SupabaseColors.success,
-      );
-      await _fetchProjects();
-    } catch (e) {
-      _showSnack('Erro ao transferir projeto: $e', SupabaseColors.error);
-    }
+    await ref
+        .read(projectRepositoryProvider)
+        .transferProject(projectName, newOwnerId);
+    _showSnack(
+      'Projeto "$projectName" transferido!',
+      SupabaseColors.success,
+    );
+    await _fetchProjects();
   }
 
   void _showTransferDialog(String projectName) {
@@ -132,6 +130,7 @@ class _UserProjectsAdminScreenState
   }
 
   Future<void> _fetchProjects() async {
+    final generation = ++_loadGeneration;
     _safeSetState(() {
       _loading = true;
       _loadError = null;
@@ -140,14 +139,46 @@ class _UserProjectsAdminScreenState
       final projects = await ref
           .read(projectRepositoryProvider)
           .fetchAdminProjectsInfo(widget.userIdHash);
+      if (!mounted || generation != _loadGeneration) return;
+      final parsed = projects.map(ProjectInfo.fromJson).toList();
+      final validRefs = parsed.map((p) => p.publicRef).toSet();
       _safeSetState(() {
-        _projects = projects.map(ProjectInfo.fromJson).toList();
+        _projects = parsed;
+        _liveStatuses.removeWhere((ref, _) => !validRefs.contains(ref));
       });
+      unawaited(_refreshProjectStatuses(parsed, generation));
     } catch (error) {
+      if (!mounted || generation != _loadGeneration) return;
       _safeSetState(() => _loadError = error.toString());
     } finally {
-      _safeSetState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        _safeSetState(() => _loading = false);
+      }
     }
+  }
+
+  Future<void> _refreshProjectStatuses(
+    List<ProjectInfo> projects,
+    int generation,
+  ) async {
+    final repository = ref.read(projectRepositoryProvider);
+    final pending = projects.where((p) => !_session.isBusy(p.publicRef));
+    await Future.wait(
+      pending.map((project) async {
+        try {
+          final data = await repository.getFullStatus(project.publicRef);
+          if (!mounted || generation != _loadGeneration) return;
+          if (data is Map) {
+            final status = ProjectDockerStatus.fromJson(
+              Map<String, dynamic>.from(data),
+            );
+            _safeSetState(() => _liveStatuses[project.publicRef] = status);
+          }
+        } catch (_) {
+          // Keep the status returned by projects-info if a single poll fails.
+        }
+      }),
+    );
   }
 
   void _showSnack(String message, Color color) {
@@ -163,11 +194,12 @@ class _UserProjectsAdminScreenState
     );
   }
 
-  String _getProjectUrl(String projectName) {
-    if (_serverDomain == null || _serverDomain!.isEmpty) {
-      throw StateError('URL do servidor indisponivel');
+  String? _getProjectUrl(String projectName) {
+    final domain = _serverDomain;
+    if (domain == null || domain.isEmpty) {
+      return null;
     }
-    return '$_serverDomain/$projectName';
+    return '$domain/$projectName';
   }
 
   @override
@@ -356,255 +388,247 @@ class _UserProjectsAdminScreenState
     final activeJob = ref.watch(activeProjectJobProvider(project.publicRef));
     final busy = _session.isBusy(project.publicRef) || activeJob != null;
     final projectUrl = _getProjectUrl(project.publicRef);
+    final liveStatus = _liveStatuses[project.publicRef];
+    final effectiveStatus = liveStatus?.status ?? project.status;
+    final running = liveStatus?.running ?? project.runningContainers;
+    final total = liveStatus?.total ?? project.totalContainers;
+    final isRunning = effectiveStatus == 'running';
 
-    if (project.statusFuture == null && !busy) {
-      project.statusFuture = ref
-          .read(projectRepositoryProvider)
-          .getFullStatus(project.publicRef)
-          .then((data) => ProjectDockerStatus.fromJson(data));
-    }
-
-    return FutureBuilder<ProjectDockerStatus>(
-      future: project.statusFuture,
-      builder: (context, snap) {
-        final effectiveStatus = snap.data?.status ?? project.status;
-        final running = snap.data?.running ?? project.runningContainers;
-        final total = snap.data?.total ?? project.totalContainers;
-        final isRunning = effectiveStatus == 'running';
-
-        return Container(
-          margin: const EdgeInsets.only(bottom: 12),
-          decoration: BoxDecoration(
-            color: SupabaseColors.surface100,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: isRunning
-                  ? SupabaseColors.success.withValues(alpha: 0.3)
-                  : SupabaseColors.warning.withValues(alpha: 0.3),
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: SupabaseColors.surface100,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isRunning
+              ? SupabaseColors.success.withValues(alpha: 0.3)
+              : SupabaseColors.warning.withValues(alpha: 0.3),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            Row(
               children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: isRunning
-                            ? SupabaseColors.success
-                            : SupabaseColors.warning,
-                        boxShadow: [
-                          BoxShadow(
-                            color: (isRunning
-                                    ? SupabaseColors.success
-                                    : SupabaseColors.warning)
-                                .withValues(alpha: 0.5),
-                            blurRadius: 6,
-                            spreadRadius: 1,
-                          ),
-                        ],
+                Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: isRunning
+                        ? SupabaseColors.success
+                        : SupabaseColors.warning,
+                    boxShadow: [
+                      BoxShadow(
+                        color: (isRunning
+                                ? SupabaseColors.success
+                                : SupabaseColors.warning)
+                            .withValues(alpha: 0.5),
+                        blurRadius: 6,
+                        spreadRadius: 1,
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            project.displayName,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: SupabaseColors.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  projectUrl,
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontFamily: 'monospace',
-                                    color: SupabaseColors.textMuted,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              _MiniIconBtn(
-                                icon: Icons.link_rounded,
-                                tooltip: 'Copiar URL',
-                                onPressed: () {
-                                  Clipboard.setData(
-                                    ClipboardData(text: projectUrl),
-                                  );
-                                  _showSnack(
-                                    'URL copiada!',
-                                    SupabaseColors.success,
-                                  );
-                                },
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: isRunning
-                                      ? SupabaseColors.success.withValues(
-                                          alpha: 0.15,
-                                        )
-                                      : SupabaseColors.warning.withValues(
-                                          alpha: 0.15,
-                                        ),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  effectiveStatus.toUpperCase(),
-                                  style: TextStyle(
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: 0.5,
-                                    color: isRunning
-                                        ? SupabaseColors.success
-                                        : SupabaseColors.warning,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                '$running/$total containers',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: SupabaseColors.textMuted,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (busy)
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: SupabaseColors.brand.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: SupabaseColors.brand,
-                              ),
-                            ),
-                            if (activeJob?.progress != null) ...[
-                              const SizedBox(width: 8),
-                              Text(
-                                '${activeJob!.progress}%',
-                                style: const TextStyle(
-                                  color: SupabaseColors.brand,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 12),
-                const Divider(color: SupabaseColors.border, height: 1),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _buildActionButton(
-                        icon: Icons.open_in_new_rounded,
-                        label: 'Abrir',
-                        color: SupabaseColors.brand,
-                        onPressed:
-                            busy ? null : () => _openProject(project.publicRef),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        project.displayName,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: SupabaseColors.textPrimary,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: _buildActionButton(
-                        icon: Icons.play_arrow_rounded,
-                        label: 'Start',
-                        color: SupabaseColors.success,
-                        onPressed: busy
-                            ? null
-                            : () => _doAction(project.publicRef, 'start'),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              projectUrl ?? 'URL do servidor indisponível',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontFamily: 'monospace',
+                                color: SupabaseColors.textMuted,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          _MiniIconBtn(
+                            icon: Icons.link_rounded,
+                            tooltip: projectUrl == null
+                                ? 'URL indisponível'
+                                : 'Copiar URL',
+                            onPressed: projectUrl == null
+                                ? null
+                                : () {
+                                    Clipboard.setData(
+                                      ClipboardData(text: projectUrl),
+                                    );
+                                    _showSnack(
+                                      'URL copiada!',
+                                      SupabaseColors.success,
+                                    );
+                                  },
+                          ),
+                        ],
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: _buildActionButton(
-                        icon: Icons.stop_rounded,
-                        label: 'Stop',
-                        color: SupabaseColors.error,
-                        onPressed: busy
-                            ? null
-                            : () => _doAction(project.publicRef, 'stop'),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isRunning
+                                  ? SupabaseColors.success.withValues(
+                                      alpha: 0.15,
+                                    )
+                                  : SupabaseColors.warning.withValues(
+                                      alpha: 0.15,
+                                    ),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              effectiveStatus.toUpperCase(),
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0.5,
+                                color: isRunning
+                                    ? SupabaseColors.success
+                                    : SupabaseColors.warning,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '$running/$total containers',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: SupabaseColors.textMuted,
+                            ),
+                          ),
+                        ],
                       ),
+                    ],
+                  ),
+                ),
+                if (busy)
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: SupabaseColors.brand.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(6),
                     ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: _buildActionButton(
-                        icon: Icons.restart_alt_rounded,
-                        label: 'Restart',
-                        color: SupabaseColors.info,
-                        onPressed: busy
-                            ? null
-                            : () => _doAction(project.publicRef, 'restart'),
-                      ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: SupabaseColors.brand,
+                          ),
+                        ),
+                        if (activeJob?.progress != null) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            '${activeJob!.progress}%',
+                            style: const TextStyle(
+                              color: SupabaseColors.brand,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: _buildActionButton(
-                        icon: Icons.swap_horiz_rounded,
-                        label: 'Transferir',
-                        color: Colors.purple,
-                        onPressed: busy
-                            ? null
-                            : () => _showTransferDialog(project.publicRef),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: _buildActionButton(
-                        icon: Icons.delete_outline_rounded,
-                        label: 'Excluir',
-                        color: SupabaseColors.error,
-                        onPressed: busy
-                            ? null
-                            : () => _confirmAndDelete(project.publicRef),
-                      ),
-                    ),
-                  ],
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Divider(color: SupabaseColors.border, height: 1),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _buildActionButton(
+                    icon: Icons.open_in_new_rounded,
+                    label: 'Abrir',
+                    color: SupabaseColors.brand,
+                    onPressed:
+                        busy ? null : () => _openProject(project.publicRef),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _buildActionButton(
+                    icon: Icons.play_arrow_rounded,
+                    label: 'Start',
+                    color: SupabaseColors.success,
+                    onPressed: busy
+                        ? null
+                        : () => _doAction(project.publicRef, 'start'),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _buildActionButton(
+                    icon: Icons.stop_rounded,
+                    label: 'Stop',
+                    color: SupabaseColors.error,
+                    onPressed: busy
+                        ? null
+                        : () => _doAction(project.publicRef, 'stop'),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _buildActionButton(
+                    icon: Icons.restart_alt_rounded,
+                    label: 'Restart',
+                    color: SupabaseColors.info,
+                    onPressed: busy
+                        ? null
+                        : () => _doAction(project.publicRef, 'restart'),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _buildActionButton(
+                    icon: Icons.swap_horiz_rounded,
+                    label: 'Transferir',
+                    color: Colors.purple,
+                    onPressed: busy
+                        ? null
+                        : () => _showTransferDialog(project.publicRef),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _buildActionButton(
+                    icon: Icons.delete_outline_rounded,
+                    label: 'Excluir',
+                    color: SupabaseColors.error,
+                    onPressed: busy
+                        ? null
+                        : () => _confirmAndDelete(project.publicRef),
+                  ),
                 ),
               ],
             ),
-          ),
-        );
-      },
+          ],
+        ),
+      ),
     );
   }
 
@@ -661,6 +685,7 @@ class _UserProjectsAdminScreenState
     web.window.open(
       '${web.window.location.origin}/project/$ref',
       '_blank',
+      'noopener,noreferrer',
     );
   }
 
@@ -691,15 +716,12 @@ class _UserProjectsAdminScreenState
           SupabaseColors.success,
         );
       }
-
-      await _fetchProjects();
     } catch (e) {
       _showSnack(e.toString(), SupabaseColors.error);
     } finally {
-      final proj =
-          _projects.firstWhereOrNull((p) => p.publicRef == projectName);
-      if (proj != null) proj.statusFuture = null;
+      _liveStatuses.remove(projectName);
       _session.setBusy(projectName, false);
+      if (mounted) await _fetchProjects();
     }
   }
 
@@ -735,7 +757,7 @@ class _MiniIconBtn extends StatelessWidget {
 
   final IconData icon;
   final String tooltip;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {

@@ -193,6 +193,7 @@ class _ProjectListPageState extends ConsumerState<ProjectListPage>
     web.window.open(
       '${web.window.location.origin}/project/$refKey',
       '_blank',
+      'noopener,noreferrer',
     );
   }
 
@@ -243,7 +244,10 @@ class _ProjectListPageState extends ConsumerState<ProjectListPage>
       currentUserId: Session().myId,
     );
     final favorites = favoritesAsync.value ?? {};
-    final serverDomain = configAsync.value?['server_domain'] as String?;
+    final rawServerDomain = configAsync.value?['server_domain'];
+    final serverDomain = rawServerDomain is String && rawServerDomain.isNotEmpty
+        ? rawServerDomain
+        : null;
     final hasProjectCreationInFlight = (jobsAsync.value ?? const []).any(
       (job) =>
           job.createdBy == Session().myId &&

@@ -183,17 +183,31 @@ class _UserProfileDialogState extends State<UserProfileDialog> {
       ..accept = 'image/png,image/jpeg,image/webp'
       ..multiple = false;
     final completer = Completer<web.File?>();
-    input.addEventListener(
-      'change',
-      ((web.Event _) {
+    late final JSFunction onChange;
+    late final JSFunction onCancel;
+    onChange = ((web.Event _) {
+      if (!completer.isCompleted) {
         final files = input.files;
         completer.complete(
           files != null && files.length > 0 ? files.item(0) : null,
         );
-      }).toJS,
-    );
+      }
+    }).toJS;
+    onCancel = ((web.Event _) {
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    }).toJS;
+    input.addEventListener('change', onChange);
+    input.addEventListener('cancel', onCancel);
     input.click();
-    return completer.future;
+    try {
+      return await completer.future;
+    } finally {
+      input.removeEventListener('change', onChange);
+      input.removeEventListener('cancel', onCancel);
+      input.remove();
+    }
   }
 
   Future<Uint8List> _readFile(web.File file) async {
@@ -203,7 +217,7 @@ class _UserProfileDialogState extends State<UserProfileDialog> {
 
   Future<void> _uploadAvatar() async {
     final file = await _selectFile();
-    if (file == null) return;
+    if (file == null || !mounted) return;
     if (file.size > 2 * 1024 * 1024) {
       setState(() => _error = 'A imagem deve ter no máximo 2 MB');
       return;

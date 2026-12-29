@@ -206,8 +206,11 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(repository.calls.length, count);
     expect(repository.active, 0);
-    await container.read(projectJobsProvider.notifier).refresh();
+    final refreshFuture = container.read(projectJobsProvider.notifier).refresh();
     await pumpEventQueue(times: 5);
     expect(repository.calls.length, count + 1);
+    repository.calls.last.response.complete(JobSnapshot(const [], 'c' * 64));
+    await refreshFuture;
+    expect(container.read(projectJobsProvider).hasError, isFalse);
   });
 }

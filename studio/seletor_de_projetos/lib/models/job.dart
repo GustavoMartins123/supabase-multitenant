@@ -105,7 +105,21 @@ class Job {
   }
 
   static Job? fromOptionalResponse(http.Response response) {
-    return response.statusCode == 202 ? fromResponse(response) : null;
+    if (response.statusCode == 202) {
+      return fromResponse(response);
+    }
+    if (response.statusCode != 200) {
+      return null;
+    }
+    final decoded = tryDecodeJsonObjectBody(response.body);
+    if (decoded == null) {
+      return null;
+    }
+    final rawJobId = decoded['job_id'];
+    if (rawJobId == null || rawJobId.toString().trim().isEmpty) {
+      return null;
+    }
+    return Job.fromJson(decoded);
   }
 
   static DateTime? _parseDate(Object? raw) {
