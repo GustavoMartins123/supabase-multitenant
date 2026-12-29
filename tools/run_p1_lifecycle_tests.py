@@ -25,7 +25,7 @@ RESERVED_CONTAINERS = {
     'supabase-storage-global', 'shared-storage-data-plane', 'supabase-storage-vector-proxy', 'supabase-imgproxy-global',
     'projects-api', 'key-authorizer', 'postgres-meta-global', 'control-plane-migrations',
     'supabase-analytics', 'supabase-vector-global', 'supabase-studio', 'nginx', 'authelia',
-    'traefik-traefik-1', 'traefik-geoip-api-1', 'supabase-traefik-config-watcher', 'traefik-deny-service',
+    'traefik-traefik-1', 'traefik-geoip-api-1', 'supabase-traefik-config-watcher', 'traefik-guard-daemon', 'traefik-deny-service',
 }
 RESERVED_NETWORKS = {'rede-supabase', 'supabase-project-gateways', 'supabase-storage-control', 'supabase-storage-data-plane',
                      'supabase-storage-gateways', 'supabase-imgproxy-internal', 'supabase-analytics-internal'}

@@ -105,6 +105,134 @@ def yaml_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def parse_cidr_list(raw: str, *, strict_proxy: bool) -> list[str]:
+    entries = [item.strip() for item in (raw or "").split(",") if item.strip()]
+    result: list[str] = []
+    for value in entries:
+        network = ipaddress.ip_network(value, strict=True if strict_proxy else False)
+        if isinstance(network, ipaddress.IPv6Network) and network.network_address.ipv4_mapped:
+            if strict_proxy:
+                raise ValueError("Proxy IPv4 mapeado exige notacao IPv4")
+            raise ValueError("Allowlist IPv4 mapeado exige notacao IPv4")
+        if network.prefixlen == 0:
+            if strict_proxy:
+                raise ValueError("Proxy trust irrestrito recusado")
+            raise ValueError("Allowlist irrestrita recusada")
+        result.append(str(network))
+    return result
+
+
+def guard_settings_from_env(settings: dict[str, str]) -> dict[str, object]:
+    allowlist = parse_cidr_list(settings.get("TRAEFIK_GUARD_ALLOWLIST", ""), strict_proxy=False)
+    return {
+        "mode": settings.get("TRAEFIK_GUARD_PROJECT_MODE", "enforce"),
+        "cleanupInterval": settings.get("TRAEFIK_GUARD_CLEANUP_INTERVAL", "5m"),
+        "authThreshold": settings.get("TRAEFIK_GUARD_AUTH_THRESHOLD", "12"),
+        "authWindow": settings.get("TRAEFIK_GUARD_AUTH_WINDOW", "10m"),
+        "authBanTime": settings.get("TRAEFIK_GUARD_AUTH_BAN_TIME", "15m"),
+        "scannerThreshold": settings.get("TRAEFIK_GUARD_SCANNER_THRESHOLD", "2"),
+        "scannerWindow": settings.get("TRAEFIK_GUARD_SCANNER_WINDOW", "2m"),
+        "scannerBanTime": settings.get("TRAEFIK_GUARD_SCANNER_BAN_TIME", "1h"),
+        "daemonSocket": settings.get("TRAEFIK_GUARD_DAEMON_SOCKET", ""),
+        "syncInterval": settings.get("TRAEFIK_GUARD_SYNC_INTERVAL", "250ms"),
+        "progressiveMultiplier": settings.get("TRAEFIK_GUARD_PROGRESSIVE_MULTIPLIER", "2"),
+        "maxBanTime": settings.get("TRAEFIK_GUARD_MAX_BAN_TIME", "24h"),
+        "offenseHistoryTTL": settings.get("TRAEFIK_GUARD_OFFENSE_HISTORY_TTL", "24h"),
+        "ipv6BanPrefix": settings.get("TRAEFIK_GUARD_IPV6_BAN_PREFIX", "128"),
+        "allowlist": allowlist,
+    }
+
+
+def _yaml_list_lines(indent: str, key: str, values: list[str]) -> list[str]:
+    if not values:
+        return [f"{indent}{key}: []"]
+    out = [f"{indent}{key}:"]
+    out.extend(f"{indent}  - {yaml_quote(item)}" for item in values)
+    return out
+
+
+def _replace_yaml_block_keys(
+    text: str,
+    middleware_name: str,
+    replacements: dict[str, list[str]],
+    key_indent: str = "          ",
+) -> str:
+    lines = text.splitlines()
+    header = f"    {middleware_name}:"
+    start = -1
+    for idx, line in enumerate(lines):
+        if line == header:
+            start = idx
+            break
+    if start < 0:
+        return text
+    end = len(lines)
+    for idx in range(start + 1, len(lines)):
+        line = lines[idx]
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent_len = len(line) - len(line.lstrip(" "))
+        if indent_len <= 4:
+            end = idx
+            break
+    block = lines[start + 1 : end]
+    filtered: list[str] = []
+    skip_children = False
+    replaced_keys: set[str] = set()
+    for line in block:
+        if skip_children:
+            if not line.strip():
+                skip_children = False
+            else:
+                indent_len = len(line) - len(line.lstrip(" "))
+                if indent_len > len(key_indent):
+                    continue
+                skip_children = False
+        matched_key = None
+        for key in replacements:
+            if line.startswith(f"{key_indent}{key}:"):
+                matched_key = key
+                break
+        if matched_key is not None:
+            if matched_key not in replaced_keys:
+                filtered.extend(replacements[matched_key])
+                replaced_keys.add(matched_key)
+            skip_children = True
+            continue
+        filtered.append(line)
+    for key, new_lines in replacements.items():
+        if key not in replaced_keys:
+            filtered.extend(new_lines)
+    updated = lines[: start + 1] + filtered + lines[end:]
+    trailing = "\n" if text.endswith("\n") else ""
+    return "\n".join(updated) + trailing
+
+
+def render_middlewares(middlewares_text: str, root_env: pathlib.Path) -> str:
+    settings = read_env(root_env)
+    proxy_cidrs = parse_cidr_list(settings.get("ACCESS_TRUSTED_PROXY_CIDRS", ""), strict_proxy=True)
+    guard = guard_settings_from_env(settings)
+    allowlist: list[str] = list(guard["allowlist"])  # type: ignore[arg-type]
+
+    geo_replacements = {
+        "trustedProxyCIDRs": _yaml_list_lines("          ", "trustedProxyCIDRs", proxy_cidrs),
+        "allowlist": _yaml_list_lines("          ", "allowlist", allowlist),
+    }
+    guard_replacements = {
+        "trustedProxyCIDRs": _yaml_list_lines("          ", "trustedProxyCIDRs", proxy_cidrs),
+        "allowlist": _yaml_list_lines("          ", "allowlist", allowlist),
+        "daemonSocket": [f"          daemonSocket: {yaml_quote(str(guard['daemonSocket']))}"],
+        "syncInterval": [f"          syncInterval: {yaml_quote(str(guard['syncInterval']))}"],
+        "progressiveMultiplier": [f"          progressiveMultiplier: {guard['progressiveMultiplier']}"],
+        "maxBanTime": [f"          maxBanTime: {yaml_quote(str(guard['maxBanTime']))}"],
+        "offenseHistoryTTL": [f"          offenseHistoryTTL: {yaml_quote(str(guard['offenseHistoryTTL']))}"],
+        "ipv6BanPrefix": [f"          ipv6BanPrefix: {guard['ipv6BanPrefix']}"],
+    }
+    result = _replace_yaml_block_keys(middlewares_text, "geoblock-global", geo_replacements)
+    result = _replace_yaml_block_keys(result, "supabase-guard-malicious", guard_replacements)
+    return result
+
+
 def render(
     root_env: pathlib.Path,
     projects_dir: pathlib.Path,
@@ -114,13 +242,7 @@ def render(
     admission_secret = settings["ACCESS_ADMISSION_SECRET"]
     if not re.fullmatch(r"[a-f0-9]{64}", admission_secret):
         raise ValueError("ACCESS_ADMISSION_SECRET invalido")
-    proxy_cidrs = settings["ACCESS_TRUSTED_PROXY_CIDRS"].split(",") if settings["ACCESS_TRUSTED_PROXY_CIDRS"] else []
-    for value in proxy_cidrs:
-        network = ipaddress.ip_network(value, strict=True)
-        if isinstance(network, ipaddress.IPv6Network) and network.network_address.ipv4_mapped:
-            raise ValueError("Proxy IPv4 mapeado exige notacao IPv4")
-        if network.prefixlen == 0:
-            raise ValueError("Proxy trust irrestrito recusado")
+    proxy_cidrs = parse_cidr_list(settings["ACCESS_TRUSTED_PROXY_CIDRS"], strict_proxy=True)
     gateway_tokens: dict[str, str] = {}
     api_port = settings.get("PROJECTS_API_PORT", "18000")
     if not api_port.isdigit():
@@ -137,17 +259,8 @@ def render(
     tls_block: list[str] = list(tls["tls_block"])  # type: ignore[arg-type]
     entry_points = ["websecure"] if enable_tls else ["web"]
 
-    guard = {
-        "mode": settings.get("TRAEFIK_GUARD_PROJECT_MODE", "enforce"),
-        "maxTrackedClients": settings.get("TRAEFIK_GUARD_MAX_TRACKED_CLIENTS", "10000"),
-        "cleanupInterval": settings.get("TRAEFIK_GUARD_CLEANUP_INTERVAL", "5m"),
-        "authThreshold": settings.get("TRAEFIK_GUARD_AUTH_THRESHOLD", "12"),
-        "authWindow": settings.get("TRAEFIK_GUARD_AUTH_WINDOW", "10m"),
-        "authBanTime": settings.get("TRAEFIK_GUARD_AUTH_BAN_TIME", "15m"),
-        "scannerThreshold": settings.get("TRAEFIK_GUARD_SCANNER_THRESHOLD", "2"),
-        "scannerWindow": settings.get("TRAEFIK_GUARD_SCANNER_WINDOW", "2m"),
-        "scannerBanTime": settings.get("TRAEFIK_GUARD_SCANNER_BAN_TIME", "1h"),
-    }
+    guard = guard_settings_from_env(settings)
+    guard_allowlist: list[str] = list(guard["allowlist"])  # type: ignore[arg-type]
 
     candidate_projects: list[tuple[str, str, str, str]] = []
     ref_counts: dict[str, int] = {}
@@ -316,16 +429,27 @@ def render(
                 "      plugin:",
                 "        supabaseguard:",
                 "          profile: project",
-                f"          mode: {yaml_quote(guard['mode'])}",
+                f"          mode: {yaml_quote(str(guard['mode']))}",
                 f"          scope: {yaml_quote(project_uuid)}",
-                f"          maxTrackedClients: {guard['maxTrackedClients']}",
-                f"          cleanupInterval: {yaml_quote(guard['cleanupInterval'])}",
+                f"          cleanupInterval: {yaml_quote(str(guard['cleanupInterval']))}",
                 f"          authThreshold: {guard['authThreshold']}",
-                f"          authWindow: {yaml_quote(guard['authWindow'])}",
-                f"          authBanTime: {yaml_quote(guard['authBanTime'])}",
+                f"          authWindow: {yaml_quote(str(guard['authWindow']))}",
+                f"          authBanTime: {yaml_quote(str(guard['authBanTime']))}",
                 f"          scannerThreshold: {guard['scannerThreshold']}",
-                f"          scannerWindow: {yaml_quote(guard['scannerWindow'])}",
-                f"          scannerBanTime: {yaml_quote(guard['scannerBanTime'])}",
+                f"          scannerWindow: {yaml_quote(str(guard['scannerWindow']))}",
+                f"          scannerBanTime: {yaml_quote(str(guard['scannerBanTime']))}",
+                f"          daemonSocket: {yaml_quote(str(guard['daemonSocket']))}",
+                f"          syncInterval: {yaml_quote(str(guard['syncInterval']))}",
+                f"          progressiveMultiplier: {guard['progressiveMultiplier']}",
+                f"          maxBanTime: {yaml_quote(str(guard['maxBanTime']))}",
+                f"          offenseHistoryTTL: {yaml_quote(str(guard['offenseHistoryTTL']))}",
+                f"          ipv6BanPrefix: {guard['ipv6BanPrefix']}",
+            ]
+        )
+        lines.extend(_yaml_list_lines("          ", "trustedProxyCIDRs", proxy_cidrs))
+        lines.extend(_yaml_list_lines("          ", "allowlist", guard_allowlist))
+        lines.extend(
+            [
                 f"    project-strip-{project_id}:",
                 "      stripPrefix:",
                 "        prefixes:",
@@ -437,9 +561,13 @@ def main() -> int:
     while True:
         try:
             content = render(args.root_env, args.projects_dir, args.tls_cert_dir)
+            middlewares_content = render_middlewares(
+                args.middlewares_file.read_text(encoding="utf-8"),
+                args.root_env,
+            )
             write_atomic(
                 args.output.parent / "00-middlewares.yml",
-                args.middlewares_file.read_text(encoding="utf-8"),
+                middlewares_content,
             )
             write_atomic(args.output, content)
         except (ValueError, OSError, KeyError) as exc:

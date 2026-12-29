@@ -8,60 +8,56 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
-const stateShardCount = 64
-
 type Config struct {
-	Mode              string   `yaml:"mode,omitempty"`
-	Profile           string   `yaml:"profile,omitempty"`
-	Scope             string   `yaml:"scope,omitempty"`
-	ClientIPHeader    string   `yaml:"clientIPHeader,omitempty"`
-	TrustedProxyCIDRs []string `yaml:"trustedProxyCIDRs,omitempty"`
-	Allowlist         []string `yaml:"allowlist,omitempty"`
-	MaxTrackedClients int      `yaml:"maxTrackedClients,omitempty"`
-	CleanupInterval   string   `yaml:"cleanupInterval,omitempty"`
-	AuthThreshold     int      `yaml:"authThreshold,omitempty"`
-	AuthWindow        string   `yaml:"authWindow,omitempty"`
-	AuthBanTime       string   `yaml:"authBanTime,omitempty"`
-	ScannerThreshold  int      `yaml:"scannerThreshold,omitempty"`
-	ScannerWindow     string   `yaml:"scannerWindow,omitempty"`
-	ScannerBanTime    string   `yaml:"scannerBanTime,omitempty"`
-	LogMatches        bool     `yaml:"logMatches,omitempty"`
+	Mode                  string   `yaml:"mode,omitempty"`
+	Profile               string   `yaml:"profile,omitempty"`
+	Scope                 string   `yaml:"scope,omitempty"`
+	TrustedProxyCIDRs     []string `yaml:"trustedProxyCIDRs,omitempty"`
+	Allowlist             []string `yaml:"allowlist,omitempty"`
+	CleanupInterval       string   `yaml:"cleanupInterval,omitempty"`
+	AuthThreshold         int      `yaml:"authThreshold,omitempty"`
+	AuthWindow            string   `yaml:"authWindow,omitempty"`
+	AuthBanTime           string   `yaml:"authBanTime,omitempty"`
+	ScannerThreshold      int      `yaml:"scannerThreshold,omitempty"`
+	ScannerWindow         string   `yaml:"scannerWindow,omitempty"`
+	ScannerBanTime        string   `yaml:"scannerBanTime,omitempty"`
+	DaemonSocket          string   `yaml:"daemonSocket,omitempty"`
+	DaemonURL             string   `yaml:"daemonURL,omitempty"`
+	DaemonToken           string   `yaml:"daemonToken,omitempty"`
+	SyncInterval          string   `yaml:"syncInterval,omitempty"`
+	ProgressiveMultiplier float64  `yaml:"progressiveMultiplier,omitempty"`
+	MaxBanTime            string   `yaml:"maxBanTime,omitempty"`
+	OffenseHistoryTTL     string   `yaml:"offenseHistoryTTL,omitempty"`
+	IPv6BanPrefix         int      `yaml:"ipv6BanPrefix,omitempty"`
+	LogMatches            bool     `yaml:"logMatches,omitempty"`
+	LogInterval           string   `yaml:"logInterval,omitempty"`
 }
 
 func CreateConfig() *Config {
 	return &Config{
-		Mode:              "observe",
-		Profile:           "project",
-		MaxTrackedClients: 10000,
-		CleanupInterval:   "5m",
-		AuthThreshold:     12,
-		AuthWindow:        "10m",
-		AuthBanTime:       "15m",
-		ScannerThreshold:  2,
-		ScannerWindow:     "2m",
-		ScannerBanTime:    "1h",
+		Mode:                  "observe",
+		Profile:               "project",
+		CleanupInterval:       "5m",
+		AuthThreshold:         12,
+		AuthWindow:            "10m",
+		AuthBanTime:           "15m",
+		ScannerThreshold:      2,
+		ScannerWindow:         "2m",
+		ScannerBanTime:        "1h",
+		SyncInterval:          "250ms",
+		ProgressiveMultiplier: 2,
+		MaxBanTime:            "24h",
+		OffenseHistoryTTL:     "24h",
+		IPv6BanPrefix:         128,
+		LogInterval:           "10s",
 	}
-}
-
-type event struct {
-	at     time.Time
-	weight int
-}
-
-type clientState struct {
-	events      []event
-	bannedUntil time.Time
-	lastSeen    time.Time
 }
 
 type statusRange struct {
@@ -80,31 +76,23 @@ type policy struct {
 	banTime   time.Duration
 }
 
-type stateShard struct {
-	mu     sync.RWMutex
-	states map[string]*clientState
-}
-
 type Guard struct {
 	next              http.Handler
 	name              string
 	mode              string
 	profile           string
 	scope             string
-	clientIPHeader    string
 	trustedProxyCIDRs []*net.IPNet
 	allowlist         []*net.IPNet
-	maxTrackedClients int
-	cleanupInterval   time.Duration
+	ipv6BanPrefix     int
 	logMatches        bool
 	policies          []policy
-	shards            [stateShardCount]stateShard
-	totalClients      int64
-	retention         time.Duration
+	hub               *guardHub
+	observeHub        *guardHub
 	ctx               context.Context
 	stopCh            chan struct{}
 	stopOnce          sync.Once
-	cleanupOnce       sync.Once
+	watchOnce         sync.Once
 	now               func() time.Time
 }
 
@@ -150,12 +138,48 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 		}
 		return nil, fmt.Errorf("cleanupInterval invalido: %w", err)
 	}
+	syncInterval, err := parseDuration(config.SyncInterval, "250ms")
+	if err != nil || syncInterval <= 0 {
+		return nil, errors.New("syncInterval invalido")
+	}
+	logInterval, err := parseDuration(config.LogInterval, "10s")
+	if err != nil || logInterval <= 0 {
+		return nil, errors.New("logInterval invalido")
+	}
 
-	allowlist, err := parseCIDRs(config.Allowlist)
+	maxBanTime := 24 * time.Hour
+	rawMaxBan := strings.TrimSpace(config.MaxBanTime)
+	if rawMaxBan == "0" {
+		maxBanTime = 0
+	} else if rawMaxBan != "" {
+		maxBanTime, err = time.ParseDuration(rawMaxBan)
+		if err != nil || maxBanTime < 0 {
+			return nil, errors.New("maxBanTime invalido")
+		}
+	}
+
+	offenseHistoryTTL, err := parseDuration(config.OffenseHistoryTTL, "24h")
+	if err != nil || offenseHistoryTTL <= 0 {
+		return nil, errors.New("offenseHistoryTTL invalido")
+	}
+
+	mult := config.ProgressiveMultiplier
+	if mult <= 0 {
+		mult = 2
+	}
+	ipv6Prefix := config.IPv6BanPrefix
+	if ipv6Prefix == 0 {
+		ipv6Prefix = 128
+	}
+	if ipv6Prefix < 1 || ipv6Prefix > 128 {
+		return nil, fmt.Errorf("ipv6BanPrefix invalido: %d", ipv6Prefix)
+	}
+
+	allowlist, err := parseCIDRs(config.Allowlist, false)
 	if err != nil {
 		return nil, fmt.Errorf("allowlist invalida: %w", err)
 	}
-	trustedProxyCIDRs, err := parseCIDRs(config.TrustedProxyCIDRs)
+	trustedProxyCIDRs, err := parseCIDRs(config.TrustedProxyCIDRs, true)
 	if err != nil {
 		return nil, fmt.Errorf("trustedProxyCIDRs invalido: %w", err)
 	}
@@ -165,17 +189,39 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 		return nil, err
 	}
 
-	maxTrackedClients := config.MaxTrackedClients
-	if maxTrackedClients <= 0 {
-		maxTrackedClients = 10000
+	daemonSocket := strings.TrimSpace(config.DaemonSocket)
+	daemonURL := strings.TrimSpace(config.DaemonURL)
+	endpoint := ""
+	if daemonSocket != "" {
+		endpoint = "unix:" + daemonSocket
+	} else if daemonURL != "" {
+		endpoint = "http:" + strings.TrimRight(daemonURL, "/")
 	}
 
-	retention := 2 * time.Hour
-	for _, p := range policies {
-		candidate := p.window + p.banTime
-		if candidate > retention {
-			retention = candidate
-		}
+	hub := acquireHub(hubOptions{
+		endpoint:              endpoint,
+		daemonSocket:          daemonSocket,
+		daemonURL:             daemonURL,
+		daemonToken:           strings.TrimSpace(config.DaemonToken),
+		syncInterval:          syncInterval,
+		cleanupInterval:       cleanupInterval,
+		logInterval:           logInterval,
+		progressiveMultiplier: mult,
+		maxBanTime:            maxBanTime,
+		offenseHistoryTTL:     offenseHistoryTTL,
+		now:                   time.Now,
+	})
+	var observeHub *guardHub
+	if mode == "observe" && hub.remote {
+		observeHub = newGuardHub(hubOptions{
+			syncInterval:          syncInterval,
+			cleanupInterval:       cleanupInterval,
+			logInterval:           logInterval,
+			progressiveMultiplier: mult,
+			maxBanTime:            maxBanTime,
+			offenseHistoryTTL:     offenseHistoryTTL,
+			now:                   time.Now,
+		}, false)
 	}
 
 	guard := &Guard{
@@ -184,58 +230,122 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 		mode:              mode,
 		profile:           profile,
 		scope:             scope,
-		clientIPHeader:    strings.TrimSpace(config.ClientIPHeader),
 		trustedProxyCIDRs: trustedProxyCIDRs,
 		allowlist:         allowlist,
-		maxTrackedClients: maxTrackedClients,
-		cleanupInterval:   cleanupInterval,
+		ipv6BanPrefix:     ipv6Prefix,
 		logMatches:        config.LogMatches,
 		policies:          policies,
-		retention:         retention,
+		hub:               hub,
+		observeHub:        observeHub,
 		ctx:               ctx,
 		stopCh:            make(chan struct{}),
 		now:               time.Now,
 	}
-	for i := range guard.shards {
-		guard.shards[i].states = make(map[string]*clientState)
-	}
+	guard.watchContext()
 	return guard, nil
+}
+
+func (g *Guard) watchContext() {
+	go func() {
+		select {
+		case <-g.ctx.Done():
+			g.Close()
+		case <-g.stopCh:
+		}
+	}()
+}
+
+func (g *Guard) startLifecycle() {
+	g.watchOnce.Do(func() {
+		if !g.hub.remote {
+			g.hub.ensureLocalSweeper()
+		}
+		if g.observeHub != nil {
+			g.observeHub.ensureLocalSweeper()
+		}
+	})
 }
 
 func (g *Guard) Close() {
 	g.stopOnce.Do(func() {
 		close(g.stopCh)
+		if g.observeHub != nil {
+			releaseHub(g.observeHub)
+		}
+		releaseHub(g.hub)
 	})
 }
 
-func (g *Guard) startCleanup() {
-	g.cleanupOnce.Do(func() {
-		go g.runCleanupLoop()
-	})
-}
+func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.startLifecycle()
+	now := g.now()
+	nowNs := now.UnixNano()
 
-func (g *Guard) runCleanupLoop() {
-	ticker := time.NewTicker(g.cleanupInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			g.cleanup(g.now())
-		case <-g.ctx.Done():
-			return
-		case <-g.stopCh:
+	key, trustedOnly, ok := resolveClientIP(r, g.trustedProxyCIDRs)
+	if !ok {
+		if trustedOnly {
+			g.hub.logEvent("xff_unresolved", g.scope, g.profile, g.name, key.String(), "proxy", 0, 0, 0)
+		}
+		g.next.ServeHTTP(w, r)
+		return
+	}
+
+	ip := key.toIP()
+	if containsIP(g.allowlist, ip) || g.hub.isAllowlisted(ip) {
+		g.next.ServeHTTP(w, r)
+		return
+	}
+
+	if ban, banned := g.hub.activeBan(key, g.scope, nowNs); banned {
+		if g.mode == "enforce" {
+			g.hub.logEvent("blocked", ban.scope, g.profile, g.name, key.String(), ban.rule, 0, ban.offenseCount, ban.expiresAtNs)
+			writeBlocked(w, ban.expiresAtNs, nowNs)
 			return
 		}
+		g.hub.logEvent("would_block", ban.scope, g.profile, g.name, key.String(), ban.rule, 0, ban.offenseCount, ban.expiresAtNs)
+	} else if g.observeHub != nil {
+		if obsBan, obsBanned := g.observeHub.activeBan(key, g.scope, nowNs); obsBanned {
+			g.observeHub.logEvent("would_block", obsBan.scope, g.profile, g.name, key.String(), obsBan.rule, 0, obsBan.offenseCount, obsBan.expiresAtNs)
+		}
 	}
-}
 
-func shardIndex(ip string) int {
-	var hash uint32 = 2166136261
-	for i := 0; i < len(ip); i++ {
-		hash ^= uint32(ip[i])
-		hash *= 16777619
+	recorder := &statusWriter{ResponseWriter: w}
+	g.next.ServeHTTP(recorder, r)
+	status := recorder.statusCode()
+
+	banNet := canonicalBanNet(key, g.ipv6BanPrefix)
+	for i := 0; i < len(g.policies); i++ {
+		p := g.policies[i]
+		if !p.matches(r, status) {
+			continue
+		}
+		targetScope := g.scope
+		if g.hub.remote && p.name == "scanner-path" {
+			targetScope = "*"
+		}
+		if g.mode == "observe" {
+			tracker := g.hub
+			if g.observeHub != nil {
+				tracker = g.observeHub
+			}
+			score, untilNs, _, newlyBanned := tracker.recordHit(key, banNet, targetScope, p, status, now, false)
+			if g.logMatches {
+				tracker.logEvent("matched", targetScope, g.profile, g.name, key.String(), p.name, status, score, untilNs)
+			}
+			if newlyBanned {
+				tracker.logEvent("would_ban", targetScope, g.profile, g.name, key.String(), p.name, status, score, untilNs)
+			}
+			continue
+		}
+
+		score, untilNs, _, newlyBanned := g.hub.recordHit(key, banNet, targetScope, p, status, now, true)
+		if g.logMatches {
+			g.hub.logEvent("matched", targetScope, g.profile, g.name, key.String(), p.name, status, score, untilNs)
+		}
+		if newlyBanned {
+			g.hub.logEvent("ban_scheduled", targetScope, g.profile, g.name, key.String(), p.name, status, score, untilNs)
+		}
 	}
-	return int(hash & (stateShardCount - 1))
 }
 
 func buildPolicies(profile string, config *Config) ([]policy, error) {
@@ -319,38 +429,11 @@ func parseDuration(value string, fallback string) (time.Duration, error) {
 	return time.ParseDuration(value)
 }
 
-func parseCIDRs(values []string) ([]*net.IPNet, error) {
-	result := make([]*net.IPNet, 0, len(values))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		if !strings.Contains(value, "/") {
-			ip := net.ParseIP(value)
-			if ip == nil {
-				return nil, fmt.Errorf("IP invalido: %s", value)
-			}
-			if ip.To4() != nil {
-				value += "/32"
-			} else {
-				value += "/128"
-			}
-		}
-		_, network, err := net.ParseCIDR(value)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, network)
-	}
-	return result, nil
-}
-
 func parseStatusRanges(spec string) ([]statusRange, error) {
 	parts := strings.Split(spec, ",")
 	ranges := make([]statusRange, 0, len(parts))
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
+	for i := 0; i < len(parts); i++ {
+		part := strings.TrimSpace(parts[i])
 		if part == "" {
 			continue
 		}
@@ -371,45 +454,6 @@ func parseStatusRanges(spec string) ([]statusRange, error) {
 	return ranges, nil
 }
 
-func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	g.startCleanup()
-	now := g.now()
-	ip := g.clientIP(r)
-	if ip == "" || g.isAllowlisted(ip) {
-		g.next.ServeHTTP(w, r)
-		return
-	}
-
-	if until, rule, banned := g.activeBan(ip, now); banned {
-		if g.mode == "enforce" {
-			g.log("blocked", ip, rule, 0, 0, until)
-			writeBlocked(w, until.Sub(now))
-			return
-		}
-	}
-
-	recorder := &statusWriter{ResponseWriter: w}
-	g.next.ServeHTTP(recorder, r)
-	status := recorder.statusCode()
-
-	for _, p := range g.policies {
-		if !p.matches(r, status) {
-			continue
-		}
-		score, bannedUntil, newlyBanned := g.record(ip, p, now)
-		if g.logMatches {
-			g.log("matched", ip, p.name, status, score, bannedUntil)
-		}
-		if newlyBanned {
-			action := "ban_scheduled"
-			if g.mode == "observe" {
-				action = "would_ban"
-			}
-			g.log(action, ip, p.name, status, score, bannedUntil)
-		}
-	}
-}
-
 func (p policy) matches(r *http.Request, status int) bool {
 	if len(p.methods) > 0 {
 		if _, ok := p.methods[strings.ToUpper(r.Method)]; !ok {
@@ -419,7 +463,8 @@ func (p policy) matches(r *http.Request, status int) bool {
 	if !p.path.MatchString(r.URL.Path) {
 		return false
 	}
-	for _, item := range p.statuses {
+	for i := 0; i < len(p.statuses); i++ {
+		item := p.statuses[i]
 		if status >= item.from && status <= item.to {
 			return true
 		}
@@ -427,228 +472,15 @@ func (p policy) matches(r *http.Request, status int) bool {
 	return false
 }
 
-func (g *Guard) record(ip string, p policy, now time.Time) (int, time.Time, bool) {
-	idx := shardIndex(ip)
-	shard := &g.shards[idx]
-	key := stateKey(ip, p.name)
-
-	shard.mu.Lock()
-	state := shard.states[key]
-	if state == nil {
-		maxClients := int64(g.maxTrackedClients)
-		for state == nil {
-			cur := atomic.LoadInt64(&g.totalClients)
-			if cur < maxClients {
-				if atomic.CompareAndSwapInt64(&g.totalClients, cur, cur+1) {
-					state = &clientState{}
-					shard.states[key] = state
-				}
-				continue
-			}
-			if g.evictOneLocked(shard, now) {
-				continue
-			}
-			shard.mu.Unlock()
-			evicted := g.evictFromOtherShards(idx, now)
-			if !evicted {
-				runtime.Gosched()
-			}
-			shard.mu.Lock()
-			state = shard.states[key]
-		}
+func writeBlocked(w http.ResponseWriter, expiresAtNs int64, nowNs int64) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if expiresAtNs == 0 {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"forbidden"}`))
+		return
 	}
-	state.lastSeen = now
-
-	if now.Before(state.bannedUntil) {
-		score := scoreEvents(state.events)
-		until := state.bannedUntil
-		shard.mu.Unlock()
-		return score, until, false
-	}
-	if !state.bannedUntil.IsZero() {
-		state.bannedUntil = time.Time{}
-		state.events = nil
-	}
-
-	cutoff := now.Add(-p.window)
-	kept := state.events[:0]
-	for _, item := range state.events {
-		if !item.at.Before(cutoff) {
-			kept = append(kept, item)
-		}
-	}
-	state.events = append(kept, event{at: now, weight: p.weight})
-	score := scoreEvents(state.events)
-	if score < p.threshold {
-		shard.mu.Unlock()
-		return score, time.Time{}, false
-	}
-
-	state.bannedUntil = now.Add(p.banTime)
-	until := state.bannedUntil
-	shard.mu.Unlock()
-	return score, until, true
-}
-
-func (g *Guard) activeBan(ip string, now time.Time) (time.Time, string, bool) {
-	shard := &g.shards[shardIndex(ip)]
-	shard.mu.RLock()
-	defer shard.mu.RUnlock()
-
-	var latest time.Time
-	var rule string
-	for _, p := range g.policies {
-		state := shard.states[stateKey(ip, p.name)]
-		if state == nil {
-			continue
-		}
-		if now.Before(state.bannedUntil) && state.bannedUntil.After(latest) {
-			latest = state.bannedUntil
-			rule = p.name
-		}
-	}
-	return latest, rule, !latest.IsZero()
-}
-
-func (g *Guard) cleanup(now time.Time) {
-	for i := range g.shards {
-		shard := &g.shards[i]
-		removed := int64(0)
-		shard.mu.Lock()
-		for key, state := range shard.states {
-			if now.Before(state.bannedUntil) {
-				continue
-			}
-			if state.lastSeen.IsZero() || now.Sub(state.lastSeen) > g.retention {
-				delete(shard.states, key)
-				removed++
-			}
-		}
-		if removed > 0 {
-			atomic.AddInt64(&g.totalClients, -removed)
-		}
-		shard.mu.Unlock()
-	}
-}
-
-func (g *Guard) evictOneLocked(shard *stateShard, now time.Time) bool {
-	if len(shard.states) == 0 {
-		return false
-	}
-	var oldestKey string
-	var oldest time.Time
-	for key, state := range shard.states {
-		if now.Before(state.bannedUntil) {
-			continue
-		}
-		if oldestKey == "" || state.lastSeen.Before(oldest) {
-			oldestKey = key
-			oldest = state.lastSeen
-		}
-	}
-	if oldestKey != "" {
-		delete(shard.states, oldestKey)
-		atomic.AddInt64(&g.totalClients, -1)
-		return true
-	}
-	for key := range shard.states {
-		delete(shard.states, key)
-		atomic.AddInt64(&g.totalClients, -1)
-		return true
-	}
-	return false
-}
-
-func (g *Guard) evictFromOtherShards(startIdx int, now time.Time) bool {
-	for offset := 1; offset < stateShardCount; offset++ {
-		shard := &g.shards[(startIdx+offset)&(stateShardCount-1)]
-		shard.mu.Lock()
-		evicted := g.evictOneLocked(shard, now)
-		shard.mu.Unlock()
-		if evicted {
-			return true
-		}
-	}
-	return false
-}
-
-func scoreEvents(events []event) int {
-	total := 0
-	for _, item := range events {
-		total += item.weight
-	}
-	return total
-}
-
-func stateKey(ip string, rule string) string {
-	return ip + "\x00" + rule
-}
-
-func (g *Guard) clientIP(r *http.Request) string {
-	peer := parseIP(r.RemoteAddr)
-	if g.clientIPHeader == "" || peer == nil || !containsIP(g.trustedProxyCIDRs, peer) {
-		if peer == nil {
-			return ""
-		}
-		return peer.String()
-	}
-
-	value := r.Header.Get(g.clientIPHeader)
-	for _, item := range strings.Split(value, ",") {
-		ip := net.ParseIP(strings.TrimSpace(item))
-		if ip != nil {
-			return ip.String()
-		}
-	}
-	return peer.String()
-}
-
-func parseIP(value string) net.IP {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return nil
-	}
-	if host, _, err := net.SplitHostPort(value); err == nil {
-		return net.ParseIP(strings.Trim(host, "[]"))
-	}
-	return net.ParseIP(strings.Trim(value, "[]"))
-}
-
-func containsIP(networks []*net.IPNet, ip net.IP) bool {
-	for _, network := range networks {
-		if network.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-func (g *Guard) isAllowlisted(value string) bool {
-	ip := net.ParseIP(value)
-	return ip != nil && containsIP(g.allowlist, ip)
-}
-
-func (g *Guard) log(action string, ip string, rule string, status int, score int, until time.Time) {
-	untilValue := ""
-	if !until.IsZero() {
-		untilValue = until.UTC().Format(time.RFC3339)
-	}
-	fmt.Fprintf(
-		os.Stdout,
-		"{\"level\":\"info\",\"plugin\":\"supabaseguard\",\"name\":%q,\"action\":%q,\"scope\":%q,\"profile\":%q,\"client_ip\":%q,\"rule\":%q,\"status\":%d,\"score\":%d,\"banned_until\":%q}\n",
-		g.name,
-		action,
-		g.scope,
-		g.profile,
-		ip,
-		rule,
-		status,
-		score,
-		untilValue,
-	)
-}
-
-func writeBlocked(w http.ResponseWriter, remaining time.Duration) {
+	remaining := time.Duration(expiresAtNs - nowNs)
 	seconds := int64(remaining / time.Second)
 	if remaining%time.Second != 0 {
 		seconds++
@@ -656,8 +488,6 @@ func writeBlocked(w http.ResponseWriter, remaining time.Duration) {
 	if seconds < 1 {
 		seconds = 1
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	w.WriteHeader(http.StatusTooManyRequests)
 	_, _ = w.Write([]byte(`{"message":"too many abusive requests"}`))

@@ -36,6 +36,7 @@ PLATFORM_SERVICE_CONTAINER=(
     "traefik:traefik-traefik-1"
     "geoip:traefik-geoip-api-1"
     "traefik-config:supabase-traefik-config-watcher"
+    "guard-daemon:traefik-guard-daemon"
     "deny-service:traefik-deny-service"
     "template-service:servidor-template-service-1"
     "edge-bundler:servidor-edge-bundler-1"
@@ -68,6 +69,7 @@ PLATFORM_SERVICE_COMPOSE=(
     "traefik:traefik:traefik"
     "geoip:traefik:geoip-api"
     "traefik-config:traefik:traefik-config-watcher"
+    "guard-daemon:traefik:guard-daemon"
     "deny-service:traefik:deny-service"
 )
 
@@ -94,6 +96,7 @@ PLATFORM_SHARED_BASELINE_MIB=(
     "traefik:60"
     "geoip:18"
     "traefik-config:35"
+    "guard-daemon:16"
     "deny-service:13"
     "template-service:48"
     "edge-bundler:128"
@@ -130,6 +133,7 @@ PLATFORM_SHARED_CPU_WEIGHT=(
     "studio-assistant:2"
     "geoip:2"
     "traefik-config:2"
+    "guard-daemon:4"
     "deny-service:2"
     "analytics:2"
     "vector:1"
@@ -160,6 +164,7 @@ PLATFORM_SHARED_PIDS_BASELINE=(
     "traefik:24"
     "geoip:8"
     "traefik-config:7"
+    "guard-daemon:12"
     "deny-service:21"
 )
 

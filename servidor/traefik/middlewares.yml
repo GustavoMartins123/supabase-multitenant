@@ -94,14 +94,19 @@ http:
     geoblock-global:
       plugin:
         geoblock:
-          cachesize: 2000
-          silentStartUp: false
           allowLocalRequests: true
-          logApiRequests: false
           api: http://geoip-api:8000/v1/ip/country/{ip}
           apiTimeoutMs: 1000
           allowUnknownCountries: false
-          countries: BR
+          countries:
+            - BR
+          trustedProxyCIDRs: []
+          allowlist: []
+          positiveTTL: "24h"
+          negativeTTL: "60s"
+          errorTTL: "5s"
+          sweepInterval: "1m"
+          errorStatusCode: 503
     block-bad-agents:
       headers:
         customRequestHeaders:
@@ -124,11 +129,18 @@ http:
           profile: malicious
           mode: enforce
           scope: global-malicious
-          maxTrackedClients: 50000
+          trustedProxyCIDRs: []
+          allowlist: []
           cleanupInterval: 5m
           scannerThreshold: 2
           scannerWindow: 2m
           scannerBanTime: 1h
+          daemonSocket: ""
+          syncInterval: "250ms"
+          progressiveMultiplier: 2
+          maxBanTime: "24h"
+          offenseHistoryTTL: "24h"
+          ipv6BanPrefix: 128
 
     api-security-chain:
       chain:

@@ -787,6 +787,7 @@ class SharedTierContract(unittest.TestCase):
             "traefik",
             "geoip",
             "traefik-config",
+            "guard-daemon",
             "deny-service",
             "storage-vector-proxy",
             "template-service",

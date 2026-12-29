@@ -110,6 +110,7 @@ class Sec11TopologyAndHardeningTests(unittest.TestCase):
             (api_compose, "client-configuration"),
             (api_compose, "traffic-redis"),
             (traefik_compose, "traefik-config-watcher"),
+            (traefik_compose, "guard-daemon"),
             (traefik_compose, "geoip-api"),
             (traefik_compose, "deny-service"),
         ):

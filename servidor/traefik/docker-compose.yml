@@ -53,6 +53,39 @@ services:
       timeout: 3s
       retries: 5
 
+  guard-daemon:
+    build: ./guard-daemon
+    container_name: traefik-guard-daemon
+    oom_score_adj: -300
+    restart: unless-stopped
+    logging: *vector-logging
+    environment:
+      - TZ=${TZ}
+      - GUARD_SOCKET_PATH=/run/guard/guard.sock
+      - GUARD_DATA_DIR=/var/lib/guard
+      - GUARD_HTTP_LISTEN=${TRAEFIK_GUARD_HTTP_LISTEN:-}
+      - GUARD_API_TOKEN=${TRAEFIK_GUARD_API_TOKEN:-}
+      - GUARD_PROGRESSIVE_MULTIPLIER=${TRAEFIK_GUARD_PROGRESSIVE_MULTIPLIER:-2}
+      - GUARD_MAX_BAN_TIME=${TRAEFIK_GUARD_MAX_BAN_TIME:-24h}
+      - GUARD_OFFENSE_HISTORY_TTL=${TRAEFIK_GUARD_OFFENSE_HISTORY_TTL:-24h}
+      - GUARD_CROSS_ROUTE_PROMOTE_SCOPES=${TRAEFIK_GUARD_CROSS_ROUTE_PROMOTE_SCOPES:-0}
+      - GUARD_ALLOWLIST=${TRAEFIK_GUARD_ALLOWLIST:-}
+      - GUARD_IPV6_BAN_PREFIX=${TRAEFIK_GUARD_IPV6_BAN_PREFIX:-128}
+    volumes:
+      - guard-data:/var/lib/guard
+      - guard-sock:/run/guard
+    networks: []
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "/guardd", "--healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
   traefik:
     image: traefik:v3.8.2
     oom_score_adj: -500
@@ -65,6 +98,8 @@ services:
     depends_on:
       traefik-config-watcher:
         condition: service_healthy
+      guard-daemon:
+        condition: service_healthy
     volumes:
       - ./traefik.runtime.yml:/etc/traefik/traefik.yml:ro
       - ./acme.json:/acme.json
@@ -72,7 +107,7 @@ services:
       - ./certs/traefik:/certs/traefik:ro
       - ./dynamic:/etc/traefik/dynamic:ro
       - ./plugins-local:/plugins-local:ro
-      - ./plugins-storage:/plugins-storage
+      - guard-sock:/run/guard
     networks:
       - rede-supabase
       - project-gateways
@@ -118,3 +153,7 @@ networks:
   project-gateways:
     external: true
     name: supabase-project-gateways
+
+volumes:
+  guard-data:
+  guard-sock:

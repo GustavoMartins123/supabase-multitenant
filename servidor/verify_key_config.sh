@@ -61,6 +61,24 @@ ok "segredos HMAC estão presentes, consistentes e separados por serviço"
 access_admission_secret="$(env_value "$SERVER_ENV" ACCESS_ADMISSION_SECRET)"
 [[ "$access_admission_secret" =~ ^[0-9A-Fa-f]{64}$ ]] \
   || fail "ACCESS_ADMISSION_SECRET deve conter 32 bytes em hexadecimal"
+guard_http_listen="$(grep -E '^[[:space:]]*(export[[:space:]]+)?TRAEFIK_GUARD_HTTP_LISTEN[[:space:]]*=' "$SERVER_ENV" | tail -n1 | sed -E 's/^[^=]*=//' || true)"
+guard_http_listen="${guard_http_listen%$'\r'}"
+guard_http_listen="${guard_http_listen#"${guard_http_listen%%[![:space:]]*}"}"
+guard_http_listen="${guard_http_listen%"${guard_http_listen##*[![:space:]]}"}"
+if [[ "$guard_http_listen" == \"*\" && ${#guard_http_listen} -ge 2 ]]; then
+  guard_http_listen="${guard_http_listen#\"}"
+  guard_http_listen="${guard_http_listen%\"}"
+elif [[ "$guard_http_listen" == \'*\' && ${#guard_http_listen} -ge 2 ]]; then
+  guard_http_listen="${guard_http_listen#\'}"
+  guard_http_listen="${guard_http_listen%\'}"
+fi
+guard_http_listen="${guard_http_listen#"${guard_http_listen%%[![:space:]]*}"}"
+guard_http_listen="${guard_http_listen%"${guard_http_listen##*[![:space:]]}"}"
+if [[ -n "$guard_http_listen" ]]; then
+  guard_api_token="$(env_value "$SERVER_ENV" TRAEFIK_GUARD_API_TOKEN)"
+  [[ "$guard_api_token" =~ ^[0-9a-f]{64}$ ]] \
+    || fail "TRAEFIK_GUARD_API_TOKEN deve conter 64 caracteres hexadecimais minusculos quando TRAEFIK_GUARD_HTTP_LISTEN estiver definido"
+fi
 access_rate_redis_password="$(env_value "$SERVER_ENV" ACCESS_RATE_REDIS_PASSWORD)"
 [[ "$access_rate_redis_password" =~ ^[0-9a-f]{64}$ ]] \
   || fail "ACCESS_RATE_REDIS_PASSWORD deve conter 64 caracteres hexadecimais minusculos"

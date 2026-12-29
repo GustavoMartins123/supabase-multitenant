@@ -1,0 +1,11 @@
+displayName: Local Geoblock
+type: middleware
+import: github.com/GustavoMartins123/geoblock
+summary: Local country allowlist middleware with keep-alive pooling, singleflight, and TTL caching.
+testData:
+  api: http://geoip-api:8000/v1/ip/country/{ip}
+  apiTimeoutMs: 1000
+  countries:
+    - BR
+  allowLocalRequests: true
+  allowUnknownCountries: false

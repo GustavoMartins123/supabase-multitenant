@@ -193,6 +193,7 @@ class AntiOomComposeContractTest(unittest.TestCase):
             ("api", "traffic-redis"): -700,
             ("studio", "redis-sessions"): -700,
             ("traefik", "traefik"): -500,
+            ("traefik", "guard-daemon"): -300,
             ("api", "key-authorizer"): -500,
             ("api", "client-configuration"): -500,
             ("studio", "nginx"): -500,

@@ -90,6 +90,118 @@ jobs:
       - name: Admission middleware race tests
         working-directory: servidor/traefik/plugins-local/src/github.com/GustavoMartins123/gatewayadmission
         run: go test -race ./...
+      - name: Geoblock plugin race tests
+        working-directory: servidor/traefik/plugins-local/src/github.com/GustavoMartins123/geoblock
+        run: go test -race ./...
+      - name: Supabaseguard plugin race tests
+        working-directory: servidor/traefik/plugins-local/src/github.com/GustavoMartins123/supabaseguard
+        run: go test -race ./...
+      - name: Guard daemon race tests
+        working-directory: servidor/traefik/guard-daemon
+        run: go test -race ./...
+      - name: Real Traefik Yaegi load and guard-daemon Unix socket persistence check
+        run: |
+          set -euo pipefail
+          docker build -t guard-daemon:ci servidor/traefik/guard-daemon
+          NET="guard-ci-net-$$"
+          SOCK_VOL="guard-ci-sock-$$"
+          DATA_VOL="guard-ci-data-$$"
+          GD="guard-ci-daemon-$$"
+          TF="guard-ci-traefik-$$"
+          GEO="guard-ci-geo-$$"
+          TMPDIR="$(mktemp -d)"
+          cleanup() {
+            docker rm -f "$TF" "$GD" "$GEO" >/dev/null 2>&1 || true
+            docker volume rm -f "$SOCK_VOL" "$DATA_VOL" >/dev/null 2>&1 || true
+            docker network rm "$NET" >/dev/null 2>&1 || true
+            rm -rf "$TMPDIR"
+          }
+          trap cleanup EXIT
+          docker network create "$NET" >/dev/null
+          docker volume create "$SOCK_VOL" >/dev/null
+          docker volume create "$DATA_VOL" >/dev/null
+          docker run -d --name "$GD" --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
+            -v "$SOCK_VOL:/run/guard" -v "$DATA_VOL:/var/lib/guard" guard-daemon:ci >/dev/null
+          for _ in $(seq 1 30); do
+            docker exec "$GD" /guardd --healthcheck && break
+            sleep 0.2
+          done
+          docker exec "$GD" /guardd --healthcheck
+          docker exec "$GD" /guardd ctl ban 203.0.113.55 --scope "*" --duration 1h --reason ci
+          docker restart "$GD" >/dev/null
+          for _ in $(seq 1 30); do
+            docker exec "$GD" /guardd --healthcheck && break
+            sleep 0.2
+          done
+          docker exec "$GD" /guardd ctl list | grep -q "203.0.113.55/32"
+          docker run -d --name "$GEO" --network "$NET" --network-alias geoip-api \
+            -v "$PWD/servidor/traefik/geoip:/data:ro" access-geoip:test >/dev/null
+          mkdir -p "$TMPDIR/dynamic"
+          cat > "$TMPDIR/traefik.yml" <<'EOF'
+          entryPoints:
+            web:
+              address: ":80"
+              forwardedHeaders:
+                trustedIPs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+          providers:
+            file:
+              directory: /etc/traefik/dynamic
+              watch: true
+          experimental:
+            localPlugins:
+              geoblock:
+                moduleName: "github.com/GustavoMartins123/geoblock"
+              supabaseguard:
+                moduleName: "github.com/GustavoMartins123/supabaseguard"
+          EOF
+          cat > "$TMPDIR/dynamic/routes.yml" <<'EOF'
+          http:
+            routers:
+              ok:
+                rule: "PathPrefix(`/`)"
+                entryPoints: [web]
+                middlewares: [guard, geo]
+                service: noop@internal
+            middlewares:
+              geo:
+                plugin:
+                  geoblock:
+                    api: http://geoip-api:8000/v1/ip/country/{ip}
+                    countries: [BR]
+                    allowLocalRequests: true
+                    trustedProxyCIDRs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+              guard:
+                plugin:
+                  supabaseguard:
+                    profile: project
+                    mode: enforce
+                    scope: ci-project
+                    daemonSocket: /run/guard/guard.sock
+                    syncInterval: "100ms"
+                    trustedProxyCIDRs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+          EOF
+          docker run -d --name "$TF" --network "$NET" -p 18089:80 -w / \
+            -v "$TMPDIR/traefik.yml:/etc/traefik/traefik.yml:ro" \
+            -v "$TMPDIR/dynamic:/etc/traefik/dynamic:ro" \
+            -v "$PWD/servidor/traefik/plugins-local:/plugins-local:ro" \
+            -v "$SOCK_VOL:/run/guard" traefik:v3.8.2 >/dev/null
+          STATUS=""
+          for _ in $(seq 1 40); do
+            STATUS="$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 203.0.113.55' http://127.0.0.1:18089/ || true)"
+            [ "$STATUS" = "429" ] && break
+            sleep 0.25
+          done
+          echo "Traefik banned IP status=$STATUS"
+          [ "$STATUS" = "429" ]
+          docker exec "$GD" /guardd ctl allow add 192.0.2.77/32
+          sleep 0.3
+          curl -s -o /dev/null -H 'X-Forwarded-For: 192.0.2.77' http://127.0.0.1:18089/.env || true
+          curl -s -o /dev/null -H 'X-Forwarded-For: 192.0.2.77' http://127.0.0.1:18089/.env || true
+          sleep 0.5
+          ALLOW_STATUS="$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 192.0.2.77' http://127.0.0.1:18089/ || true)"
+          echo "Traefik allowlisted IP status=$ALLOW_STATUS"
+          [ "$ALLOW_STATUS" != "429" ]
+          ! docker exec "$GD" /guardd ctl list | grep -q "192.0.2.77/32"
 
   migrations-live:
     runs-on: ubuntu-latest

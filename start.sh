@@ -213,7 +213,7 @@ TRAEFIK_COMPOSE=(docker compose -f traefik/docker-compose.yml -f "$CAPACITY_TRAE
 if [ -n "$desktop_wsl_host" ]; then
     TRAEFIK_COMPOSE+=(-f traefik/docker-compose.desktop-wsl.yml)
 fi
-"${TRAEFIK_COMPOSE[@]}" --env-file .env up -d --force-recreate
+"${TRAEFIK_COMPOSE[@]}" --env-file .env up --build -d --force-recreate
 
 echo "Migrando templates de e-mail dos projetos existentes..."
 python3 "$ROOT_DIR/servidor/generateProject/migrate_mailer_templates.py" --apply
