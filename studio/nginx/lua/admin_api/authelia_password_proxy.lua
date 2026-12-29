@@ -1,5 +1,6 @@
 local module_arg = ...
 local cjson = require("cjson.safe")
+local csrf = require("security.csrf")
 local internal_hmac = require("security.internal_hmac")
 local user_store = require("admin_api.authelia_user_store")
 
@@ -83,6 +84,12 @@ function M.handle()
     if ngx.req.get_method() ~= "POST" then
         ngx.header["Allow"] = "POST"
         return respond_error(ngx.HTTP_METHOD_NOT_ALLOWED, "method_not_allowed", "Method not allowed")
+    end
+    if not csrf.enforce() then
+        return
+    end
+    if not csrf.require_json() then
+        return
     end
 
     local body, read_err = internal_hmac.read_current_body()

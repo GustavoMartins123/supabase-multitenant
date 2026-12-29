@@ -3,6 +3,7 @@ local http = require("resty.http")
 local internal_hmac = require("security.internal_hmac")
 local outbound_tls = require("utils.outbound_tls")
 local ref_resolver = require("project_context.project_ref_resolver")
+local studio_context_invalidation = require("cache.studio_context_invalidation")
 
 local _M = {}
 
@@ -59,8 +60,20 @@ function _M.load(ref, administrative)
     end
     local cache_ttl = tonumber(os.getenv("STUDIO_CONTEXT_CACHE_TTL_SECONDS")) or 0
     local shared_cache = cache_ttl > 0 and ngx.shared and ngx.shared.studio_context_cache or nil
-    local cache_key = ref .. ":" .. user_id .. ":" .. access_mode .. ":" .. (ngx.var.authelia_groups or "")
-    if shared_cache then
+    local directory_revision = ngx.ctx and ngx.ctx.directory_revision or ""
+    local canonical_groups = ngx.ctx and ngx.ctx.canonical_groups or nil
+    local can_cache = shared_cache ~= nil
+        and type(directory_revision) == "string"
+        and directory_revision ~= ""
+        and type(canonical_groups) == "string"
+    local epoch_before = can_cache and studio_context_invalidation.current_epoch(shared_cache, ref) or 0
+    local cache_key = ref
+        .. ":" .. tostring(epoch_before)
+        .. ":" .. user_id
+        .. ":" .. access_mode
+        .. ":" .. directory_revision
+        .. ":" .. (canonical_groups or "")
+    if can_cache then
         local cached_raw = shared_cache:get(cache_key)
         if type(cached_raw) == "string" and cached_raw ~= "" then
             local cached_decoded = cjson.decode(cached_raw)
@@ -132,8 +145,11 @@ function _M.load(ref, administrative)
         return nil, "Invalid response from Studio context service", ngx.HTTP_SERVICE_UNAVAILABLE
     end
 
-    if shared_cache then
-        shared_cache:set(cache_key, response.body, math.min(cache_ttl, 15))
+    if can_cache then
+        local epoch_after = studio_context_invalidation.current_epoch(shared_cache, ref)
+        if epoch_after == epoch_before then
+            shared_cache:safe_set(cache_key, response.body, math.min(cache_ttl, 15))
+        end
     end
     return context
 end

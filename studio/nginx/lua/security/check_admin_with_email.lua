@@ -7,6 +7,10 @@ if not email or email == "" then
     return ngx.exit(ngx.HTTP_UNAUTHORIZED)
 end
 
+if not require("security.csrf").enforce() then
+    return
+end
+
 local _, canonical_groups = user_context_headers.apply(email, groups)
 groups = canonical_groups
 local is_admin = admin_groups.is_admin(groups)

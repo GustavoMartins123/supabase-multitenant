@@ -2,6 +2,7 @@ local cjson = require("cjson.safe")
 local internal_hmac = require("security.internal_hmac")
 local service_key_version = require("cache.service_key_version")
 local ref_resolver = require("project_context.project_ref_resolver")
+local studio_context_invalidation = require("cache.studio_context_invalidation")
 
 if ngx.req.get_method() ~= "POST" then
     return ngx.exit(ngx.HTTP_METHOD_NOT_ALLOWED)
@@ -47,15 +48,12 @@ if not required_version then
     return ngx.exit(ngx.HTTP_SERVICE_UNAVAILABLE)
 end
 ngx.shared.service_key_metrics:incr("invalidation", 1, 0)
-local context_cache = ngx.shared.studio_context_cache
+local context_cache = ngx.shared and ngx.shared.studio_context_cache or nil
 if context_cache then
-    local prefix = project_ref .. ":"
-    local prefix_len = #prefix
-    local keys = context_cache:get_keys(0)
-    for _, key in ipairs(keys) do
-        if type(key) == "string" and key:sub(1, prefix_len) == prefix then
-            context_cache:delete(key)
-        end
+    local _, inv_err = studio_context_invalidation.invalidate(project_ref)
+    if inv_err then
+        ngx.log(ngx.ERR, "Falha ao invalidar contexto do Studio: ", inv_err)
+        return ngx.exit(ngx.HTTP_SERVICE_UNAVAILABLE)
     end
 end
 

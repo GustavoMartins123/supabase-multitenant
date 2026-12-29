@@ -69,7 +69,7 @@ local function resolve_target(uri)
         )
     end
 
-    local logflare_path = uri:match("^/_internal/logflare/(.*)$")
+    local logflare_path = uri:match("^/_internal/logflare/(.+)$")
     if logflare_path then
         return append_query("/api/internal/analytics/" .. logflare_path)
     end

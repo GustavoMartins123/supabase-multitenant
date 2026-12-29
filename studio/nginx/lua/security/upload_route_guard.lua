@@ -1,7 +1,12 @@
 local cjson = require("cjson.safe")
 
 require("security.forged_identity").strip()
-require("security.csrf").enforce()
+if not require("security.canonical_origin").enforce_host(true) then
+    return
+end
+if not require("security.csrf").enforce() then
+    return
+end
 
 local method = ngx.req.get_method()
 local uri = ngx.var.uri or ""

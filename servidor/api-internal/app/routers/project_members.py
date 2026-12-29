@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from typing import Literal
 from typing import Any
@@ -18,9 +19,22 @@ from app.dependencies import (
     upsert_project_member,
 )
 from app.schemas import AddMember
+from app.service_key_cache import invalidate_studio_context_cache
 from app.validation import parse_uuid_value, validate_project_ref
 
 router = APIRouter(tags=["project-members"])
+logger = logging.getLogger(__name__)
+
+
+async def _invalidate_context_best_effort(project_ref: str) -> None:
+    try:
+        await invalidate_studio_context_cache(project_ref)
+    except Exception as exc:
+        logger.warning(
+            "Failed to invalidate Studio context cache for %s: %s",
+            project_ref,
+            exc,
+        )
 
 
 class AvailableProjectUser(BaseModel):
@@ -142,6 +156,7 @@ async def add_member(
                 action="added" if existing_role is None else "updated",
                 actor_user_id=auth_user["db_user_id"],
             )
+    await _invalidate_context_best_effort(project_ref)
     return {"ok": True}
 
 
@@ -239,4 +254,5 @@ async def remove_member_by_ref(
                 actor_user_id=auth_user["db_user_id"],
             )
 
+    await _invalidate_context_best_effort(project_ref)
     return {"ok": True}

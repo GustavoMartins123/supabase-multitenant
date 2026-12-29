@@ -29,14 +29,14 @@ end
 
 local function allowed_methods(path)
     local endpoint = path:match("^api/endpoints/query/([%w._%-]+)$")
-    if endpoint and #endpoint <= 128 then
+    if endpoint and #endpoint <= 128 and endpoint ~= "." and endpoint ~= ".." then
         return { GET = true }, "GET"
     end
     if path == "api/backends" then
         return { GET = true, POST = true }, "GET, POST"
     end
     local backend_id = path:match("^api/backends/([%w_%-]+)$")
-    if backend_id and #backend_id <= 128 then
+    if backend_id and #backend_id <= 128 and backend_id ~= "." and backend_id ~= ".." then
         return { GET = true, PUT = true, DELETE = true }, "GET, PUT, DELETE"
     end
     if path == "api/sources" then
@@ -70,10 +70,14 @@ function M.check()
     local uri = ngx.var.uri or ""
     local path = uri:match("^/_internal/logflare/(.+)$")
     if not path then
-        return true
+        return error_result(ngx.HTTP_NOT_FOUND, "analytics_path_not_allowed", "Analytics path not allowed")
     end
 
-    if #path > 256 or path:find("..", 1, true) then
+    if #path > 256
+        or path:find("..", 1, true)
+        or path:find("//", 1, true)
+        or path:find("\\", 1, true)
+    then
         return error_result(ngx.HTTP_NOT_FOUND, "analytics_path_not_allowed", "Analytics path not allowed")
     end
 

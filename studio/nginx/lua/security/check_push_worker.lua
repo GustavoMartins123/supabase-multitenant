@@ -92,9 +92,9 @@ if math.abs(now - timestamp) > max_skew then
     return respond(ngx.HTTP_UNAUTHORIZED, "Expired internal signature")
 end
 
-local nonce_cache = ngx.shared.internal_hmac_nonces
+local nonce_cache = ngx.shared.push_worker_hmac_nonces
 if not nonce_cache then
-    ngx.log(ngx.ERR, "[PUSH] lua_shared_dict internal_hmac_nonces nao configurado")
+    ngx.log(ngx.ERR, "[PUSH] lua_shared_dict push_worker_hmac_nonces nao configurado")
     return ngx.exit(ngx.HTTP_INTERNAL_SERVER_ERROR)
 end
 
@@ -133,8 +133,12 @@ local nonce_key = service .. ":" .. nonce
 -- A timestamp slightly in the future remains valid longer than max_skew
 -- measured from this first request. Keep the nonce for the entire valid window.
 local nonce_ttl = math.max(1, timestamp + max_skew - now + 1)
-local nonce_added, nonce_err = nonce_cache:add(nonce_key, true, nonce_ttl)
+local nonce_added, nonce_err = nonce_cache:safe_add(nonce_key, true, nonce_ttl)
 if not nonce_added then
+    if nonce_err == "no memory" then
+        ngx.log(ngx.ERR, "[PUSH] Cache de nonces HMAC do push-worker cheio")
+        return respond(ngx.HTTP_SERVICE_UNAVAILABLE, "Internal nonce cache is full")
+    end
     ngx.log(ngx.WARN, "[PUSH] Nonce HMAC reutilizado ou invalido: ", nonce_err or "exists")
     return respond(ngx.HTTP_UNAUTHORIZED, "Replayed internal signature")
 end

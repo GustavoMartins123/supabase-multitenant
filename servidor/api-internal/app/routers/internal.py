@@ -150,12 +150,16 @@ def _reject_end_user_context(request: Request) -> None:
 
 
 def _analytics_allowed_methods(analytics_path: str) -> set[str] | None:
+    if not analytics_path or ".." in analytics_path or "//" in analytics_path or "\\" in analytics_path:
+        return None
     safe_segment = r"[A-Za-z0-9_.-]{1,128}"
-    if re.fullmatch(rf"api/endpoints/query/{safe_segment}", analytics_path):
+    endpoint_match = re.fullmatch(rf"api/endpoints/query/({safe_segment})", analytics_path)
+    if endpoint_match and endpoint_match.group(1) != ".":
         return {"GET"}
     if analytics_path == "api/backends":
         return {"GET", "POST"}
-    if re.fullmatch(rf"api/backends/{safe_segment}", analytics_path):
+    backend_match = re.fullmatch(rf"api/backends/({safe_segment})", analytics_path)
+    if backend_match and backend_match.group(1) != ".":
         return {"GET", "PUT", "DELETE"}
     if analytics_path == "api/sources":
         return {"GET"}
@@ -189,6 +193,7 @@ async def proxy_global_analytics(
     request: Request,
 ):
     _require_studio_nginx(request)
+    _reject_end_user_context(request)
 
     allowed_methods = _analytics_allowed_methods(analytics_path)
     if allowed_methods is None:

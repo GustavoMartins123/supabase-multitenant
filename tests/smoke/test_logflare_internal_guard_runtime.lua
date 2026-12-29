@@ -55,6 +55,23 @@ assert(ok == nil)
 assert(status == 401)
 assert(code == "analytics_internal_auth_failed")
 
+-- Empty or mismatched prefixes must fail closed.
+for _, bad_uri in ipairs({
+    "/_internal/logflare/",
+    "/_internal/logflare",
+    "/unexpected/path",
+    "/_internal/logflare/api/endpoints/query/.",
+    "/_internal/logflare/api/backends/..",
+    "/_internal/logflare/api//backends",
+    "/_internal/logflare/api\\backends",
+}) do
+    ngx.var.uri = bad_uri
+    ok, status, code = guard.check()
+    assert(ok == nil, "expected rejection for " .. bad_uri)
+    assert(status == 404, "expected 404 for " .. bad_uri)
+    assert(code == "analytics_path_not_allowed", "unexpected code for " .. bad_uri)
+end
+
 -- Unknown paths are rejected before any upstream proxying.
 ngx.var.uri = "/_internal/logflare/api/anything"
 ok, status, code = guard.check()

@@ -98,6 +98,10 @@ class RemoveMemberGuardTest(unittest.IsolatedAsyncioTestCase):
         self.known_user = True
         self.actor_is_owner = False
         self.audits: list = []
+        self.invalidated_refs: list[str] = []
+
+        async def _invalidate(project_ref: str) -> None:
+            self.invalidated_refs.append(project_ref)
 
         async def _auth(*args: object, **kwargs: object) -> dict:
             return {
@@ -139,6 +143,7 @@ class RemoveMemberGuardTest(unittest.IsolatedAsyncioTestCase):
             ),
             mock.patch.object(router, "get_project_member_row", _member_row),
             mock.patch.object(router, "audit_project_member_change", _audit),
+            mock.patch.object(router, "invalidate_studio_context_cache", _invalidate),
         ]
         for entered in patches:
             self.addCleanup(entered.stop)
@@ -156,6 +161,7 @@ class RemoveMemberGuardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 404)
         self.assertEqual(deletes(self.pool), [])
         self.assertEqual(self.audits, [])
+        self.assertEqual(self.invalidated_refs, [])
 
     async def test_non_member_uuid_is_404(self) -> None:
         self.target_role = None
@@ -173,6 +179,7 @@ class RemoveMemberGuardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(deletes(self.pool), [])
         self.assertEqual(self.audits, [])
+        self.assertEqual(self.invalidated_refs, [])
 
     async def test_admin_removal_with_other_admins_succeeds(self) -> None:
         self.actor_is_owner = True
@@ -182,6 +189,7 @@ class RemoveMemberGuardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body, {"ok": True})
         self.assertEqual(len(deletes(self.pool)), 1)
         self.assertEqual(len(self.audits), 1)
+        self.assertEqual(self.invalidated_refs, ["abcdefghijklmnopqrst"])
 
     async def test_owner_removal_stays_blocked(self) -> None:
         self.target_id = self.owner_id

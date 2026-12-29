@@ -1,6 +1,7 @@
 local cjson = require("cjson.safe")
 local lfs = require("lfs")
 local processor = require("admin_api.avatar_processor")
+local canonical_origin = require("security.canonical_origin")
 local store = require("admin_api.user_profile_store")
 local user_sync = require("admin_api.user_sync")
 
@@ -177,8 +178,21 @@ local function upload(email, profile, path)
         return respond_json(500, { error = marker_err or "failed to finalize avatar" })
     end
     local canonical_id = processor.normalize_uuid(profile.user_id)
-    local origin = ngx.var.studio_public_origin
-        or (ngx.var.scheme .. "://" .. ngx.var.http_host)
+    local origin, origin_err = canonical_origin.get()
+    if not origin then
+        os.remove(path)
+        os.remove(marker_path(path))
+        if had_previous then
+            os.rename(backup_path, path)
+            if had_previous_marker then
+                processor.write_marker(path)
+            end
+        end
+        return respond_json(
+            ngx.HTTP_SERVICE_UNAVAILABLE,
+            { error = origin_err or "canonical_origin_unavailable" }
+        )
+    end
     local picture = origin
         .. "/api/users/"
         .. canonical_id

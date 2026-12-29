@@ -61,11 +61,25 @@ class StudioRuntimeContractTests(unittest.TestCase):
         self.assertIn('content_type = "application/json; charset=utf-8"', handler)
         self.assertIn("ngx.redirect", handler)
 
-    def test_public_origin_uses_the_actual_request_authority(self) -> None:
+    def test_public_origin_uses_only_the_canonical_origin_file(self) -> None:
         nginx_conf = (ROOT / "studio/nginx/nginx.conf").read_text(encoding="utf-8")
-        self.assertIn('set $studio_public_origin "$scheme://$http_host";', nginx_conf)
-        self.assertNotIn('$scheme://$host:9091', nginx_conf)
-        self.assertIn("return 301 https://$http_host$request_uri;", nginx_conf)
+        authelia_proxy = (
+            ROOT / "studio/nginx/lua/snippets/authelia_proxy.conf"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "set_by_lua_file $studio_public_origin "
+            "/usr/local/openresty/lualib/utils/studio_public_origin.lua;",
+            nginx_conf,
+        )
+        self.assertIn(
+            "set_by_lua_file $studio_public_host "
+            "/usr/local/openresty/lualib/utils/studio_public_host.lua;",
+            nginx_conf,
+        )
+        self.assertIn("security/canonical_redirect.lua;", nginx_conf)
+        self.assertNotIn("$http_host", nginx_conf)
+        self.assertNotIn("$http_host", authelia_proxy)
+        self.assertNotIn("$scheme://$host:9091", nginx_conf)
 
     def test_flutter_centralizes_json_and_authentication_navigation(self) -> None:
         flutter_lib = ROOT / "studio/seletor_de_projetos/lib"

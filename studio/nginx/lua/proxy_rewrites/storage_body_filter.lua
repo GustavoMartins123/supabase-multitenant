@@ -1,4 +1,5 @@
 local cjson = require("utils.json")
+local canonical_origin = require("security.canonical_origin")
 
 local function process_platform_response()
     local mode = ngx.ctx.storage_platform_response_mode
@@ -90,7 +91,7 @@ if ngx.ctx.process_sign_response and not ngx.ctx.sign_response_processed then
 
     local context = ngx.ctx.studio_project_context
     local origin = ngx.var.studio_public_origin or ""
-    if type(context) ~= "table" or not context.ref or origin == "" then
+    if type(context) ~= "table" or not context.ref or not canonical_origin.is_valid_origin(origin) then
         ngx.log(ngx.ERR, "Contexto do projeto ausente ao montar signed URL")
         ngx.arg[1] = raw_body
         return

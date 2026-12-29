@@ -38,13 +38,7 @@ async def close_service_key_cache_clients() -> None:
         await client.aclose()
 
 
-async def invalidate_service_key_cache(project_ref: str, version: int) -> None:
-    project_ref = validate_public_ref(project_ref)
-    url = f"{STUDIO_CACHE_INVALIDATION_URL}/internal/cache/service-key/{project_ref}"
-    body = json.dumps(
-        {"project_key_version": version},
-        separators=(",", ":"),
-    ).encode("utf-8")
+async def _post_invalidation(url: str, body: bytes, label: str) -> None:
     headers = {
         "Content-Type": "application/json",
         **build_internal_hmac_headers(
@@ -94,6 +88,20 @@ async def invalidate_service_key_cache(project_ref: str, version: int) -> None:
                         service="projects-api",
                     )
                 )
-    raise RuntimeError(
-        f"service key cache invalidation failed after 3 attempts: {last_error}"
-    )
+    raise RuntimeError(f"{label} failed after 3 attempts: {last_error}")
+
+
+async def invalidate_service_key_cache(project_ref: str, version: int) -> None:
+    project_ref = validate_public_ref(project_ref)
+    url = f"{STUDIO_CACHE_INVALIDATION_URL}/internal/cache/service-key/{project_ref}"
+    body = json.dumps(
+        {"project_key_version": version},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    await _post_invalidation(url, body, "service key cache invalidation")
+
+
+async def invalidate_studio_context_cache(project_ref: str) -> None:
+    project_ref = validate_public_ref(project_ref)
+    url = f"{STUDIO_CACHE_INVALIDATION_URL}/internal/cache/studio-context/{project_ref}"
+    await _post_invalidation(url, b"{}", "studio context cache invalidation")

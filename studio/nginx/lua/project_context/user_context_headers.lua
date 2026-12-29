@@ -15,6 +15,7 @@ function M.apply(email, groups)
     if not entry.is_active then return ngx.exit(ngx.HTTP_FORBIDDEN) end
     groups = table.concat(entry.groups, ",")
     ngx.ctx.canonical_groups = groups
+    ngx.ctx.directory_revision = canonical.revision
     local user_id = entry.id
     local user_data = {username=entry.username, display_name=entry.display_name, user_uuid=entry.id}
 

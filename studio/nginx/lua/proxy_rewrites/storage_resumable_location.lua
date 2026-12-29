@@ -13,7 +13,10 @@ if not suffix then
 end
 
 local origin = ngx.var.studio_public_origin or ""
-if origin == "" then
+local valid_origin = type(origin) == "string"
+    and not origin:find("%c")
+    and origin:match("^https://[^/%s@?#\\]+$") ~= nil
+if not valid_origin then
     ngx.log(ngx.ERR, "Origem publica do Studio ausente ao reescrever Location do tus")
     return
 end

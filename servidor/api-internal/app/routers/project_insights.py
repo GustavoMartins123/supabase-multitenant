@@ -3,6 +3,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import logging
 import re
 import time
 import weakref
@@ -29,9 +30,11 @@ from app.routers.internal import get_cached_project_file_size_limit
 from app.routers.lifecycle import get_project_status
 from app.runtime_config import NGINX_HMAC_SECRET, PG_META_CRYPTO_KEY, PG_META_INTERNAL_URL
 from app.schemas import TransferBody
+from app.service_key_cache import invalidate_studio_context_cache
 from app.validation import parse_uuid_value, validate_project_ref
 
 router = APIRouter(tags=["project-insights"])
+logger = logging.getLogger(__name__)
 _DEFAULT_ASYNC_CLIENT = httpx.AsyncClient
 _DEFAULT_GET_FILE_SIZE_LIMIT = _get_project_file_size_limit
 _DEFAULT_GET_STORAGE_LIMIT_TOKEN = _get_project_storage_limit_token
@@ -329,6 +332,15 @@ async def transfer_project(
                     action="owner_transfer",
                     actor_user_id=auth_user["db_user_id"],
                 )
+
+    try:
+        await invalidate_studio_context_cache(project_ref)
+    except Exception as exc:
+        logger.warning(
+            "Failed to invalidate Studio context cache for %s: %s",
+            project_ref,
+            exc,
+        )
 
     return {
         "project": project_ref,

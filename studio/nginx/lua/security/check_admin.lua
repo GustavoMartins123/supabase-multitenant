@@ -1,3 +1,7 @@
+if not require("security.csrf").enforce() then
+    return
+end
+
 local groups = ngx.var.authelia_groups or ""
 local email = ngx.var.authelia_email or ""
 local admin_groups = require("security.admin_groups")

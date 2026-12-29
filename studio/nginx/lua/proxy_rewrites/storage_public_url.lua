@@ -1,4 +1,5 @@
 local cjson = require("utils.json")
+local canonical_origin = require("security.canonical_origin")
 local internal_hmac = require("security.internal_hmac")
 
 local _M = {}
@@ -34,7 +35,7 @@ function _M.handle(context)
     end
 
     local origin = ngx.var.studio_public_origin or ""
-    if origin == "" or type(context) ~= "table" or not context.ref then
+    if not canonical_origin.is_valid_origin(origin) or type(context) ~= "table" or not context.ref then
         return reject(
             ngx.HTTP_INTERNAL_SERVER_ERROR,
             "storage_platform_public_origin_missing",
