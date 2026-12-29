@@ -4,7 +4,7 @@
 ARG SUPABASE_STUDIO_COMMIT=20290c71bdc48bef1720bfe7d292f3b9e6154f7d
 ARG SUPABASE_STUDIO_REPOSITORY=https://github.com/supabase/supabase.git
 
-FROM node:22.24.0-trixie-slim AS runtime
+FROM node:26.15.0-trixie-slim AS runtime
 RUN apt-get update -qq && \
     apt-get install -y --no-install-recommends ca-certificates && \
     rm -rf /var/lib/apt/lists/* && \
