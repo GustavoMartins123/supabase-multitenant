@@ -97,6 +97,20 @@ done
 [[ "$assistant_execution_hmac" != "$studio_analytics_hmac" ]] \
   || fail "ASSISTANT_EXECUTION_HMAC_SECRET deve ser distinto de STUDIO_ANALYTICS_HMAC_SECRET"
 
+edge_bundler_hmac="$(env_value "$SERVER_ENV" EDGE_BUNDLER_HMAC_SECRET)"
+[[ "$edge_bundler_hmac" =~ ^[0-9a-f]{64}$ ]] \
+  || fail "EDGE_BUNDLER_HMAC_SECRET deve conter 64 caracteres hexadecimais minusculos"
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?EDGE_BUNDLER_HMAC_SECRET[[:space:]]*=' "$STUDIO_ENV"; then
+  fail "EDGE_BUNDLER_HMAC_SECRET nao pode constar em studio/.env"
+fi
+for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET STUDIO_GATEWAY_HMAC_SECRET PROJECTS_API_HMAC_SECRET ASSISTANT_EXECUTION_HMAC_SECRET ACCESS_ADMISSION_SECRET ACCESS_RATE_REDIS_PASSWORD; do
+  hmac_value="$(env_value "$SERVER_ENV" "$hmac_key")"
+  [[ "$edge_bundler_hmac" != "$hmac_value" ]] \
+    || fail "EDGE_BUNDLER_HMAC_SECRET deve ser distinto de $hmac_key"
+done
+[[ "$edge_bundler_hmac" != "$studio_analytics_hmac" ]] \
+  || fail "EDGE_BUNDLER_HMAC_SECRET deve ser distinto de STUDIO_ANALYTICS_HMAC_SECRET"
+
 assistant_secrets_dir="$ROOT_DIR/studio/secrets/assistant"
 assistant_exec_file="$assistant_secrets_dir/EXECUTION_HMAC_SECRET"
 [[ -f "$assistant_exec_file" ]] \

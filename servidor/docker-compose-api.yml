@@ -170,7 +170,7 @@ services:
     build:
       context: ./edge-bundler
     environment:
-      EDGE_BUNDLER_HMAC_SECRET: ${EDGE_BUNDLER_HMAC_SECRET:-}
+      EDGE_BUNDLER_HMAC_SECRET: ${EDGE_BUNDLER_HMAC_SECRET:?defina EDGE_BUNDLER_HMAC_SECRET}
     restart: unless-stopped
     logging: *vector-logging
     networks: [rede-supabase]
@@ -245,7 +245,7 @@ services:
       PG_META_ALLOWED_HOSTS: postgres-meta-global
       ANALYTICS_INTERNAL_URL: http://analytics:4000
       EDGE_BUNDLER_URL: http://edge-bundler:18030
-      EDGE_BUNDLER_HMAC_SECRET: ${EDGE_BUNDLER_HMAC_SECRET:-}
+      EDGE_BUNDLER_HMAC_SECRET: ${EDGE_BUNDLER_HMAC_SECRET:?defina EDGE_BUNDLER_HMAC_SECRET}
       EDGE_DB_HOST: supabase-db
       STORAGE_S3_REGION: ${STORAGE_S3_REGION:-us-east-1}
     volumes:

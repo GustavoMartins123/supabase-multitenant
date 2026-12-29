@@ -153,6 +153,7 @@ class SetupSecretGenerationContract(unittest.TestCase):
             "ACCESS_ADMISSION_SECRET",
             "ACCESS_RATE_REDIS_PASSWORD",
             "ASSISTANT_EXECUTION_HMAC_SECRET",
+            "EDGE_BUNDLER_HMAC_SECRET",
         ):
             with self.subTest(key=key):
                 self.assertIn(key, self.setup)
@@ -173,6 +174,27 @@ class SetupSecretGenerationContract(unittest.TestCase):
             "ASSISTANT_EXECUTION_HMAC_SECRET",
             (ROOT / "studio" / ".env.example").read_text(encoding="utf-8"),
         )
+        self.assertIn(
+            "EDGE_BUNDLER_HMAC_SECRET=$(env_secret servidor/.env EDGE_BUNDLER_HMAC_SECRET generate_hmac_secret)",
+            self.setup,
+        )
+        self.assertIn(
+            'safe_sed "s|^EDGE_BUNDLER_HMAC_SECRET=.*|EDGE_BUNDLER_HMAC_SECRET=$EDGE_BUNDLER_HMAC_SECRET|g" servidor/.env',
+            self.setup,
+        )
+        self.assertNotIn(
+            'safe_sed "s|^EDGE_BUNDLER_HMAC_SECRET=.*|EDGE_BUNDLER_HMAC_SECRET=$EDGE_BUNDLER_HMAC_SECRET|g" studio/.env',
+            self.setup,
+        )
+        self.assertNotIn(
+            "EDGE_BUNDLER_HMAC_SECRET",
+            (ROOT / "studio" / ".env.example").read_text(encoding="utf-8"),
+        )
+        api_compose = (ROOT / "servidor" / "docker-compose-api.yml").read_text(encoding="utf-8")
+        bundler_block = api_compose.split("\n  edge-bundler:", 1)[1].split("\n  projects-api:", 1)[0]
+        api_block = api_compose.split("\n  projects-api:", 1)[1].split("\n  postgres-meta-global:", 1)[0]
+        self.assertIn("EDGE_BUNDLER_HMAC_SECRET: ${EDGE_BUNDLER_HMAC_SECRET:?", bundler_block)
+        self.assertIn("EDGE_BUNDLER_HMAC_SECRET: ${EDGE_BUNDLER_HMAC_SECRET:?", api_block)
         studio_compose = (ROOT / "studio" / "docker-compose.yml").read_text(encoding="utf-8")
         nginx_block = studio_compose.split("\n  nginx:", 1)[1].split("\n  studio-assistant:", 1)[0]
         assistant_block = studio_compose.split("\n  studio-assistant:", 1)[1].split("\n  studio:", 1)[0]
@@ -202,6 +224,7 @@ class SetupSecretGenerationContract(unittest.TestCase):
                 "STUDIO_GATEWAY_HMAC_SECRET": key_hex("5"),
                 "PROJECTS_API_HMAC_SECRET": key_hex("6"),
                 "ASSISTANT_EXECUTION_HMAC_SECRET": key_hex("0"),
+                "EDGE_BUNDLER_HMAC_SECRET": key_hex("9"),
                 "ACCESS_ADMISSION_SECRET": key_hex("7"),
                 "ACCESS_RATE_REDIS_PASSWORD": key_hex("8"),
                 "KEY_AUTHORIZER_DB_PASSWORD": key_hex("a"),
@@ -286,13 +309,19 @@ class SetupSecretGenerationContract(unittest.TestCase):
                 ("servidor/.env", "ASSISTANT_EXECUTION_HMAC_SECRET", "5" * 64, "STUDIO_GATEWAY_HMAC_SECRET"),
                 ("studio/secrets/assistant/EXECUTION_HMAC_SECRET", None, "d" * 64, "diverge"),
                 ("studio/.env", "ASSISTANT_EXECUTION_HMAC_SECRET", "0" * 64, "studio/.env"),
+                ("servidor/.env", "EDGE_BUNDLER_HMAC_SECRET", "A" * 64, "EDGE_BUNDLER_HMAC_SECRET"),
+                ("servidor/.env", "EDGE_BUNDLER_HMAC_SECRET", "0" * 64, "ASSISTANT_EXECUTION_HMAC_SECRET"),
+                ("studio/.env", "EDGE_BUNDLER_HMAC_SECRET", "9" * 64, "studio/.env"),
             ]
             for rel, key, bad_val, expected_msg in cases:
                 with self.subTest(key=key or rel, bad_val=bad_val[:8]):
                     self._seed_valid_env_tree(root)
                     if key is None:
                         (root / rel).write_text(bad_val + "\n", encoding="utf-8")
-                    elif rel == "studio/.env" and key == "ASSISTANT_EXECUTION_HMAC_SECRET":
+                    elif rel == "studio/.env" and key in {
+                        "ASSISTANT_EXECUTION_HMAC_SECRET",
+                        "EDGE_BUNDLER_HMAC_SECRET",
+                    }:
                         with (root / rel).open("a", encoding="utf-8") as handle:
                             handle.write(f"{key}={bad_val}\n")
                     else:
@@ -346,6 +375,25 @@ class SetupSecretGenerationContract(unittest.TestCase):
             self._seed_valid_env_tree(root)
             with (root / "studio/.env").open("a", encoding="utf-8") as handle:
                 handle.write(f"ASSISTANT_EXECUTION_HMAC_SECRET={'0' * 64}\n")
+            res = subprocess.run([bash, "-c", script], cwd=root, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("studio/.env", res.stderr)
+
+            self._seed_valid_env_tree(root)
+            self._replace_env_key(root / "servidor/.env", "EDGE_BUNDLER_HMAC_SECRET", "0" * 64)
+            res = subprocess.run([bash, "-c", script], cwd=root, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("EDGE_BUNDLER_HMAC_SECRET", res.stderr)
+
+            self._seed_valid_env_tree(root)
+            self._replace_env_key(root / "servidor/.env", "EDGE_BUNDLER_HMAC_SECRET", "A" * 64)
+            res = subprocess.run([bash, "-c", script], cwd=root, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("EDGE_BUNDLER_HMAC_SECRET", res.stderr)
+
+            self._seed_valid_env_tree(root)
+            with (root / "studio/.env").open("a", encoding="utf-8") as handle:
+                handle.write(f"EDGE_BUNDLER_HMAC_SECRET={'9' * 64}\n")
             res = subprocess.run([bash, "-c", script], cwd=root, capture_output=True, text=True)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("studio/.env", res.stderr)

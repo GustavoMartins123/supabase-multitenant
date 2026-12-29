@@ -32,6 +32,7 @@ def environment():
             "STUDIO_GATEWAY_HMAC_SECRET": "g" * 32,
             "PROJECTS_API_HMAC_SECRET": "p" * 32,
             "ASSISTANT_EXECUTION_HMAC_SECRET": "5" * 64,
+            "EDGE_BUNDLER_HMAC_SECRET": "6" * 64,
             "LOGFLARE_PRIVATE_ACCESS_TOKEN": "l" * 32,
             "PROJECT_SECRETS_MASTER_KEY": Fernet.generate_key().decode(),
             "PG_META_CRYPTO_KEY": Fernet.generate_key().decode(),

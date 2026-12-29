@@ -67,6 +67,7 @@ def main():
             'STUDIO_SERVICE_KEY_ENCRYPTION_KEY':base64.urlsafe_b64encode(b'2'*32).decode(),
             'NGINX_HMAC_SECRET':'n'*48,'STUDIO_GATEWAY_HMAC_SECRET':'1'*64,'PROJECTS_API_HMAC_SECRET':'2'*64,
             'ASSISTANT_EXECUTION_HMAC_SECRET':'5'*64,
+            'EDGE_BUNDLER_HMAC_SECRET':'6'*64,
             'INTERNAL_HMAC_NONCE_STORE_PATH':'/tmp/hmac-nonces.zst',
             'LOGFLARE_PRIVATE_ACCESS_TOKEN':'synthetic-test-logflare','HOST_AGENT_HMAC_SECRET':'h'*32,
             'STUDIO_CACHE_INVALIDATION_URL':'http://functions-api:19090','STUDIO_CACHE_INVALIDATION_CA_FILE':'',

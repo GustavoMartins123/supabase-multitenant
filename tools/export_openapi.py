@@ -31,6 +31,7 @@ _env("NGINX_HMAC_SECRET", "v" * 32)
 _env("STUDIO_GATEWAY_HMAC_SECRET", "u" * 32)
 _env("PROJECTS_API_HMAC_SECRET", "t" * 32)
 _env("ASSISTANT_EXECUTION_HMAC_SECRET", "5" * 64)
+_env("EDGE_BUNDLER_HMAC_SECRET", "6" * 64)
 _env("LOGFLARE_PRIVATE_ACCESS_TOKEN", "s" * 16)
 
 TARGET = ROOT / "docs" / "api" / "openapi.json"

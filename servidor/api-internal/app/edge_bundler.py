@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import PurePosixPath
 import re
+import secrets
 import time
 from urllib.parse import unquote, urlsplit
 
@@ -29,13 +30,6 @@ JSR_SPEC_RE = re.compile(
 )
 NODE_SPEC_RE = re.compile(r"^node:[a-z0-9_./-]+$")
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-STATIC_IMPORT_RE = re.compile(
-    r"""(?:^|[;\r\n\u2028\u2029}])\s*(?:import\s*(?:(?:type\s+)?(?:[\w$*,\s{}]*?)\bfrom\s*)?|export\s*(?:type\b\s*)?(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*)(['"])((?:\\.|(?!\1)[^\r\n\u2028\u2029])*)\1""",
-    re.MULTILINE,
-)
-DYNAMIC_IMPORT_RE = re.compile(
-    r"""(?<![.\w$])import\s*\(\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1\s*(?:,|\))"""
-)
 
 REGISTRY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$")
 NPM_SCOPE_RE = re.compile(r"^@[a-z0-9][a-z0-9._-]{0,127}$")
@@ -369,22 +363,6 @@ def _lex_js(source: str) -> list[tuple[str, str]]:
         last_sig_val = ch
 
     return tokens
-
-
-def _strip_js_comments(source: str) -> str:
-    """Strip JS/TS comments while preserving quoted, regex, and template string literals."""
-    out: list[str] = []
-    for kind, val in _lex_js(source):
-        if kind == "comment_line":
-            continue
-        if kind == "comment_block":
-            out.append("\n" if any(ch in val for ch in _JS_LINE_TERMS) else " ")
-            continue
-        if kind == "nl":
-            out.append("\n")
-            continue
-        out.append(val)
-    return "".join(out)
 
 
 def _decode_js_string_literal(token_text: str, source_name: str = "<source>") -> str:
@@ -973,14 +951,26 @@ def _bundler_url() -> str:
     return url
 
 
+_HMAC_SECRET_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
 def _sign_bundler_request(raw_body: bytes) -> dict[str, str]:
     headers = {"Content-Type": "application/json"}
-    secret = (os.environ.get("EDGE_BUNDLER_HMAC_SECRET") or "").strip()
-    if not secret:
-        raise BundleBuildError("Edge Function dependency bundling is not configured: set EDGE_BUNDLER_HMAC_SECRET for projects-api and edge-bundler")
+    secret = os.environ.get("EDGE_BUNDLER_HMAC_SECRET") or ""
+    if not _HMAC_SECRET_RE.fullmatch(secret):
+        raise BundleBuildError(
+            "Edge Function dependency bundling is not configured: "
+            "EDGE_BUNDLER_HMAC_SECRET must be 64 lowercase hexadecimal characters"
+        )
     ts = str(int(time.time()))
-    mac = hmac.new(secret.encode("utf-8"), f"{ts}.".encode("ascii") + raw_body, hashlib.sha256).hexdigest()
+    nonce = secrets.token_hex(32)
+    mac = hmac.new(
+        secret.encode("utf-8"),
+        f"{ts}.{nonce}.".encode("ascii") + raw_body,
+        hashlib.sha256,
+    ).hexdigest()
     headers["X-Edge-Bundler-Timestamp"] = ts
+    headers["X-Edge-Bundler-Nonce"] = nonce
     headers["X-Edge-Bundler-Signature"] = mac
     return headers
 

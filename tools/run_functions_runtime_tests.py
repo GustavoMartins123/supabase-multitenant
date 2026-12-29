@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -663,7 +664,7 @@ def main() -> None:
             built_bundler_img = True
             # The bundler refuses private addresses inside its own bridge subnets, so the mock shares the
             # bundler's network namespace and is reached over loopback through the bundler's test-only switch.
-            bundler_hmac = 'runtime-test-bundler-hmac-secret'
+            bundler_hmac = hashlib.sha256(b'runtime-test-bundler-hmac-secret').hexdigest()
             bundler_c = f'{prefix}-bundler'
             docker('run', '-d', '--name', bundler_c, '--network', network,
                    '--add-host', 'npmreg.internal:127.0.0.1', '--add-host', 'jsrreg.internal:127.0.0.1',
@@ -706,13 +707,15 @@ def main() -> None:
                 def call_bundler(payload_obj: dict) -> httpx.Response:
                     raw = json.dumps(payload_obj, separators=(',', ':'), ensure_ascii=True).encode('utf-8')
                     ts = str(int(time.time()))
-                    sig = hmac.new(bundler_hmac.encode('utf-8'), f'{ts}.'.encode('ascii') + raw, hashlib.sha256).hexdigest()
+                    nonce = secrets.token_hex(32)
+                    sig = hmac.new(bundler_hmac.encode('utf-8'), f'{ts}.{nonce}.'.encode('ascii') + raw, hashlib.sha256).hexdigest()
                     return bclient.post(
                         f'{b_origin}/bundle',
                         content=raw,
                         headers={
                             'Content-Type': 'application/json',
                             'X-Edge-Bundler-Timestamp': ts,
+                            'X-Edge-Bundler-Nonce': nonce,
                             'X-Edge-Bundler-Signature': sig,
                         },
                     )

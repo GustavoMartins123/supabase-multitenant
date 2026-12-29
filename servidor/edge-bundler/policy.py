@@ -23,13 +23,6 @@ JSR_SPEC_RE = re.compile(
 )
 NODE_SPEC_RE = re.compile(r"^node:[a-z0-9_./-]+$")
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-STATIC_IMPORT_RE = re.compile(
-    r"""(?:^|[;\r\n\u2028\u2029}])\s*(?:import\s*(?:(?:type\s+)?(?:[\w$*,\s{}]*?)\bfrom\s*)?|export\s*(?:type\b\s*)?(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*)(['"])((?:\\.|(?!\1)[^\r\n\u2028\u2029])*)\1""",
-    re.MULTILINE,
-)
-DYNAMIC_IMPORT_RE = re.compile(
-    r"""(?<![.\w$])import\s*\(\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1\s*(?:,|\))"""
-)
 
 REGISTRY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}$")
 NPM_SCOPE_RE = re.compile(r"^@[a-z0-9][a-z0-9._-]{0,127}$")
@@ -363,22 +356,6 @@ def _lex_js(source: str) -> list[tuple[str, str]]:
         last_sig_val = ch
 
     return tokens
-
-
-def _strip_js_comments(source: str) -> str:
-    """Strip JS/TS comments while preserving quoted, regex, and template string literals."""
-    out: list[str] = []
-    for kind, val in _lex_js(source):
-        if kind == "comment_line":
-            continue
-        if kind == "comment_block":
-            out.append("\n" if any(ch in val for ch in _JS_LINE_TERMS) else " ")
-            continue
-        if kind == "nl":
-            out.append("\n")
-            continue
-        out.append(val)
-    return "".join(out)
 
 
 def _decode_js_string_literal(token_text: str, source_name: str = "<source>") -> str:
@@ -819,6 +796,13 @@ def normalize_ca_pem(raw_pem: str | None) -> str:
     if not blocks or cleaned[pos:].strip():
         raise DependencyPolicyError("Custom CA PEM must contain valid -----BEGIN CERTIFICATE----- block(s)")
     return "\n".join(blocks)
+
+
+def validate_registry_name(name: str) -> str:
+    clean = str(name or "").strip()
+    if not REGISTRY_NAME_RE.fullmatch(clean):
+        raise DependencyPolicyError("Registry name must start with alphanumeric and use 1-80 safe characters")
+    return clean
 
 
 def validate_registry_url(raw_url: str, *, allow_private_network: bool = False) -> tuple[str, str, int, str]:

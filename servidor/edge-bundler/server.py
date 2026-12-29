@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 from contextlib import suppress
 import hashlib
+import heapq
 import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,7 +13,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
-import select
+import selectors
 import shutil
 import socket
 import subprocess
@@ -28,6 +29,8 @@ from policy import (
     DependencyPolicyError,
     MAX_ESZIP_BYTES,
     MAX_FILES,
+    PRIVATE_HOSTNAME_RE,
+    PUBLIC_HOSTNAME_RE,
     validate_dependency_policy,
     validate_registries_payload,
 )
@@ -35,10 +38,13 @@ from policy import (
 MAX_REQUEST_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_SOURCE_BYTES = 6 * 1024 * 1024
 MAX_HMAC_SKEW_SECONDS = 60
-REGISTRY_HOST_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
-PRIVATE_REGISTRY_HOST_RE = re.compile(
-    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*"
-)
+REQUEST_READ_TIMEOUT_SECONDS = 30.0
+PROXY_IDLE_TIMEOUT_SECONDS = 30.0
+_HMAC_SECRET_RE = re.compile(r"^[0-9a-f]{64}$")
+_HMAC_TIMESTAMP_RE = re.compile(r"^[1-9][0-9]*$")
+_HMAC_NONCE_RE = re.compile(r"^[0-9a-f]{32,128}$")
+_HMAC_SIGNATURE_RE = re.compile(r"^[0-9a-f]{64}$")
+_CONTENT_LENGTH_RE = re.compile(r"^[0-9]+$")
 SYSTEM_CA_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
 _ESZIP_FILE_URI_RE = re.compile(rb"file://[^\x00-\x20\x7f\"'<>\\]*")
 _THIS_NET_V4 = ipaddress.ip_network("0.0.0.0/8")
@@ -73,7 +79,7 @@ def allowed_registries() -> frozenset[str]:
         if (
             host == "localhost"
             or host.endswith((".local", ".internal", ".localhost", ".test", ".invalid"))
-            or not REGISTRY_HOST_RE.fullmatch(host)
+            or not PUBLIC_HOSTNAME_RE.fullmatch(host)
         ):
             raise BundleBuildError(f"Invalid package registry hostname configured: {host}")
         hosts.add(host)
@@ -89,7 +95,7 @@ def allowed_private_registry_hosts() -> frozenset[str]:
         host = part.strip().lower().rstrip(".")
         if not host:
             continue
-        if host == "localhost" or host.endswith((".localhost", ".invalid")) or not PRIVATE_REGISTRY_HOST_RE.fullmatch(host):
+        if host == "localhost" or host.endswith((".localhost", ".invalid")) or not PRIVATE_HOSTNAME_RE.fullmatch(host):
             raise BundleBuildError(f"Invalid private package registry hostname configured: {host}")
         hosts.add(host)
     return frozenset(hosts)
@@ -191,11 +197,19 @@ def _is_allowed_ip(raw_ip: str, *, allow_private: bool = False) -> bool:
 class _RegistryConnectProxy:
     """Ephemeral localhost HTTPS CONNECT proxy restricted to explicitly approved registry endpoints."""
 
-    def __init__(self, endpoints: frozenset[str] | dict[tuple[str, int], bool]):
+    def __init__(
+        self,
+        endpoints: frozenset[str] | dict[tuple[str, int], bool],
+        *,
+        idle_timeout: float = PROXY_IDLE_TIMEOUT_SECONDS,
+    ):
         if isinstance(endpoints, frozenset):
             self._endpoints: dict[tuple[str, int], bool] = {(host.lower(), 443): False for host in endpoints}
         else:
             self._endpoints = {(host.lower(), int(port)): bool(priv) for (host, port), priv in endpoints.items()}
+        if idle_timeout <= 0:
+            raise ValueError("idle_timeout must be positive")
+        self._idle_timeout = float(idle_timeout)
         self._server: socket.socket | None = None
         self._stop = False
         self._thread: threading.Thread | None = None
@@ -232,8 +246,111 @@ class _RegistryConnectProxy:
                 break
             threading.Thread(target=self._handle_client, args=(client,), daemon=True).start()
 
+    def _relay_tunnel(
+        self,
+        client: socket.socket,
+        upstream: socket.socket,
+        initial_upstream: bytes = b"",
+    ) -> None:
+        for sock in (client, upstream):
+            with suppress(OSError):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        client.setblocking(False)
+        upstream.setblocking(False)
+        peer_of = {client: upstream, upstream: client}
+        pending: dict[socket.socket, bytearray] = {
+            client: bytearray(),
+            upstream: bytearray(initial_upstream),
+        }
+        read_open: dict[socket.socket, bool] = {client: True, upstream: True}
+        write_open: dict[socket.socket, bool] = {client: True, upstream: True}
+        registered: dict[socket.socket, int] = {}
+        last_activity = time.monotonic()
+
+        with selectors.DefaultSelector() as sel:
+            def sync_events() -> None:
+                for sock in (client, upstream):
+                    peer = peer_of[sock]
+                    mask = 0
+                    if read_open[sock] and not pending[peer] and write_open[peer]:
+                        mask |= selectors.EVENT_READ
+                    if pending[sock] and write_open[sock]:
+                        mask |= selectors.EVENT_WRITE
+                    prev = registered.get(sock, 0)
+                    if mask == prev:
+                        continue
+                    if mask == 0:
+                        sel.unregister(sock)
+                        registered.pop(sock, None)
+                    elif prev == 0:
+                        sel.register(sock, mask)
+                        registered[sock] = mask
+                    else:
+                        sel.modify(sock, mask)
+                        registered[sock] = mask
+
+            def close_write(sock: socket.socket) -> None:
+                if write_open[sock]:
+                    write_open[sock] = False
+                    with suppress(OSError):
+                        sock.shutdown(socket.SHUT_WR)
+
+            while not self._stop and (write_open[client] or write_open[upstream]):
+                for sock in (client, upstream):
+                    peer = peer_of[sock]
+                    if not read_open[sock] and not pending[peer] and write_open[peer]:
+                        close_write(peer)
+                if not (write_open[client] or write_open[upstream]):
+                    break
+                sync_events()
+                if not registered:
+                    break
+                remaining = self._idle_timeout - (time.monotonic() - last_activity)
+                if remaining <= 0:
+                    break
+                events = sel.select(timeout=min(1.0, remaining))
+                if not events:
+                    if (time.monotonic() - last_activity) >= self._idle_timeout:
+                        break
+                    continue
+                for key, mask in events:
+                    sock = key.fileobj
+                    if not isinstance(sock, socket.socket):
+                        return
+                    peer = peer_of[sock]
+                    if (mask & selectors.EVENT_WRITE) and pending[sock] and write_open[sock]:
+                        try:
+                            sent = sock.send(pending[sock])
+                        except (BlockingIOError, InterruptedError):
+                            pass
+                        except OSError:
+                            return
+                        else:
+                            if sent <= 0:
+                                return
+                            del pending[sock][:sent]
+                            last_activity = time.monotonic()
+                            if not pending[sock] and not read_open[peer]:
+                                close_write(sock)
+                    if (mask & selectors.EVENT_READ) and read_open[sock] and not pending[peer] and write_open[peer]:
+                        try:
+                            data = sock.recv(65536)
+                        except (BlockingIOError, InterruptedError):
+                            pass
+                        except OSError:
+                            return
+                        else:
+                            if not data:
+                                read_open[sock] = False
+                                if not pending[peer]:
+                                    close_write(peer)
+                            else:
+                                last_activity = time.monotonic()
+                                pending[peer].extend(data)
+
     def _handle_client(self, client: socket.socket) -> None:
         upstream: socket.socket | None = None
+        tunnel_established = False
         try:
             client.settimeout(10.0)
             buf = b""
@@ -242,7 +359,11 @@ class _RegistryConnectProxy:
                 if not chunk:
                     return
                 buf += chunk
-            head = buf.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+            if b"\r\n\r\n" not in buf:
+                client.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                return
+            header_bytes, initial_upstream = buf.split(b"\r\n\r\n", 1)
+            head = header_bytes.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
             parts = head.split(" ", 2)
             if len(parts) != 3 or parts[0].upper() != "CONNECT" or ":" not in parts[1]:
                 client.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
@@ -272,23 +393,14 @@ class _RegistryConnectProxy:
                     last_err = err
             if upstream is None:
                 raise last_err or OSError("Unable to connect to upstream registry")
+            # Mark tunnel established before sending 200 so a partial/failed write never injects 502 into the stream.
+            tunnel_established = True
             client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            client.setblocking(False)
-            upstream.setblocking(False)
-            sockets = [client, upstream]
-            while not self._stop:
-                readable, _, _ = select.select(sockets, [], [], 30.0)
-                if not readable:
-                    break
-                for sock in readable:
-                    data = sock.recv(65536)
-                    if not data:
-                        return
-                    peer = upstream if sock is client else client
-                    peer.sendall(data)
+            self._relay_tunnel(client, upstream, initial_upstream)
         except Exception:
-            with suppress(OSError):
-                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+            if not tunnel_established:
+                with suppress(OSError):
+                    client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
         finally:
             if upstream is not None:
                 with suppress(OSError):
@@ -356,11 +468,22 @@ def _redact_credentials(text: str, normalized_regs: list[dict[str, object]]) -> 
     return masked
 
 
+def _write_secret_file(path: Path, text: str) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    except Exception:
+        with suppress(OSError):
+            path.unlink()
+        raise
+
+
 def _prepare_registry_runtime(
     root_path: Path,
     home_dir: Path,
     normalized_regs: list[dict[str, object]],
-) -> tuple[dict[tuple[str, int], bool], dict[str, str], bool]:
+) -> tuple[dict[tuple[str, int], bool], dict[str, str], bool, list[Path]]:
     endpoints: dict[tuple[str, int], bool] = {
         (host, 443): False for host in allowed_registries()
     }
@@ -407,11 +530,11 @@ def _prepare_registry_runtime(
             if auth_type in {"bearer", "basic"} and tok:
                 jsr_auth_tokens.append(f"{tok}@{netloc}")
 
+    secret_files: list[Path] = []
     if npmrc_lines:
         npmrc_path = home_dir / ".npmrc"
-        npmrc_path.write_text("\n".join(npmrc_lines) + "\n", encoding="utf-8")
-        with suppress(OSError):
-            os.chmod(npmrc_path, 0o600)
+        _write_secret_file(npmrc_path, "\n".join(npmrc_lines) + "\n")
+        secret_files.append(npmrc_path)
     if jsr_auth_tokens:
         env_extra["DENO_AUTH_TOKENS"] = ";".join(jsr_auth_tokens)
     if custom_cas:
@@ -420,14 +543,13 @@ def _prepare_registry_runtime(
             bundle_parts.append(SYSTEM_CA_BUNDLE.read_text(encoding="utf-8", errors="replace").rstrip())
         bundle_parts.extend(custom_cas)
         ca_file = root_path / "ca-bundle.crt"
-        ca_file.write_text("\n".join(part for part in bundle_parts if part) + "\n", encoding="utf-8")
-        with suppress(OSError):
-            os.chmod(ca_file, 0o600)
+        _write_secret_file(ca_file, "\n".join(part for part in bundle_parts if part) + "\n")
+        secret_files.append(ca_file)
         env_extra["DENO_TLS_CA_STORE"] = "system"
         env_extra["SSL_CERT_FILE"] = str(ca_file)
 
     isolate_cache = bool(normalized_regs)
-    return endpoints, env_extra, isolate_cache
+    return endpoints, env_extra, isolate_cache, secret_files
 
 
 def _validate_eszip_bundle(
@@ -512,12 +634,20 @@ def compile_function_eszip(files: list[dict], registries: list[dict] | None = No
                 os.chmod(creds_root, 0o700)
             src_dir = src_root / "src"
             home_dir = creds_root / "home"
-            src_dir.mkdir(parents=True)
-            home_dir.mkdir(parents=True)
+            src_dir.mkdir(parents=True, mode=0o700)
+            home_dir.mkdir(parents=True, mode=0o700)
+            with suppress(OSError):
+                os.chmod(src_dir, 0o700)
+                os.chmod(home_dir, 0o700)
             has_wasm = _write_temp_function_tree(src_dir, files)
-            endpoints, reg_env, isolate_cache = _prepare_registry_runtime(creds_root, home_dir, normalized_regs)
+            endpoints, reg_env, isolate_cache, secret_files = _prepare_registry_runtime(
+                creds_root, home_dir, normalized_regs
+            )
             deno_cache = (creds_root / "deno") if isolate_cache else shared_cache_dir
-            deno_cache.mkdir(parents=True, exist_ok=True)
+            deno_cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if isolate_cache:
+                with suppress(OSError):
+                    os.chmod(deno_cache, 0o700)
             out_path = creds_root / "bundle.eszip"
             command = [
                 bundler_bin,
@@ -533,62 +663,163 @@ def compile_function_eszip(files: list[dict], registries: list[dict] | None = No
                 command.append("--disable-module-cache")
             if has_wasm:
                 command.extend(["--static", str(src_dir / "**" / "*.wasm")])
-            with _RegistryConnectProxy(endpoints) as proxy_url:
-                env = {
-                    "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-                    "HOME": str(home_dir),
-                    "DENO_DIR": str(deno_cache),
-                    "HTTPS_PROXY": proxy_url,
-                    "https_proxy": proxy_url,
-                    "HTTP_PROXY": "http://127.0.0.1:0",
-                    "http_proxy": "http://127.0.0.1:0",
-                    "NO_PROXY": "",
-                    "no_proxy": "",
-                    **reg_env,
-                }
-                try:
-                    proc = subprocess.run(
-                        command,
-                        cwd=str(src_dir),
-                        env=env,
-                        capture_output=True,
-                        timeout=timeout_sec + 5,
-                        check=False,
-                    )
-                except subprocess.TimeoutExpired as error:
-                    raise BundleBuildError("Dependency bundling timed out") from error
-                if proc.returncode != 0 or not out_path.is_file():
-                    raw_err = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
-                    raw_err = raw_err.replace(f"file://{src_dir}/", "").replace(f"{src_dir}/", "")
-                    raw_err = _redact_credentials(raw_err, normalized_regs)
-                    lines = [ln.strip() for ln in raw_err.splitlines() if ln.strip()]
-                    summary = " | ".join(lines)[:400] if lines else "Unknown bundler failure"
-                    raise BundleBuildError(f"Failed to bundle Edge Function dependencies: {summary}")
-                data = out_path.read_bytes()
+            try:
+                with _RegistryConnectProxy(endpoints) as proxy_url:
+                    env = {
+                        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                        "HOME": str(home_dir),
+                        "DENO_DIR": str(deno_cache),
+                        "HTTPS_PROXY": proxy_url,
+                        "https_proxy": proxy_url,
+                        "HTTP_PROXY": "http://127.0.0.1:0",
+                        "http_proxy": "http://127.0.0.1:0",
+                        "NO_PROXY": "",
+                        "no_proxy": "",
+                        **reg_env,
+                    }
+                    try:
+                        proc = subprocess.run(
+                            command,
+                            cwd=str(src_dir),
+                            env=env,
+                            capture_output=True,
+                            timeout=timeout_sec + 5,
+                            check=False,
+                        )
+                    except subprocess.TimeoutExpired as error:
+                        raise BundleBuildError("Dependency bundling timed out") from error
+                    if proc.returncode != 0 or not out_path.is_file():
+                        raw_err = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
+                        raw_err = (
+                            raw_err.replace(f"file://{src_dir}/", "")
+                            .replace(f"{src_dir}/", "")
+                            .replace(f"file://{creds_root}/", "[creds]/")
+                            .replace(f"{creds_root}/", "[creds]/")
+                            .replace(str(creds_root), "[creds]")
+                        )
+                        raw_err = _redact_credentials(raw_err, normalized_regs)
+                        lines = [ln.strip() for ln in raw_err.splitlines() if ln.strip()]
+                        summary = " | ".join(lines)[:400] if lines else "Unknown bundler failure"
+                        raise BundleBuildError(f"Failed to bundle Edge Function dependencies: {summary}")
+                    data = out_path.read_bytes()
+            finally:
+                for secret_file in secret_files:
+                    with suppress(OSError):
+                        secret_file.unlink()
+                with suppress(OSError):
+                    out_path.unlink()
             _validate_eszip_bundle(data, src_dir, creds_root, normalized_regs)
     return data
 
 
-def _verify_hmac(raw_body: bytes, timestamp_hdr: str, signature_hdr: str, secret: str) -> bool:
-    if not secret:
+class _NonceStore:
+    """Thread-safe in-memory nonce replay cache pruned by expiry with no max-entry cap."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._seen: dict[str, float] = {}
+        self._expiry_heap: list[tuple[float, str]] = []
+
+    def _prune_locked(self, now: float) -> None:
+        while self._expiry_heap and self._expiry_heap[0][0] <= now:
+            exp, nonce = heapq.heappop(self._expiry_heap)
+            if self._seen.get(nonce) == exp:
+                del self._seen[nonce]
+
+    def contains(self, nonce: str, now: float) -> bool:
+        with self._lock:
+            self._prune_locked(now)
+            return nonce in self._seen
+
+    def claim(self, nonce: str, expires_at: float, now: float) -> bool:
+        with self._lock:
+            self._prune_locked(now)
+            if nonce in self._seen:
+                return False
+            self._seen[nonce] = expires_at
+            heapq.heappush(self._expiry_heap, (expires_at, nonce))
+            return True
+
+    def clear(self) -> None:
+        with self._lock:
+            self._seen.clear()
+            self._expiry_heap.clear()
+
+
+_NONCE_STORE = _NonceStore()
+
+
+def _configured_hmac_secret() -> str:
+    secret = os.environ.get("EDGE_BUNDLER_HMAC_SECRET") or ""
+    return secret if _HMAC_SECRET_RE.fullmatch(secret) else ""
+
+
+def _parse_hmac_headers(
+    timestamp_hdr: str,
+    nonce_hdr: str,
+    signature_hdr: str,
+    secret: str,
+    *,
+    now: float | None = None,
+) -> tuple[int, str, str] | None:
+    if not _HMAC_SECRET_RE.fullmatch(secret):
+        return None
+    if (
+        not _HMAC_TIMESTAMP_RE.fullmatch(timestamp_hdr)
+        or not _HMAC_NONCE_RE.fullmatch(nonce_hdr)
+        or not _HMAC_SIGNATURE_RE.fullmatch(signature_hdr)
+    ):
+        return None
+    ts = int(timestamp_hdr)
+    check_now = time.time() if now is None else now
+    if abs(int(check_now) - ts) > MAX_HMAC_SKEW_SECONDS:
+        return None
+    return ts, nonce_hdr, signature_hdr
+
+
+def _verify_hmac(
+    raw_body: bytes,
+    timestamp_hdr: str,
+    nonce_hdr: str,
+    signature_hdr: str,
+    secret: str,
+    *,
+    now: float | None = None,
+    nonce_store: _NonceStore | None = None,
+) -> bool:
+    check_now = time.time() if now is None else now
+    parsed = _parse_hmac_headers(timestamp_hdr, nonce_hdr, signature_hdr, secret, now=check_now)
+    if parsed is None:
         return False
-    if not timestamp_hdr or not signature_hdr:
+    ts, nonce, signature = parsed
+    store = _NONCE_STORE if nonce_store is None else nonce_store
+    if store.contains(nonce, check_now):
         return False
-    try:
-        ts = int(timestamp_hdr.strip())
-    except ValueError:
+    mac = hmac.new(
+        secret.encode("utf-8"),
+        f"{ts}.{nonce}.".encode("ascii") + raw_body,
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(mac, signature):
         return False
-    if abs(int(time.time()) - ts) > MAX_HMAC_SKEW_SECONDS:
-        return False
-    mac = hmac.new(secret.encode("utf-8"), f"{ts}.".encode("ascii") + raw_body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(mac, signature_hdr.strip().lower())
+    return store.claim(nonce, float(ts + MAX_HMAC_SKEW_SECONDS + 1), check_now)
 
 
 class BundlerHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = REQUEST_READ_TIMEOUT_SECONDS
+
+    def setup(self) -> None:
+        # Apply socket read timeout before reading request line, headers, or body.
+        self.request.settimeout(self.timeout)
+        super().setup()
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         return
+
+    def _single_header(self, name: str) -> str:
+        values = self.headers.get_all(name) or []
+        return values[0] if len(values) == 1 else ""
 
     def _send_json(self, status: int, payload: dict) -> None:
         encoded = json.dumps(payload).encode("utf-8")
@@ -603,7 +834,7 @@ class BundlerHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path.split("?", 1)[0] == "/healthz":
-            if find_bundler_bin():
+            if find_bundler_bin() and _configured_hmac_secret():
                 self._send_json(HTTPStatus.OK, {"status": "ok"})
             else:
                 self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"status": "unavailable"})
@@ -614,33 +845,66 @@ class BundlerHandler(BaseHTTPRequestHandler):
         if self.path != "/bundle":
             self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Not found"})
             return
-        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        if ctype != "application/json":
-            self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"detail": "application/json required"})
-            return
-        try:
-            length = int(self.headers.get("Content-Length") or "-1")
-        except ValueError:
-            length = -1
-        if length <= 0 or length > MAX_REQUEST_BYTES:
-            self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"detail": "Payload size out of bounds"})
-            return
-        raw_body = self.rfile.read(length)
-        if len(raw_body) != length:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"detail": "Incomplete request body"})
-            return
-        secret = (os.environ.get("EDGE_BUNDLER_HMAC_SECRET") or "").strip()
+        secret = _configured_hmac_secret()
         if not secret:
             self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"detail": "Edge Function bundler is not configured"})
             return
-        if not _verify_hmac(
-            raw_body,
-            self.headers.get("X-Edge-Bundler-Timestamp") or "",
-            self.headers.get("X-Edge-Bundler-Signature") or "",
+        ctype = self._single_header("Content-Type").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"detail": "application/json required"})
+            return
+        if self.headers.get_all("Transfer-Encoding"):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"detail": "Transfer-Encoding is not supported"})
+            return
+        now = time.time()
+        parsed_auth = _parse_hmac_headers(
+            self._single_header("X-Edge-Bundler-Timestamp"),
+            self._single_header("X-Edge-Bundler-Nonce"),
+            self._single_header("X-Edge-Bundler-Signature"),
             secret,
-        ):
+            now=now,
+        )
+        if parsed_auth is None:
             self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Invalid bundler signature"})
             return
+        ts, nonce, signature_hdr = parsed_auth
+        if _NONCE_STORE.contains(nonce, now):
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Replayed bundler signature"})
+            return
+        raw_length = self._single_header("Content-Length")
+        if not _CONTENT_LENGTH_RE.fullmatch(raw_length):
+            self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"detail": "Payload size out of bounds"})
+            return
+        length = int(raw_length)
+        if length <= 0 or length > MAX_REQUEST_BYTES:
+            self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"detail": "Payload size out of bounds"})
+            return
+        mac_ctx = hmac.new(
+            secret.encode("utf-8"),
+            f"{ts}.{nonce}.".encode("ascii"),
+            hashlib.sha256,
+        )
+        body_buf = bytearray()
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(65536, remaining))
+            if not chunk:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"detail": "Incomplete request body"})
+                return
+            mac_ctx.update(chunk)
+            body_buf.extend(chunk)
+            remaining -= len(chunk)
+        if not hmac.compare_digest(mac_ctx.hexdigest(), signature_hdr):
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Invalid bundler signature"})
+            return
+        claim_now = time.time()
+        if abs(int(claim_now) - ts) > MAX_HMAC_SKEW_SECONDS:
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Expired bundler signature"})
+            return
+        if not _NONCE_STORE.claim(nonce, float(ts + MAX_HMAC_SKEW_SECONDS + 1), claim_now):
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Replayed bundler signature"})
+            return
+        raw_body = bytes(body_buf)
         try:
             body = json.loads(raw_body.decode("utf-8"))
         except (UnicodeError, json.JSONDecodeError):
@@ -670,6 +934,8 @@ class BundlerHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    if not _configured_hmac_secret():
+        raise SystemExit("EDGE_BUNDLER_HMAC_SECRET must be set to 64 lowercase hexadecimal characters")
     port = int(os.environ.get("EDGE_BUNDLER_PORT", "18030") or "18030")
     server = ThreadingHTTPServer(("0.0.0.0", port), BundlerHandler)
     print(f"edge-bundler listening on :{port}", file=sys.stderr, flush=True)

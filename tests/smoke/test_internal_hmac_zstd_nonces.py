@@ -33,6 +33,7 @@ os.environ.setdefault("NGINX_HMAC_SECRET", "v" * 32)
 os.environ.setdefault("STUDIO_GATEWAY_HMAC_SECRET", "u" * 32)
 os.environ.setdefault("PROJECTS_API_HMAC_SECRET", "t" * 32)
 os.environ.setdefault("ASSISTANT_EXECUTION_HMAC_SECRET", "5" * 64)
+os.environ.setdefault("EDGE_BUNDLER_HMAC_SECRET", "6" * 64)
 os.environ.setdefault("LOGFLARE_PRIVATE_ACCESS_TOKEN", "s" * 16)
 
 from app import internal_service_auth as isa  # noqa: E402
@@ -326,6 +327,7 @@ class InternalHmacZstdNoncesTest(unittest.IsolatedAsyncioTestCase):
             "STUDIO_GATEWAY_HMAC_SECRET": "g" * 32,
             "PROJECTS_API_HMAC_SECRET": "p" * 32,
             "ASSISTANT_EXECUTION_HMAC_SECRET": "5" * 64,
+            "EDGE_BUNDLER_HMAC_SECRET": "6" * 64,
             "LOGFLARE_PRIVATE_ACCESS_TOKEN": "l" * 16,
         }
 
@@ -354,6 +356,14 @@ class InternalHmacZstdNoncesTest(unittest.IsolatedAsyncioTestCase):
                 {
                     "STUDIO_GATEWAY_HMAC_SECRET": "a" * 64,
                     "ASSISTANT_EXECUTION_HMAC_SECRET": "a" * 64,
+                },
+            ),
+            ("missing_edge_bundler_secret", {"EDGE_BUNDLER_HMAC_SECRET": None}),
+            ("invalid_edge_bundler_secret", {"EDGE_BUNDLER_HMAC_SECRET": "B" * 64}),
+            (
+                "edge_bundler_matches_assistant_hmac",
+                {
+                    "EDGE_BUNDLER_HMAC_SECRET": "5" * 64,
                 },
             ),
         )

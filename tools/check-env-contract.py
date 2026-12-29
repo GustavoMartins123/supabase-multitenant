@@ -71,7 +71,6 @@ PLACEHOLDER_TOKEN_RE = re.compile(r"<[^<>\s]+>")
 KNOWN_OPTIONAL = {
     "MAILER_TEMPLATE_URL": "default interno http://template-service:18020 no adapter de templates",
     "EDGE_BUNDLER_URL": "default interno http://edge-bundler:18030 no cliente RPC do bundler",
-    "EDGE_BUNDLER_HMAC_SECRET": "segredo HMAC compartilhado por projects-api e edge-bundler; sem ele o bundling npm/JSR fica desativado",
     "EDGE_BUNDLER_TIMEOUT_SECONDS": "timeout opcional de bundling (padrao 60s) em edge_bundler.py",
     "EDGE_BUNDLER_MAX_ESZIP_BYTES": "limite maximo opcional de tamanho ESZIP em edge_bundler.py",
     "EDGE_DB_HOST": "hostname do Postgres na rede isolada functions-db (padrao supabase-db)",
@@ -111,6 +110,7 @@ REQUIRED_IN_REAL_ENV = [
     "STUDIO_GATEWAY_HMAC_SECRET",
     "PROJECTS_API_HMAC_SECRET",
     "ASSISTANT_EXECUTION_HMAC_SECRET",
+    "EDGE_BUNDLER_HMAC_SECRET",
     "LOGFLARE_PRIVATE_ACCESS_TOKEN",
     "HOST_AGENT_HMAC_SECRET",
     "ACCESS_ADMISSION_SECRET",
@@ -395,6 +395,7 @@ def check_real_files(
                 "NGINX_HMAC_SECRET",
                 "HOST_AGENT_HMAC_SECRET",
                 "ASSISTANT_EXECUTION_HMAC_SECRET",
+                "EDGE_BUNDLER_HMAC_SECRET",
             ):
                 continue
             if key in values and (
@@ -406,6 +407,10 @@ def check_real_files(
         if relative == "studio/.env" and "ASSISTANT_EXECUTION_HMAC_SECRET" in values:
             report.error(
                 "studio/.env: ASSISTANT_EXECUTION_HMAC_SECRET nao pode constar em studio/.env"
+            )
+        if relative == "studio/.env" and "EDGE_BUNDLER_HMAC_SECRET" in values:
+            report.error(
+                "studio/.env: EDGE_BUNDLER_HMAC_SECRET nao pode constar em studio/.env"
             )
         for key, value in values.items():
             if key in OPTIONAL_EMPTY_IN_REAL_ENV:

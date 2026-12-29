@@ -47,6 +47,7 @@ NGINX_HMAC_SECRET = os.getenv("NGINX_HMAC_SECRET")
 STUDIO_GATEWAY_HMAC_SECRET = os.getenv("STUDIO_GATEWAY_HMAC_SECRET")
 PROJECTS_API_HMAC_SECRET = os.getenv("PROJECTS_API_HMAC_SECRET")
 ASSISTANT_EXECUTION_HMAC_SECRET = os.getenv("ASSISTANT_EXECUTION_HMAC_SECRET")
+EDGE_BUNDLER_HMAC_SECRET = os.getenv("EDGE_BUNDLER_HMAC_SECRET")
 INTERNAL_HMAC_NONCE_STORE_PATH = (
     os.getenv(
         "INTERNAL_HMAC_NONCE_STORE_PATH",
@@ -155,6 +156,7 @@ for key_name, key_value in {
     "STUDIO_GATEWAY_HMAC_SECRET": STUDIO_GATEWAY_HMAC_SECRET,
     "PROJECTS_API_HMAC_SECRET": PROJECTS_API_HMAC_SECRET,
     "ASSISTANT_EXECUTION_HMAC_SECRET": ASSISTANT_EXECUTION_HMAC_SECRET,
+    "EDGE_BUNDLER_HMAC_SECRET": EDGE_BUNDLER_HMAC_SECRET,
     "LOGFLARE_PRIVATE_ACCESS_TOKEN": LOGFLARE_PRIVATE_ACCESS_TOKEN,
     "HOST_AGENT_HMAC_SECRET": HOST_AGENT_HMAC_SECRET,
 }.items():
@@ -164,6 +166,7 @@ for key_name, key_value in {
 assert STUDIO_GATEWAY_HMAC_SECRET
 assert PROJECTS_API_HMAC_SECRET
 assert ASSISTANT_EXECUTION_HMAC_SECRET
+assert EDGE_BUNDLER_HMAC_SECRET
 assert PROJECT_SECRETS_MASTER_KEY
 assert PG_META_CRYPTO_KEY
 assert STUDIO_SERVICE_KEY_ENCRYPTION_KEY
@@ -171,6 +174,10 @@ assert STUDIO_SERVICE_KEY_ENCRYPTION_KEY
 if not re.fullmatch(r"[0-9a-f]{64}", ASSISTANT_EXECUTION_HMAC_SECRET):
     raise RuntimeError(
         "ASSISTANT_EXECUTION_HMAC_SECRET must be 64 lowercase hexadecimal characters"
+    )
+if not re.fullmatch(r"[0-9a-f]{64}", EDGE_BUNDLER_HMAC_SECRET):
+    raise RuntimeError(
+        "EDGE_BUNDLER_HMAC_SECRET must be 64 lowercase hexadecimal characters"
     )
 if hmac.compare_digest(STUDIO_GATEWAY_HMAC_SECRET, PROJECTS_API_HMAC_SECRET):
     raise RuntimeError(
@@ -186,6 +193,18 @@ for secret_name, secret_value in {
     if hmac.compare_digest(ASSISTANT_EXECUTION_HMAC_SECRET, secret_value):
         raise RuntimeError(
             f"ASSISTANT_EXECUTION_HMAC_SECRET must be distinct from {secret_name}"
+        )
+for secret_name, secret_value in {
+    "NGINX_HMAC_SECRET": NGINX_HMAC_SECRET,
+    "HOST_AGENT_HMAC_SECRET": HOST_AGENT_HMAC_SECRET,
+    "STUDIO_GATEWAY_HMAC_SECRET": STUDIO_GATEWAY_HMAC_SECRET,
+    "PROJECTS_API_HMAC_SECRET": PROJECTS_API_HMAC_SECRET,
+    "ASSISTANT_EXECUTION_HMAC_SECRET": ASSISTANT_EXECUTION_HMAC_SECRET,
+}.items():
+    assert secret_value
+    if hmac.compare_digest(EDGE_BUNDLER_HMAC_SECRET, secret_value):
+        raise RuntimeError(
+            f"EDGE_BUNDLER_HMAC_SECRET must be distinct from {secret_name}"
         )
 
 try:
