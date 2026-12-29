@@ -182,7 +182,29 @@ local dict = {{}}
 function dict:get(key) return values[key] end
 function dict:set(key, value) values[key] = value; return true end
 function dict:add(key, value) if values[key] ~= nil then return nil, "exists" end; values[key] = value; return true end
-function dict:delete(key) values[key] = nil end
+function dict:delete(key) values[key] = nil; return true end
+package.preload["resty.lock"] = function()
+    return {{
+        new = function(_, name)
+            assert(name == "service_keys")
+            return {{
+                lock = function(self, key)
+                    if values[key] ~= nil then return nil, "timeout" end
+                    values[key] = true
+                    self._key = key
+                    return 0
+                end,
+                unlock = function(self)
+                    if self._key then
+                        values[self._key] = nil
+                        self._key = nil
+                    end
+                    return 1
+                end,
+            }}
+        end,
+    }}
+end
 _G.ngx = {{
     shared = {{ service_keys = dict }},
     sleep = function(...) end,
@@ -200,10 +222,17 @@ assert(stale == false and required == 2)
 local published = versions.publish("project", "current", 2, 60, 5)
 assert(published == true)
 assert(values["service_key:value:project"] == "current")
+assert(values["service_key:verified_version:project"] == 2)
+value, state = versions.read_verified("project")
+assert(value == "current" and state == "hit")
 value, state = versions.read_cached("project")
 assert(value == "current" and state == "hit")
+local current_ver, _, is_fresh = versions.promote_verified("project", 1, 5)
+assert(current_ver == 2 and is_fresh == false)
+assert(values["service_key:verified_version:project"] == nil)
 assert(versions.invalidate("project", 3, 5) == 3)
 assert(values["service_key:value:project"] == nil)
+assert(values["service_key:verified_version:project"] == nil)
 '''
         )
 
@@ -257,7 +286,9 @@ class GatewayOptimizationAndHardeningContractTest(unittest.TestCase):
         argon2 = read(LUA / "security" / "argon2_password.lua")
         self.assertIn('pcall(require, "ngx.pipe")', argon2)
         self.assertIn("local MAX_ARGON2_CONCURRENCY = 4", argon2)
-        self.assertIn("argon2_inflight", argon2)
+        self.assertIn('require("resty.lock")', argon2)
+        self.assertIn('"argon2_slot:" .. tostring(slot)', argon2)
+        self.assertIn("pcall(function()", argon2)
         self.assertIn("proc:write(plain_password)", argon2)
         self.assertIn("function M.hash_password_ffi(plain_password, salt)", argon2)
 

@@ -189,86 +189,104 @@ if not password_hash then
     return ngx.exit(ngx.HTTP_INTERNAL_SERVER_ERROR)
 end
 
-local result, mutation_err = user_store.with_lock(function()
-    -- Releitura obrigatoria dentro do lock: nenhum snapshot obtido antes do
-    -- lock pode participar de uma mutacao.
-    local yaml_data, original, load_err = user_store.load()
-    if not yaml_data then
-        ngx.log(ngx.ERR, "[CREATE_USER] Failed to read YAML: ", load_err)
-        return error_result(ngx.HTTP_INTERNAL_SERVER_ERROR, "Failed to read user database")
-    end
-
-    if is_bootstrap_admin and users_have_admin(yaml_data.users) then
-        return error_result(ngx.HTTP_FORBIDDEN, "Initial admin already exists")
-    end
-    if is_bootstrap_admin then
-        local authorized, proof_err, proof_status = bootstrap_authorization.verify(yaml_data.users, installation_token)
-        if not authorized then return error_result(proof_status, proof_err) end
-    end
-
-    local username_lower = username:lower()
-    for existing_user, user_info in pairs(yaml_data.users) do
-        if not is_bootstrap_placeholder(existing_user)
-            and existing_user:lower() == username_lower
-        then
-            return error_result(ngx.HTTP_CONFLICT, "Username already exists")
-        end
-        if not is_bootstrap_placeholder(existing_user)
-            and user_info.email
-            and user_info.email:lower() == normalized_email
-        then
-            return error_result(ngx.HTTP_CONFLICT, "Email already exists")
-        end
-    end
-
-    -- Ordem global de locks em todos os caminhos: users_database.yml -> ids.yml.
-    -- O init_worker segue a mesma ordem; nenhum caminho adquire na ordem inversa.
-    local authelia_user_id, _, identifier_err =
-        authelia_identifiers.ensure_identifier(username)
-    if not authelia_user_id then
-        ngx.log(
-            ngx.ERR,
-            "[CREATE_USER] Failed to generate/export Authelia identifier: ",
-            identifier_err
-        )
-        local status = tostring(identifier_err or ""):find("busy", 1, true)
-            and ngx.HTTP_SERVICE_UNAVAILABLE
-            or ngx.HTTP_INTERNAL_SERVER_ERROR
-        return error_result(status, "Failed to generate Authelia opaque identifier")
-    end
-
-    local new_user_record = build_authelia_user(
-        password_hash,
-        email,
-        display_name,
-        is_bootstrap_admin
+-- Generate the opaque Authelia identifier outside users_database.yml flock
+-- so CLI subprocess execution never blocks directory reads or mutations.
+local authelia_user_id, _, identifier_err =
+    authelia_identifiers.ensure_identifier(username)
+if not authelia_user_id then
+    ngx.log(
+        ngx.ERR,
+        "[CREATE_USER] Failed to generate/export Authelia identifier: ",
+        identifier_err
     )
+    local status = tostring(identifier_err or ""):find("busy", 1, true)
+        and ngx.HTTP_SERVICE_UNAVAILABLE
+        or ngx.HTTP_INTERNAL_SERVER_ERROR
+    return respond_error(status, "Failed to generate Authelia opaque identifier")
+end
 
-    if is_bootstrap_admin then
-        for existing_user in pairs(yaml_data.users) do
-            if is_bootstrap_placeholder(existing_user) then
-                yaml_data.users[existing_user] = nil
+local new_user_record = build_authelia_user(
+    password_hash,
+    email,
+    display_name,
+    is_bootstrap_admin
+)
+
+local original_snapshot = nil
+local written_snapshot = nil
+
+local write_result, mutation_err = user_store.with_mutation_lock(function()
+    return user_store.with_lock(function()
+        -- Re-read under lock so validation and persistence always use fresh state.
+        local yaml_data, original, load_err = user_store.load()
+        if not yaml_data then
+            ngx.log(ngx.ERR, "[CREATE_USER] Failed to read YAML: ", load_err)
+            return error_result(ngx.HTTP_INTERNAL_SERVER_ERROR, "Failed to read user database")
+        end
+
+        if is_bootstrap_admin and users_have_admin(yaml_data.users) then
+            return error_result(ngx.HTTP_FORBIDDEN, "Initial admin already exists")
+        end
+        if is_bootstrap_admin then
+            local authorized, proof_err, proof_status = bootstrap_authorization.verify(yaml_data.users, installation_token)
+            if not authorized then return error_result(proof_status, proof_err) end
+        end
+
+        local username_lower = username:lower()
+        for existing_user, user_info in pairs(yaml_data.users) do
+            if not is_bootstrap_placeholder(existing_user)
+                and existing_user:lower() == username_lower
+            then
+                return error_result(ngx.HTTP_CONFLICT, "Username already exists")
+            end
+            if not is_bootstrap_placeholder(existing_user)
+                and user_info.email
+                and user_info.email:lower() == normalized_email
+            then
+                return error_result(ngx.HTTP_CONFLICT, "Email already exists")
             end
         end
-    end
-    yaml_data.users[username] = new_user_record
 
-    if is_bootstrap_admin then
-        local consumed, consume_err = bootstrap_authorization.consume()
-        if not consumed then
-            ngx.log(ngx.ERR, "Failed to consume installation proof: ", consume_err)
-            return error_result(ngx.HTTP_SERVICE_UNAVAILABLE, "Failed to consume installation proof")
+        if is_bootstrap_admin then
+            for existing_user in pairs(yaml_data.users) do
+                if is_bootstrap_placeholder(existing_user) then
+                    yaml_data.users[existing_user] = nil
+                end
+            end
         end
-    end
-    local written, write_err = user_store.write(yaml_data)
-    if not written then
-        ngx.log(ngx.ERR, "[CREATE_USER] Failed to write YAML: ", write_err)
-        return error_result(
-            ngx.HTTP_INTERNAL_SERVER_ERROR,
-            "Failed to update user database"
-        )
-    end
+        yaml_data.users[username] = new_user_record
 
+        if is_bootstrap_admin then
+            local consumed, consume_err = bootstrap_authorization.consume()
+            if not consumed then
+                ngx.log(ngx.ERR, "Failed to consume installation proof: ", consume_err)
+                return error_result(ngx.HTTP_SERVICE_UNAVAILABLE, "Failed to consume installation proof")
+            end
+        end
+        local written, write_err = user_store.write(yaml_data)
+        if not written then
+            ngx.log(ngx.ERR, "[CREATE_USER] Failed to write YAML: ", write_err)
+            return error_result(
+                ngx.HTTP_INTERNAL_SERVER_ERROR,
+                "Failed to update user database"
+            )
+        end
+
+        original_snapshot = original
+        written_snapshot = user_store.read_raw()
+        return { committed = true }
+    end)
+end)
+
+local result = write_result
+if not result then
+    ngx.log(ngx.ERR, "[CREATE_USER] Authelia mutation failed: ", mutation_err)
+    local status = tostring(mutation_err or ""):find("busy", 1, true)
+        and ngx.HTTP_SERVICE_UNAVAILABLE
+        or ngx.HTTP_INTERNAL_SERVER_ERROR
+    result = error_result(status, mutation_err or "Failed to update user database")
+elseif result.committed then
+    -- Release all file locks before syncing with the backend over HTTP.
     local sync_result, sync_err = user_sync.sync_user({
         id = authelia_user_id,
         username = username,
@@ -276,75 +294,106 @@ local result, mutation_err = user_store.with_lock(function()
         groups = new_user_record.groups,
         is_active = true,
         source = is_bootstrap_admin and "studio_bootstrap" or "studio_admin"
-    })
+    }, false)
 
     if sync_err then
         ngx.log(ngx.ERR, "[CREATE_USER] Failed to sync user with backend: ", sync_err)
-        local restored, restore_err = user_store.restore(original)
-        if not restored then
+        local rollback_ok, rollback_err = user_store.with_mutation_lock(function()
+            return user_store.with_lock(function()
+                local current_data, current_raw, load_err = user_store.load()
+                local original = original_snapshot
+                if current_raw == written_snapshot and original then
+                    return user_store.restore(original)
+                end
+                if not current_data then
+                    return nil, load_err or "failed to read user database for rollback"
+                end
+                local existing = current_data.users and current_data.users[username]
+                if type(existing) == "table"
+                    and existing.password == password_hash
+                    and existing.email == email
+                then
+                    current_data.users[username] = nil
+                    return user_store.write(current_data)
+                end
+                return true
+            end)
+        end)
+        if not rollback_ok then
             ngx.log(
                 ngx.CRIT,
                 "[CREATE_USER] Failed to rollback users database after sync error: ",
-                restore_err
+                rollback_err
             )
-            return error_result(
+            result = error_result(
                 ngx.HTTP_INTERNAL_SERVER_ERROR,
                 "User synchronization failed and Authelia rollback also failed"
             )
+        else
+            result = error_result(
+                ngx.HTTP_BAD_GATEWAY,
+                "User creation rolled back after backend synchronization failed"
+            )
         end
-        return error_result(
-            ngx.HTTP_BAD_GATEWAY,
-            "User creation rolled back after backend synchronization failed"
-        )
-    end
+    else
+        local canonical_id = authelia_user_id
+        if type(sync_result) == "table" and sync_result.id then
+            canonical_id = sync_result.id
+        end
 
-    local canonical_id = authelia_user_id
-    if type(sync_result) == "table" and sync_result.id then
-        canonical_id = sync_result.id
-    end
-
-    -- Cache e YAML mudam sob o mesmo lock. Assim uma ativacao/desativacao
-    -- concorrente nao pode ser sobrescrita depois por um cache atrasado.
-    local cache = ngx.shared.users_cache
-    local cache_user = {
-        username = username,
-        display_name = display_name,
-        email = normalized_email,
-        user_uuid = canonical_id,
-        is_active = true,
-        is_admin = is_bootstrap_admin
-    }
-    local encoded = cjson.encode(cache_user)
-    if encoded then
-        cache:set(canonical_id, encoded)
-        cache:set("email:" .. normalized_email, canonical_id)
-    end
-
-    return {
-        status = ngx.HTTP_CREATED,
-        payload = {
-            message = is_bootstrap_admin
-                and "Initial admin created successfully"
-                or "User created successfully",
-            user = {
-                id = canonical_id,
+        -- Publish cache from the fresh locked snapshot so concurrent mutations win.
+        user_store.with_lock(function()
+            local current_data = user_store.load()
+            local entry = current_data and current_data.users and current_data.users[username]
+            if type(entry) ~= "table" then
+                return false
+            end
+            local is_active = entry.disabled ~= true
+            local has_active_group = false
+            local is_admin = false
+            for _, group in ipairs(entry.groups or {}) do
+                if group == "active" then
+                    has_active_group = true
+                elseif group == "admin" then
+                    is_admin = true
+                end
+            end
+            local cache = ngx.shared.users_cache
+            local cache_email = user_identity.normalize_email(entry.email or normalized_email)
+            local encoded = cjson.encode({
                 username = username,
-                display_name = display_name,
-                email = email,
-                status = "active",
-                is_admin = is_bootstrap_admin
-            },
-            timestamp = os.time()
-        }
-    }
-end)
+                display_name = entry.displayname or display_name,
+                email = cache_email,
+                user_uuid = canonical_id,
+                is_active = is_active and has_active_group,
+                is_admin = is_admin,
+                picture = entry.picture or "",
+            })
+            if encoded then
+                cache:set(canonical_id, encoded)
+                cache:set("email:" .. cache_email, canonical_id)
+            end
+            return true
+        end)
 
-if not result then
-    ngx.log(ngx.ERR, "[CREATE_USER] Authelia mutation failed: ", mutation_err)
-    local status = tostring(mutation_err or ""):find("busy", 1, true)
-        and ngx.HTTP_SERVICE_UNAVAILABLE
-        or ngx.HTTP_INTERNAL_SERVER_ERROR
-    result = error_result(status, mutation_err or "Failed to update user database")
+        result = {
+            status = ngx.HTTP_CREATED,
+            payload = {
+                message = is_bootstrap_admin
+                    and "Initial admin created successfully"
+                    or "User created successfully",
+                user = {
+                    id = canonical_id,
+                    username = username,
+                    display_name = display_name,
+                    email = email,
+                    status = "active",
+                    is_admin = is_bootstrap_admin
+                },
+                timestamp = os.time()
+            }
+        }
+    end
 end
 
 ngx.status = result.status

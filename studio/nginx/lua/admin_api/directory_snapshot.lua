@@ -15,6 +15,7 @@ local cached_users_raw = nil
 local cached_ids_raw = nil
 local cached_snapshot = nil
 local cached_by_email = nil
+local cached_by_id = nil
 local cached_usernames = nil
 local cached_user_ids = nil
 local cached_ids_digest = nil
@@ -65,6 +66,7 @@ local function load_snapshot_locked()
     local users = setmetatable({}, cjson.array_mt)
     local seen_email = {}
     local by_email = {}
+    local by_id = {}
     local usernames = {}
     for username in pairs(data.users) do
         if username ~= "__bootstrap_placeholder__" then usernames[#usernames + 1] = username end
@@ -103,6 +105,7 @@ local function load_snapshot_locked()
                 source={name="studio_directory", email=email, profile=profile},
             }
             users[#users+1] = entry
+            by_id[user_id] = entry
             if email ~= "" then
                 by_email[email] = entry
             end
@@ -114,6 +117,7 @@ local function load_snapshot_locked()
     cached_ids_raw = type(identifiers.raw_state) == "function" and identifiers.raw_state() or nil
     cached_snapshot = snapshot
     cached_by_email = by_email
+    cached_by_id = by_id
     cached_usernames = usernames
     cached_user_ids = user_ids
     cached_ids_digest = ids_digest
@@ -180,6 +184,51 @@ function M.encode_cached(snapshot)
     cached_encoded_users = snapshot.users
     cached_encoded_body = body
     return body
+end
+
+function M.read()
+    if cached_snapshot
+        and type(store.read_raw) == "function"
+        and type(identifiers.raw_state) == "function"
+    then
+        local raw = store.read_raw()
+        local ids_raw = identifiers.raw_state()
+        if raw and raw == cached_users_raw and ids_raw ~= nil and ids_raw == cached_ids_raw then
+            return cached_snapshot
+        end
+    end
+    return store.with_lock(function()
+        return M.read_locked(false)
+    end)
+end
+
+function M.for_id(user_id)
+    local target = tostring(user_id or "")
+    if target == "" then
+        return nil, "user absent from canonical directory"
+    end
+    if cached_snapshot and cached_by_id
+        and type(store.read_raw) == "function"
+        and type(identifiers.raw_state) == "function"
+    then
+        local raw = store.read_raw()
+        local ids_raw = identifiers.raw_state()
+        if raw and raw == cached_users_raw and ids_raw ~= nil and ids_raw == cached_ids_raw then
+            local cached_user = cached_by_id[target]
+            if cached_user then
+                return {user=cached_user, revision=cached_snapshot.revision}
+            end
+            return nil, "user absent from canonical directory"
+        end
+    end
+    return store.with_lock(function()
+        local snapshot, err = M.read_locked(false)
+        if not snapshot then return nil, err end
+        for _, user in ipairs(snapshot.users) do
+            if user.id == target then return {user=user, revision=snapshot.revision} end
+        end
+        return nil, "user absent from canonical directory"
+    end)
 end
 
 function M.for_email(email)

@@ -5,6 +5,7 @@ local M = {}
 
 local YAML_PATH = "/config/users_database.yml"
 local LOCK_RESOURCE = "users_database.yml"
+local MUTATION_LOCK_RESOURCE = "mutation"
 local FILE_MODE = 384 -- 0600; arquivo gerenciado por uid compartilhado (nobody/65534).
 local REPUBLISH_DELAY_SECONDS = 1.1
 local REPUBLISH_CACHE_KEY = "__yaml_republish_after"
@@ -127,6 +128,10 @@ function M.schedule_republish()
             M.flush_republish(false)
         end)
     end
+end
+
+function M.with_mutation_lock(callback)
+    return file_store.with_lock(MUTATION_LOCK_RESOURCE, callback)
 end
 
 function M.with_lock(callback)

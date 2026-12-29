@@ -97,8 +97,24 @@ function M.handle()
         return respond_error(ngx.HTTP_BAD_REQUEST, "invalid_request_body", read_err or "Failed to read body")
     end
 
-    local result, lock_err = user_store.with_lock(function()
-        local before_data, before_raw, load_err = user_store.load()
+    local function map_lock_error(lock_err)
+        local status = tostring(lock_err or ""):find("busy", 1, true)
+            and ngx.HTTP_SERVICE_UNAVAILABLE
+            or ngx.HTTP_INTERNAL_SERVER_ERROR
+        return respond_error(status, "directory_busy", lock_err or "Failed to serialize password update")
+    end
+
+    -- Serialize external Authelia password mutations without holding the
+    -- global users_database.yml flock across the HTTP subrequest.
+    local result, mutation_lock_err = user_store.with_mutation_lock(function()
+        local before_data, before_raw, load_err
+        local snapshot_ok, snapshot_lock_err = user_store.with_lock(function()
+            before_data, before_raw, load_err = user_store.load()
+            return before_data ~= nil
+        end)
+        if snapshot_ok == nil then
+            return { lock_error = snapshot_lock_err }
+        end
         if not before_data then
             return { error_status = ngx.HTTP_SERVICE_UNAVAILABLE, code = "directory_unavailable", message = load_err or "User database unavailable" }
         end
@@ -120,25 +136,40 @@ function M.handle()
         end
 
         if res.status >= 200 and res.status < 300 then
-            local after_data, _, after_err = user_store.load()
-            if not after_data then
-                user_store.restore(before_raw)
-                return { error_status = ngx.HTTP_SERVICE_UNAVAILABLE, code = "directory_reconcile_failed", message = after_err or "Failed to read updated user database" }
+            local reconcile_result, reconcile_lock_err = user_store.with_lock(function()
+                local after_data, _, after_err = user_store.load()
+                if not after_data then
+                    user_store.restore(before_raw)
+                    return { error_status = ngx.HTTP_SERVICE_UNAVAILABLE, code = "directory_reconcile_failed", message = after_err or "Failed to read updated user database" }
+                end
+                local merged, reconcile_err = M.reconcile_password_change(before_data, after_data)
+                if not merged then
+                    user_store.restore(before_raw)
+                    return { error_status = ngx.HTTP_SERVICE_UNAVAILABLE, code = "directory_reconcile_failed", message = reconcile_err }
+                end
+                local written, write_err = user_store.write(merged)
+                if not written then
+                    user_store.restore(before_raw)
+                    return { error_status = ngx.HTTP_SERVICE_UNAVAILABLE, code = "directory_write_failed", message = write_err or "Failed to persist password update" }
+                end
+                return { ok = true }
+            end)
+            if not reconcile_result then
+                return { lock_error = reconcile_lock_err }
             end
-            local merged, reconcile_err = M.reconcile_password_change(before_data, after_data)
-            if not merged then
-                user_store.restore(before_raw)
-                return { error_status = ngx.HTTP_SERVICE_UNAVAILABLE, code = "directory_reconcile_failed", message = reconcile_err }
-            end
-            local written, write_err = user_store.write(merged)
-            if not written then
-                user_store.restore(before_raw)
-                return { error_status = ngx.HTTP_SERVICE_UNAVAILABLE, code = "directory_write_failed", message = write_err or "Failed to persist password update" }
+            if reconcile_result.error_status then
+                return reconcile_result
             end
         elseif res.status >= 400 then
-            local after_raw = user_store.read_raw()
-            if after_raw and after_raw ~= before_raw then
-                user_store.restore(before_raw)
+            local rollback_ok, rollback_lock_err = user_store.with_lock(function()
+                local after_raw = user_store.read_raw()
+                if after_raw and after_raw ~= before_raw then
+                    user_store.restore(before_raw)
+                end
+                return true
+            end)
+            if not rollback_ok then
+                return { lock_error = rollback_lock_err }
             end
         end
 
@@ -146,10 +177,10 @@ function M.handle()
     end)
 
     if not result then
-        local status = tostring(lock_err or ""):find("busy", 1, true)
-            and ngx.HTTP_SERVICE_UNAVAILABLE
-            or ngx.HTTP_INTERNAL_SERVER_ERROR
-        return respond_error(status, "directory_busy", lock_err or "Failed to serialize password update")
+        return map_lock_error(mutation_lock_err)
+    end
+    if result.lock_error then
+        return map_lock_error(result.lock_error)
     end
 
     if result.error_status then

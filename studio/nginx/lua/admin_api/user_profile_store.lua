@@ -73,12 +73,26 @@ local function find_user(data, email)
     return nil, nil, "user not found in Authelia database"
 end
 
-local function resolve_user_id(username, email)
+local function lookup_user_id(username, email)
     local normalized = user_identity.normalize_email(email or "")
     local cache = ngx.shared.users_cache
     local cached = cache and cache:get("email:" .. normalized)
     if cached and cached ~= "" then
         return cached
+    end
+    if type(authelia_identifiers.find_identifier) == "function" then
+        local existing = authelia_identifiers.find_identifier(username)
+        if existing and existing ~= "" then
+            return existing
+        end
+    end
+    return nil
+end
+
+local function resolve_user_id(username, email)
+    local existing = lookup_user_id(username, email)
+    if existing and existing ~= "" then
+        return existing
     end
     local generated, _, err = authelia_identifiers.ensure_identifier(username)
     if not generated then
@@ -139,7 +153,7 @@ local function profile_from_user(username, user_id, user)
     return profile
 end
 
-local function cache_profile(profile)
+local function cache_profile(profile, only_if_absent)
     local cache = ngx.shared.users_cache
     if not cache or not profile.user_id or profile.user_id == "" then
         return
@@ -156,6 +170,13 @@ local function cache_profile(profile)
     }
     local encoded = cjson.encode(payload)
     if encoded then
+        if only_if_absent and type(cache.add) == "function" then
+            cache:add(profile.user_id, encoded)
+            if normalized_email ~= "" then
+                cache:add("email:" .. normalized_email, profile.user_id)
+            end
+            return
+        end
         cache:set(profile.user_id, encoded)
         if normalized_email ~= "" then
             cache:set("email:" .. normalized_email, profile.user_id)
@@ -253,83 +274,202 @@ local function validate_payload(payload)
     return normalized
 end
 
+local function copy_address(address)
+    if address == lyaml.null then
+        return lyaml.null
+    end
+    if type(address) ~= "table" then
+        return nil
+    end
+    local copy = {}
+    for _, field in ipairs(address_fields) do
+        copy[field] = address[field]
+    end
+    return copy
+end
+
+local function addresses_equal(left, right)
+    if left == lyaml.null and right == lyaml.null then
+        return true
+    end
+    if type(left) ~= "table" or type(right) ~= "table" then
+        return left == right
+    end
+    for _, field in ipairs(address_fields) do
+        if left[field] ~= right[field] then
+            return false
+        end
+    end
+    return true
+end
+
+local function capture_user_fields(user)
+    local snapshot = {
+        picture = user.picture,
+        address = copy_address(user.address),
+    }
+    for _, yaml_field in pairs(yaml_fields) do
+        snapshot[yaml_field] = user[yaml_field]
+    end
+    return snapshot
+end
+
+local function restore_changed_fields(current_user, before_fields, after_fields)
+    for _, yaml_field in pairs(yaml_fields) do
+        if before_fields[yaml_field] ~= after_fields[yaml_field]
+            and current_user[yaml_field] == after_fields[yaml_field]
+        then
+            current_user[yaml_field] = before_fields[yaml_field]
+        end
+    end
+    if before_fields.picture ~= after_fields.picture
+        and current_user.picture == after_fields.picture
+    then
+        current_user.picture = before_fields.picture
+    end
+    if not addresses_equal(before_fields.address, after_fields.address)
+        and addresses_equal(current_user.address, after_fields.address)
+    then
+        current_user.address = copy_address(before_fields.address)
+    end
+end
+
 local function mutate(email, apply, syncer)
-    return user_store.with_lock(function()
-        -- O snapshot usado para alterar o usuario so e obtido depois que o
-        -- lock global do users_database.yml foi adquirido.
-        local data, original, load_err = user_store.load()
-        if not data then
-            return nil, load_err
-        end
+    local pre_data, _, pre_err = user_store.load()
+    if not pre_data then
+        return nil, pre_err
+    end
+    local pre_username, pre_user, pre_find_err = find_user(pre_data, email)
+    if not pre_user then
+        return nil, pre_find_err
+    end
+    -- Resolve or generate the Authelia identifier outside users_database.yml flock.
+    local pre_user_id, pre_id_err = resolve_user_id(pre_username, pre_user.email)
+    if not pre_user_id then
+        return nil, pre_id_err
+    end
 
-        local username, user, find_err = find_user(data, email)
-        if not user then
-            return nil, find_err
-        end
+    local original_snapshot = nil
+    local written_snapshot = nil
+    local before_fields = nil
+    local after_fields = nil
+    local committed_username = nil
 
-        local user_id, id_err = resolve_user_id(username, user.email)
-        if not user_id then
-            return nil, id_err
-        end
-
-        local applied, apply_err = apply(user)
-        if not applied then
-            return nil, apply_err
-        end
-
-        local profile = profile_from_user(username, user_id, user)
-        local written, write_err = user_store.write(data)
-        if not written then
-            return nil, write_err
-        end
-
-        if syncer then
-            local synced, sync_err = syncer(profile)
-            if not synced then
-                local restored, restore_err = user_store.restore(original)
-                if not restored then
-                    ngx.log(
-                        ngx.CRIT,
-                        "[USER-PROFILE] rollback failed after sync error: ",
-                        restore_err
-                    )
-                    return nil,
-                        "profile synchronization failed and Authelia rollback also failed"
-                end
-                return nil,
-                    "profile synchronization failed: "
-                    .. tostring(sync_err or "unknown error")
+    local profile, write_err = user_store.with_mutation_lock(function()
+        return user_store.with_lock(function()
+            local data, original, load_err = user_store.load()
+            if not data then
+                return nil, load_err
             end
-        end
 
-        -- Mantem a publicacao no cache dentro da mesma secao critica.
-        cache_profile(profile)
-        return profile
+            local username, user, find_err = find_user(data, email)
+            if not user then
+                return nil, find_err
+            end
+
+            local user_id = lookup_user_id(username, user.email)
+            if not user_id and username == pre_username then
+                user_id = pre_user_id
+            end
+            if not user_id then
+                return nil, "opaque identifier unavailable; retry request"
+            end
+
+            local previous = capture_user_fields(user)
+            local applied, apply_err = apply(user)
+            if not applied then
+                return nil, apply_err
+            end
+            local updated_fields = capture_user_fields(user)
+
+            local next_profile = profile_from_user(username, user_id, user)
+            local written, store_err = user_store.write(data)
+            if not written then
+                return nil, store_err
+            end
+
+            original_snapshot = original
+            written_snapshot = user_store.read_raw()
+            before_fields = previous
+            after_fields = updated_fields
+            committed_username = username
+            return next_profile
+        end)
     end)
+
+    if not profile then
+        return nil, write_err
+    end
+
+    if syncer then
+        -- Run backend HTTP sync after releasing all file locks.
+        local synced, sync_err = syncer(profile)
+        if not synced then
+            local rollback_ok, rollback_err = user_store.with_mutation_lock(function()
+                return user_store.with_lock(function()
+                    local current_data, current_raw, load_err = user_store.load()
+                    local original = original_snapshot
+                    if current_raw == written_snapshot and original then
+                        return user_store.restore(original)
+                    end
+                    if not current_data then
+                        return nil, load_err or "failed to read user database for rollback"
+                    end
+                    local current_user = current_data.users and current_data.users[committed_username]
+                    if type(current_user) == "table" then
+                        restore_changed_fields(current_user, before_fields, after_fields)
+                        return user_store.write(current_data)
+                    end
+                    return true
+                end)
+            end)
+            if not rollback_ok then
+                ngx.log(
+                    ngx.CRIT,
+                    "[USER-PROFILE] rollback failed after sync error: ",
+                    rollback_err
+                )
+                return nil,
+                    "profile synchronization failed and Authelia rollback also failed"
+            end
+            return nil,
+                "profile synchronization failed: "
+                .. tostring(sync_err or "unknown error")
+        end
+    end
+
+    -- Refresh cache from the latest locked snapshot so concurrent edits win.
+    user_store.with_lock(function()
+        local current_data = user_store.load()
+        local current_user = current_data and current_data.users and current_data.users[committed_username]
+        if type(current_user) == "table" then
+            cache_profile(profile_from_user(committed_username, profile.user_id, current_user), false)
+        end
+        return true
+    end)
+
+    return profile
 end
 
 function M.get(email)
-    -- A leitura do arquivo em si seria segura sem lock por causa do rename
-    -- atomico, mas este caminho tambem publica no users_cache. Mantemos
-    -- leitura + publicacao na mesma secao critica para um GET atrasado nao
-    -- sobrescrever no cache uma mutacao mais nova.
-    return user_store.with_lock(function()
-        local data, _, load_err = user_store.load()
-        if not data then
-            return nil, load_err
-        end
-        local username, user, find_err = find_user(data, email)
-        if not user then
-            return nil, find_err
-        end
-        local user_id, id_err = resolve_user_id(username, user.email)
-        if not user_id then
-            return nil, id_err
-        end
-        local profile = profile_from_user(username, user_id, user)
-        cache_profile(profile)
-        return profile
-    end)
+    -- Read from the atomically replaced YAML file without holding an exclusive
+    -- flock; use non-overwriting cache publication so a slow GET never clobbers
+    -- a newer mutation already placed in users_cache.
+    local data, _, load_err = user_store.load()
+    if not data then
+        return nil, load_err
+    end
+    local username, user, find_err = find_user(data, email)
+    if not user then
+        return nil, find_err
+    end
+    local user_id, id_err = resolve_user_id(username, user.email)
+    if not user_id then
+        return nil, id_err
+    end
+    local profile = profile_from_user(username, user_id, user)
+    cache_profile(profile, true)
+    return profile
 end
 
 function M.update(email, payload, syncer)

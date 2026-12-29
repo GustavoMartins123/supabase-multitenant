@@ -12,11 +12,13 @@ local hmac_secret = os.getenv("STUDIO_GATEWAY_HMAC_SECRET")
 local encryption_key = os.getenv("STUDIO_SERVICE_KEY_ENCRYPTION_KEY")
 local cache_ttl = tonumber(os.getenv("SERVICE_KEY_CACHE_TTL_SECONDS")) or 60
 local fetch_error_ttl = tonumber(os.getenv("SERVICE_KEY_FETCH_ERROR_TTL_SECONDS")) or 2
+local http_timeout_ms = tonumber(os.getenv("SERVICE_KEY_HTTP_TIMEOUT_MS")) or 3000
 local cache = ngx.shared.service_keys
 local metrics = ngx.shared.service_key_metrics
 
-cache_ttl = math.max(1, math.min(cache_ttl, 3600))
-fetch_error_ttl = math.max(1, math.min(fetch_error_ttl, 10))
+cache_ttl = math.max(1, cache_ttl)
+fetch_error_ttl = math.max(1, fetch_error_ttl)
+http_timeout_ms = math.max(1, math.floor(http_timeout_ms))
 
 local function increment_metric(name)
     local _, err = metrics:incr(name, 1, 0)
@@ -43,7 +45,7 @@ local function internal_request(path)
     signed_headers["Host"] = hostname
 
     local http_client = http.new()
-    http_client:set_timeout(1000)
+    http_client:set_timeout(http_timeout_ms)
     local url = server_domain .. path
     return http_client:request_uri(url, outbound_tls.apply_internal(url, {
         headers = signed_headers,
@@ -58,6 +60,7 @@ local function refresh_required_version(project_ref)
     )
     if not response or response.status ~= ngx.HTTP_OK then
         increment_metric("version_check_error")
+        service_key_version.mark_version_error(project_ref, fetch_error_ttl)
         ngx.log(
             ngx.WARN,
             "Falha ao consultar versão da service key: ",
@@ -70,15 +73,16 @@ local function refresh_required_version(project_ref)
     local version = data and tonumber(data.project_key_version)
     if not version then
         increment_metric("version_check_error")
+        service_key_version.mark_version_error(project_ref, fetch_error_ttl)
         return nil, "invalid_version_response"
     end
-    local required, promote_err = service_key_version.promote(project_ref, version)
+    local required, promote_err, is_fresh = service_key_version.promote_verified(project_ref, version)
     if not required then
         increment_metric("version_check_error")
         ngx.log(ngx.ERR, "Falha ao promover versao da service key: ", promote_err)
         return nil, promote_err or "version_promote_failed"
     end
-    return required
+    return required, nil, is_fresh
 end
 
 local function get_required_version(project_ref)
@@ -117,30 +121,41 @@ local function fetch_service_key(project_ref)
     return plaintext, tonumber(data.project_key_version)
 end
 
-local function get_service_key(project_ref)
-    if not ref_resolver.valid_ref(project_ref) then
-        ngx.log(ngx.ERR, "Invalid public reference for service key lookup")
-        return ""
+local function refresh_and_read(project_ref)
+    local value, cache_state, _, version_fresh = service_key_version.read_verified(project_ref)
+    if cache_state == "hit" then
+        increment_metric("hit")
+        return value
     end
-    if not hostname
-        or not hmac_secret or hmac_secret == ""
-        or not encryption_key or encryption_key == ""
-    then
-        ngx.log(ngx.ERR, "Configuração do cache de service key ausente")
+    if cache_state ~= "miss" and cache_state ~= "stale" and cache_state ~= "unverified" then
+        increment_metric("fetch_error")
+        ngx.log(ngx.ERR, "Falha ao ler cache de service key: ", cache_state)
         return ""
     end
 
-    local required_version, version_err = get_required_version(project_ref)
-    if not required_version then
-        increment_metric("fetch_error")
-        ngx.log(
-            ngx.ERR,
-            "Service key bloqueada por falha na verificacao de versao: ",
-            version_err or "unknown"
-        )
-        return ""
+    if not version_fresh then
+        if service_key_version.has_version_error(project_ref) then
+            increment_metric("fetch_error_backoff")
+            increment_metric("fetch_error")
+            ngx.log(
+                ngx.ERR,
+                "Service key bloqueada por falha na verificacao de versao: backoff"
+            )
+            return ""
+        end
+        local required_version, version_err = get_required_version(project_ref)
+        if not required_version then
+            increment_metric("fetch_error")
+            ngx.log(
+                ngx.ERR,
+                "Service key bloqueada por falha na verificacao de versao: ",
+                version_err or "unknown"
+            )
+            return ""
+        end
     end
-    local value, cache_state = service_key_version.read_cached(project_ref)
+
+    value, cache_state = service_key_version.read_cached(project_ref)
     if cache_state == "hit" then
         increment_metric("hit")
         return value
@@ -193,6 +208,59 @@ local function get_service_key(project_ref)
         return ""
     end
     return plaintext
+end
+
+local function get_service_key(project_ref)
+    if not ref_resolver.valid_ref(project_ref) then
+        ngx.log(ngx.ERR, "Invalid public reference for service key lookup")
+        return ""
+    end
+    if not hostname
+        or not hmac_secret or hmac_secret == ""
+        or not encryption_key or encryption_key == ""
+    then
+        ngx.log(ngx.ERR, "Configuração do cache de service key ausente")
+        return ""
+    end
+
+    local fast_value, fast_state = service_key_version.read_verified(project_ref)
+    if fast_state == "hit" then
+        increment_metric("hit")
+        return fast_value
+    end
+    if fast_state ~= "miss" and fast_state ~= "stale" and fast_state ~= "unverified" then
+        increment_metric("fetch_error")
+        ngx.log(ngx.ERR, "Falha ao ler cache de service key: ", fast_state)
+        return ""
+    end
+
+    if fast_state == "unverified" and service_key_version.has_version_error(project_ref) then
+        increment_metric("fetch_error_backoff")
+        increment_metric("fetch_error")
+        ngx.log(
+            ngx.ERR,
+            "Service key bloqueada por falha na verificacao de versao: backoff"
+        )
+        return ""
+    end
+
+    local result, lock_err = service_key_version.with_refresh_lock(
+        project_ref,
+        http_timeout_ms,
+        function()
+            return refresh_and_read(project_ref)
+        end
+    )
+    if result == nil then
+        increment_metric("fetch_error")
+        ngx.log(
+            ngx.ERR,
+            "Service key bloqueada por falha no singleflight de versao: ",
+            lock_err or "unknown"
+        )
+        return ""
+    end
+    return result
 end
 
 return get_service_key

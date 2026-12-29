@@ -12,6 +12,22 @@ local MAX_ARGON2_CONCURRENCY = 4
 local PIPE_TIMEOUT_MS = 15000
 local LUAJIT_BIN = "/usr/local/openresty/luajit/bin/luajit"
 
+local function configured_concurrency()
+    local parsed = tonumber(os.getenv("ARGON2_MAX_CONCURRENCY") or "")
+    if not parsed or parsed < 1 then
+        return MAX_ARGON2_CONCURRENCY
+    end
+    return math.floor(parsed)
+end
+
+local function configured_wait_timeout_seconds()
+    local parsed = tonumber(os.getenv("ARGON2_WAIT_TIMEOUT_MS") or "")
+    if not parsed or parsed < 1 then
+        return PIPE_TIMEOUT_MS / 1000
+    end
+    return parsed / 1000
+end
+
 local PIPE_HASH_SCRIPT = [[
 local ffi = require("ffi")
 ffi.cdef[=[
@@ -112,23 +128,51 @@ local function acquire_slot()
     if not shared then
         return function() end
     end
-    local deadline = (ngx.now and ngx.now() or os.time()) + 5
+
+    local resty_lock = require("resty.lock")
+    local slots = configured_concurrency()
+    local wait_seconds = configured_wait_timeout_seconds()
+    local exptime = math.max(30, math.ceil((PIPE_TIMEOUT_MS * 4) / 1000) + 10)
+    local now = ngx.now or os.time
+    local deadline = now() + wait_seconds
+    local step = 0.005
+
     while true do
-        shared:add("argon2_inflight", 0, 60)
-        local count = shared:incr("argon2_inflight", 1, 0)
-        if count and count <= MAX_ARGON2_CONCURRENCY then
-            return function()
-                local next_val = shared:incr("argon2_inflight", -1, 0)
-                if next_val and next_val < 0 then
-                    shared:set("argon2_inflight", 0, 60)
+        for slot = 1, slots do
+            local lock, new_err = resty_lock:new("avatar_processing", {
+                exptime = exptime,
+                timeout = 0,
+            })
+            if not lock then
+                ngx.log(ngx.ERR, "[ARGON2] Failed to create slot lock: ", new_err or "unknown error")
+                return nil
+            end
+            local elapsed, lock_err = lock:lock("argon2_slot:" .. tostring(slot))
+            if elapsed ~= nil then
+                local released = false
+                return function()
+                    if released then
+                        return
+                    end
+                    released = true
+                    local unlocked, unlock_err = lock:unlock()
+                    if not unlocked then
+                        ngx.log(ngx.WARN, "[ARGON2] Failed to unlock slot ", slot, ": ", unlock_err or "unknown error")
+                    end
                 end
             end
+            if lock_err ~= "timeout" then
+                ngx.log(ngx.ERR, "[ARGON2] Failed to acquire slot lock ", slot, ": ", lock_err or "unknown error")
+                return nil
+            end
         end
-        shared:incr("argon2_inflight", -1, 0)
-        if (ngx.now and ngx.now() or os.time()) >= deadline then
+
+        local remaining = deadline - now()
+        if remaining <= 0 then
             return nil
         end
-        ngx.sleep(0.02)
+        ngx.sleep(math.min(step, remaining))
+        step = math.min(step * 2, 0.05)
     end
 end
 
@@ -139,61 +183,78 @@ local function hash_password_pipe(pipe, plain_password, salt)
         return nil
     end
 
-    local proc, spawn_err = pipe.spawn({ LUAJIT_BIN, "-e", PIPE_HASH_SCRIPT }, {
-        merge_stderr = false,
-        buffer_size = 4096,
-        write_timeout = PIPE_TIMEOUT_MS,
-        stdout_read_timeout = PIPE_TIMEOUT_MS,
-        stderr_read_timeout = PIPE_TIMEOUT_MS,
-        wait_timeout = PIPE_TIMEOUT_MS,
-        environ = {
-            "PATH=/usr/local/openresty/luajit/bin:/usr/bin:/bin",
-            "ARGON2_SALT_HEX=" .. to_hex(salt),
-        },
-    })
-    if not proc then
-        release()
-        ngx.log(ngx.ERR, "[ARGON2] Failed to spawn worker: ", spawn_err or "unknown error")
-        return nil
-    end
+    local active_proc = nil
+    local ok_exec, result_hash = pcall(function()
+        local proc, spawn_err = pipe.spawn({ LUAJIT_BIN, "-e", PIPE_HASH_SCRIPT }, {
+            merge_stderr = false,
+            buffer_size = 4096,
+            write_timeout = PIPE_TIMEOUT_MS,
+            stdout_read_timeout = PIPE_TIMEOUT_MS,
+            stderr_read_timeout = PIPE_TIMEOUT_MS,
+            wait_timeout = PIPE_TIMEOUT_MS,
+            environ = {
+                "PATH=/usr/local/openresty/luajit/bin:/usr/bin:/bin",
+                "ARGON2_SALT_HEX=" .. to_hex(salt),
+            },
+        })
+        if not proc then
+            ngx.log(ngx.ERR, "[ARGON2] Failed to spawn worker: ", spawn_err or "unknown error")
+            return nil
+        end
+        active_proc = proc
 
-    local written, write_err = proc:write(plain_password)
-    if not written then
-        proc:kill(9)
-        proc:wait()
-        release()
-        ngx.log(ngx.ERR, "[ARGON2] Failed to write password input: ", write_err or "unknown error")
-        return nil
-    end
-    proc:shutdown("stdin")
+        local written, write_err = proc:write(plain_password)
+        if not written then
+            proc:kill(9)
+            proc:wait()
+            active_proc = nil
+            ngx.log(ngx.ERR, "[ARGON2] Failed to write password input: ", write_err or "unknown error")
+            return nil
+        end
+        proc:shutdown("stdin")
 
-    local stdout, read_err, partial = proc:stdout_read_all()
-    if not stdout and read_err == "closed" then
-        stdout = partial or ""
+        local stdout, read_err, partial = proc:stdout_read_all()
+        if not stdout and read_err == "closed" then
+            stdout = partial or ""
+        end
+        local stderr = proc:stderr_read_all() or ""
+        local ok, reason, status = proc:wait()
+        active_proc = nil
+
+        if not stdout or ok ~= true or status ~= 0 then
+            ngx.log(
+                ngx.ERR,
+                "[ARGON2] Worker hash failed: reason=",
+                tostring(reason or read_err or "unknown"),
+                " status=",
+                tostring(status or ""),
+                " err=",
+                tostring(stderr)
+            )
+            return nil
+        end
+
+        local hash = stdout:gsub("[%r%n]+$", "")
+        if hash == "" then
+            ngx.log(ngx.ERR, "[ARGON2] Empty hash output from worker")
+            return nil
+        end
+        return hash
+    end)
+
+    if active_proc then
+        pcall(function()
+            active_proc:kill(9)
+            active_proc:wait()
+        end)
     end
-    local stderr = proc:stderr_read_all() or ""
-    local ok, reason, status = proc:wait()
     release()
 
-    if not stdout or ok ~= true or status ~= 0 then
-        ngx.log(
-            ngx.ERR,
-            "[ARGON2] Worker hash failed: reason=",
-            tostring(reason or read_err or "unknown"),
-            " status=",
-            tostring(status or ""),
-            " err=",
-            tostring(stderr)
-        )
+    if not ok_exec then
+        ngx.log(ngx.ERR, "[ARGON2] Unexpected worker hash failure: ", tostring(result_hash))
         return nil
     end
-
-    local hash = stdout:gsub("[%r%n]+$", "")
-    if hash == "" then
-        ngx.log(ngx.ERR, "[ARGON2] Empty hash output from worker")
-        return nil
-    end
-    return hash
+    return result_hash
 end
 
 function M.hash_password_ffi(plain_password, salt)

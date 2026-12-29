@@ -95,15 +95,20 @@ class AutheliaYamlConcurrencyContractTests(unittest.TestCase):
         get_block = source[
             source.index("function M.get(email)") : source.index("function M.update")
         ]
-        self.assertIn("user_store.with_lock(function()", get_block)
-        self.assertIn("cache_profile(profile)", get_block)
+        self.assertNotIn("user_store.with_lock(function()", get_block)
+        self.assertIn("cache_profile(profile, true)", get_block)
+        cache_fn = source[
+            source.index("local function cache_profile(") : source.index("local function validate_url(")
+        ]
+        self.assertIn("cache:add(profile.user_id, encoded)", cache_fn)
 
     def test_identifier_generation_is_serialized_across_worker_and_requests(self) -> None:
         source = (ADMIN / "authelia_identifiers.lua").read_text(encoding="utf-8")
         self.assertIn('file_store.with_lock(IDS_LOCK, function()', source)
         self.assertIn('IDS_LOCK = "ids.yml"', source)
         self.assertIn("file_store.atomic_write(IDS_PATH, serialized, FILE_MODE)", source)
-        self.assertIn("os.rename(tmp_path, IDS_PATH)", source)
+        self.assertIn("file_store.atomic_write(IDS_PATH, content, FILE_MODE)", source)
+        self.assertNotIn("os.rename(tmp_path, IDS_PATH)", source)
 
     def test_directory_batches_fresh_identifier_reads_without_missing_file_substitution(self) -> None:
         source = (ADMIN / "directory_snapshot.lua").read_text(encoding="utf-8")
@@ -190,11 +195,15 @@ class AutheliaYamlConcurrencyContractTests(unittest.TestCase):
 
     def test_password_mutations_serialize_through_locked_proxy_and_ro_mounts(self) -> None:
         proxy_source = (ADMIN / "authelia_password_proxy.lua").read_text(encoding="utf-8")
+        self.assertIn("user_store.with_mutation_lock(function()", proxy_source)
         self.assertIn("user_store.with_lock(function()", proxy_source)
         self.assertIn("/internal/authelia-password-mutation", proxy_source)
         self.assertIn("function M.reconcile_password_change(before_data, after_data)", proxy_source)
         self.assertIn("is_valid_argon2_hash", proxy_source)
         self.assertIn("user_store.restore(before_raw)", proxy_source)
+        capture_pos = proxy_source.index("ngx.location.capture(capture_uri")
+        before_capture = proxy_source[:capture_pos]
+        self.assertIn("return before_data ~= nil\n        end)", before_capture)
 
         nginx_source = (ROOT / "studio/nginx/nginx.conf").read_text(encoding="utf-8")
         for route in ("/auth/api/change-password", "/auth/api/reset-password"):

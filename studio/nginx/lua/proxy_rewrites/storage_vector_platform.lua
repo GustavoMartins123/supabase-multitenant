@@ -29,7 +29,18 @@ local function respond_upstream(res)
     return ngx.exit(res.status)
 end
 
-local function storage_request(path, payload)
+local DEFAULT_LOOKUP_CONCURRENCY = 8
+local DEFAULT_KEEPALIVE_TIMEOUT_MS = 60000
+
+local function configured_lookup_concurrency()
+    local parsed = tonumber(os.getenv("VECTOR_INDEX_LOOKUP_CONCURRENCY") or "")
+    if not parsed or parsed < 1 then
+        return DEFAULT_LOOKUP_CONCURRENCY
+    end
+    return math.floor(parsed)
+end
+
+local function storage_request(path, payload, keepalive_pool)
     local base_url = (ngx.var.server_path or ""):gsub("/+$", "")
     if base_url == "" then
         return nil, "server_path ausente"
@@ -63,7 +74,9 @@ local function storage_request(path, payload)
     return httpc:request_uri(base_url .. path, outbound_tls.apply_internal(base_url, {
         method = "POST",
         body = encoded,
-        keepalive = false,
+        keepalive = true,
+        keepalive_timeout = DEFAULT_KEEPALIVE_TIMEOUT_MS,
+        keepalive_pool = keepalive_pool or configured_lookup_concurrency(),
         headers = headers,
     }))
 end
@@ -81,11 +94,11 @@ local function decode_upstream_json(res, operation)
     return payload
 end
 
-local function fetch_full_index(vector_bucket_name, index_name)
+local function fetch_full_index(vector_bucket_name, index_name, keepalive_pool)
     local res, request_err = storage_request("/storage/v1/vector/GetIndex", {
         vectorBucketName = vector_bucket_name,
         indexName = index_name,
-    })
+    }, keepalive_pool)
 
     if not res then
         return nil, {
@@ -141,7 +154,12 @@ local function handle_list_indexes()
         list_request_body.nextToken = list_args.nextToken
     end
 
-    local list_res, request_err = storage_request("/storage/v1/vector/ListIndexes", list_request_body)
+    local concurrency = configured_lookup_concurrency()
+    local list_res, request_err = storage_request(
+        "/storage/v1/vector/ListIndexes",
+        list_request_body,
+        concurrency
+    )
 
     if not list_res then
         return respond_json(ngx.HTTP_BAD_GATEWAY, {
@@ -169,7 +187,7 @@ local function handle_list_indexes()
         })
     end
 
-    local threads = {}
+    local index_names = {}
     for position, summary in ipairs(list_payload.indexes) do
         local index_name = type(summary) == "table" and summary.indexName or nil
         if type(index_name) ~= "string" or index_name == "" then
@@ -178,34 +196,69 @@ local function handle_list_indexes()
                 message = "ListIndexes retornou item sem indexName",
             })
         end
-
-        threads[position] = ngx.thread.spawn(function()
-            return fetch_full_index(vector_bucket_name, index_name)
-        end)
+        index_names[position] = index_name
     end
 
+    local total = #index_names
     local indexes = json_array({})
-    for position, thread in ipairs(threads) do
-        local thread_ok, index, index_err = ngx.thread.wait(thread)
-        if not thread_ok then
-            return respond_json(ngx.HTTP_BAD_GATEWAY, {
-                error = "storage_platform_index_lookup_failed",
-                message = "GetIndex falhou: " .. tostring(index),
-            })
-        end
+    local failed_err = nil
+    local next_pos = 1
+    local worker_count = math.min(total, concurrency)
 
-        if not index then
-            if index_err and index_err.upstream then
-                return respond_upstream(index_err.upstream)
+    local function run_worker()
+        while not failed_err do
+            local pos = next_pos
+            if pos > total then
+                return
+            end
+            next_pos = pos + 1
+
+            local index, index_err = fetch_full_index(
+                vector_bucket_name,
+                index_names[pos],
+                concurrency
+            )
+            if not index then
+                if not failed_err then
+                    failed_err = index_err or {
+                        status = ngx.HTTP_BAD_GATEWAY,
+                        message = "GetIndex falhou",
+                    }
+                end
+                return
             end
 
-            return respond_json((index_err and index_err.status) or ngx.HTTP_BAD_GATEWAY, {
-                error = "storage_platform_index_lookup_failed",
-                message = (index_err and index_err.message) or "GetIndex falhou",
-            })
+            indexes[pos] = index
+        end
+    end
+
+    if worker_count == 1 then
+        run_worker()
+    elseif worker_count > 1 then
+        local threads = {}
+        for worker_id = 1, worker_count do
+            threads[worker_id] = ngx.thread.spawn(run_worker)
         end
 
-        indexes[position] = index
+        for _, thread in ipairs(threads) do
+            local thread_ok, thread_err = ngx.thread.wait(thread)
+            if not thread_ok and not failed_err then
+                failed_err = {
+                    status = ngx.HTTP_BAD_GATEWAY,
+                    message = "GetIndex falhou: " .. tostring(thread_err),
+                }
+            end
+        end
+    end
+
+    if failed_err then
+        if failed_err.upstream then
+            return respond_upstream(failed_err.upstream)
+        end
+        return respond_json(failed_err.status or ngx.HTTP_BAD_GATEWAY, {
+            error = "storage_platform_index_lookup_failed",
+            message = failed_err.message or "GetIndex falhou",
+        })
     end
 
     local response = {

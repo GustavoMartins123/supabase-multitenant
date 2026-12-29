@@ -1,4 +1,5 @@
 local cjson = require("cjson.safe")
+local directory_snapshot = require("admin_api.directory_snapshot")
 local slug = ngx.var.slug
 
 if not slug or slug == "" then
@@ -17,106 +18,90 @@ local members_res = ngx.location.capture("/_internal_api/projects/" .. slug .. "
         ["X-User-Display-Name"] = req_headers["X-User-Display-Name"],
     }
 })
-local current_members = {}
-local member_lookup = {}
-local admin_users = {}
 
-if members_res.status == 200 then
-    current_members = cjson.decode(members_res.body) or {}
-    for _, m in ipairs(current_members) do
-        local member_key = m.user_id
-        if member_key then
-            member_lookup[member_key] = {
-                role = m.role,
-                is_member = true
-            }
-            
-            -- Marcar usuários que já são admin
-            if m.role == "admin" then
-                admin_users[member_key] = true
-            end
-        end
-    end
-else
-    ngx.log(ngx.ERR, "[ALL-USERS] Failed to fetch members, status: ", members_res.status)
+if not members_res or members_res.status ~= 200 then
+    local upstream_status = members_res and members_res.status or 0
+    ngx.log(ngx.ERR, "[ALL-USERS] Failed to fetch members, status: ", upstream_status)
+    local status = (upstream_status == ngx.HTTP_SERVICE_UNAVAILABLE or upstream_status == ngx.HTTP_GATEWAY_TIMEOUT)
+        and ngx.HTTP_SERVICE_UNAVAILABLE
+        or ngx.HTTP_BAD_GATEWAY
+    ngx.status = status
+    ngx.header.content_type = "application/json"
+    ngx.say(cjson.encode({ error = "Failed to fetch project members" }))
+    return ngx.exit(status)
 end
 
--- FONTE 2: Buscar todos os usuários do cache (Nginx)
-local cache = ngx.shared.users_cache
-local keys, err = cache:get_keys(0)
-if not keys then
-    ngx.log(ngx.ERR, "[ALL-USERS] cache:get_keys error: ", err)
-    return ngx.exit(500)
+local current_members = cjson.decode(members_res.body)
+if type(current_members) ~= "table" then
+    ngx.log(ngx.ERR, "[ALL-USERS] Invalid project members response")
+    ngx.status = ngx.HTTP_BAD_GATEWAY
+    ngx.header.content_type = "application/json"
+    ngx.say(cjson.encode({ error = "Invalid project members response" }))
+    return ngx.exit(ngx.HTTP_BAD_GATEWAY)
+end
+
+local member_lookup = {}
+local admin_users = {}
+for _, m in ipairs(current_members) do
+    local member_key = type(m) == "table" and m.user_id or nil
+    if member_key then
+        member_lookup[member_key] = {
+            role = m.role,
+            is_member = true
+        }
+        if m.role == "admin" then
+            admin_users[member_key] = true
+        end
+    end
+end
+
+local snapshot, snapshot_err = directory_snapshot.read()
+if not snapshot then
+    ngx.log(ngx.ERR, "[ALL-USERS] Canonical directory unavailable: ", snapshot_err)
+    ngx.status = ngx.HTTP_SERVICE_UNAVAILABLE
+    ngx.header.content_type = "application/json"
+    ngx.say(cjson.encode({ error = "User directory unavailable" }))
+    return ngx.exit(ngx.HTTP_SERVICE_UNAVAILABLE)
 end
 
 local all_users = {}
-local users_found = 0
 local members_found = 0
 local available_found = 0
-local admins_excluded = 0
 local seen_ids = {}
 
-for _, user_key in ipairs(keys) do
-    if not user_key:match("^__") and not user_key:match("^email:") then
-        local user_json = cache:get(user_key)
-        if user_json then
-            local user_data = cjson.decode(user_json)
-            
-            if user_data then
-                local canonical_id = user_data.user_uuid or user_key
-                if canonical_id == user_key then
-                    users_found = users_found + 1
-                    
-                    -- LÓGICA DE FILTRAGEM:
-                    -- Incluir APENAS se:
-                    -- 1. NÃO é membro do projeto (disponível para entrar)
-                    -- 2. É membro mas NÃO é admin (pode virar admin)
-                    local is_current_admin = admin_users[user_key] == true or admin_users[canonical_id] == true
+for _, user_data in ipairs(snapshot.users or {}) do
+    local canonical_id = user_data.id
+    local username = user_data.username or ""
+    if canonical_id and username ~= "" and not username:match("^__") then
+        local is_current_admin = admin_users[canonical_id] == true
+        if not is_current_admin and not seen_ids[canonical_id] then
+            seen_ids[canonical_id] = true
+            local user_info = {
+                user_id = canonical_id,
+                display_name = user_data.display_name or "Unknown",
+                username = username,
+                is_active = user_data.is_active == true,
+                status = "available"
+            }
 
-                    if not is_current_admin and not seen_ids[canonical_id] then
-                        seen_ids[canonical_id] = true
-                        local user_info = {
-                            user_id = canonical_id,
-                            display_name = user_data.display_name or "Unknown",
-                            username = user_data.username or "unknown",
-                            is_active = user_data.is_active or false,
-                            status = "available"
-                        }
-
-                        -- Se é membro atual (mas não admin), enriquecer com dados do projeto
-                        if member_lookup[user_key] or member_lookup[canonical_id] then
-                            local member_info = member_lookup[user_key] or member_lookup[canonical_id]
-                            user_info.status = "member"
-                            user_info.project_role = member_info.role
-                            members_found = members_found + 1
-                        else
-                            available_found = available_found + 1
-                        end
-
-                        table.insert(all_users, user_info)
-                    end
-                end
+            if member_lookup[canonical_id] then
+                user_info.status = "member"
+                user_info.project_role = member_lookup[canonical_id].role
+                members_found = members_found + 1
+            else
+                available_found = available_found + 1
             end
+
+            table.insert(all_users, user_info)
         end
     end
 end
 
--- Verificar se existem membros no banco que não estão no cache
--- (excluindo admins)
 local orphaned_members = {}
 for _, member in ipairs(current_members) do
-    local is_admin = (member.role == "admin")
-    
-    if not is_admin then -- Só processar não-admins
-        local found_in_cache = false
-        for _, user in ipairs(all_users) do
-            if user.user_id == member.user_id then
-                found_in_cache = true
-                break
-            end
-        end
-        
-        if not found_in_cache then
+    local is_admin = (type(member) == "table" and member.role == "admin")
+    if type(member) == "table" and member.user_id and not is_admin then
+        if not seen_ids[member.user_id] then
             table.insert(orphaned_members, {
                 user_id = member.user_id,
                 display_name = "Unknown User",
@@ -124,18 +109,16 @@ for _, member in ipairs(current_members) do
                 is_active = false,
                 status = "member",
                 project_role = member.role,
-                note = "User not found in cache"
+                note = "User not found in directory"
             })
         end
     end
 end
 
--- Adicionar membros órfãos à lista
 for _, orphan in ipairs(orphaned_members) do
     table.insert(all_users, orphan)
 end
 
--- Ordenar por status (membros primeiro) e depois por display_name
 table.sort(all_users, function(a, b)
     if a.status ~= b.status then
         return a.status == "member"
@@ -143,15 +126,14 @@ table.sort(all_users, function(a, b)
     return (a.display_name or "") < (b.display_name or "")
 end)
 
--- Resposta estruturada
 local response = {
     project_slug = slug,
     summary = {
         total_users = #all_users,
-        current_members = members_found, -- Membros não-admin incluídos
-        available_users = available_found, -- Usuários disponíveis
+        current_members = members_found,
+        available_users = available_found,
         orphaned_members = #orphaned_members,
-        cache_keys = #keys - 1
+        cache_keys = #(snapshot.users or {})
     },
     users = all_users
 }

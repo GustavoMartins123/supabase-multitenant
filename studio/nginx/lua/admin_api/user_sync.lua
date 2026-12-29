@@ -68,8 +68,8 @@ function M.sync_directory(locked)
     return decoded
 end
 
-function M.sync_user(payload)
-    local directory, err = M.sync_directory(true)
+function M.sync_user(payload, locked)
+    local directory, err = M.sync_directory(locked == true)
     if not directory then return nil, err end
     for _, user in ipairs(directory.users or {}) do
         if user.id == payload.id then return user end

@@ -124,13 +124,20 @@ local function export_identifiers()
         return nil, mode_err
     end
 
-    local renamed, rename_err = os.rename(tmp_path, IDS_PATH)
-    if not renamed then
+    local handle, open_err = io.open(tmp_path, "rb")
+    if not handle then
         os.remove(tmp_path)
-        return nil, rename_err
+        return nil, open_err or "falha ao ler exportacao de identifiers"
+    end
+    local content = handle:read("*a") or ""
+    handle:close()
+    os.remove(tmp_path)
+
+    if content:gsub("%s+", "") == "" then
+        return nil, "exportacao de identifiers vazia"
     end
 
-    return true
+    return file_store.atomic_write(IDS_PATH, content, FILE_MODE)
 end
 
 local function generate_identifier(username)
