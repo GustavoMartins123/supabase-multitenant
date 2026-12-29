@@ -414,6 +414,27 @@ validate_env_contract() {
         print_error "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de STUDIO_ANALYTICS_HMAC_SECRET"
         fail=1
     fi
+    local assistant_execution_hmac
+    assistant_execution_hmac=$(read_env_value servidor/.env ASSISTANT_EXECUTION_HMAC_SECRET 2>/dev/null || true)
+    if [[ ! "$assistant_execution_hmac" =~ ^[0-9a-f]{64}$ ]]; then
+        print_error "ASSISTANT_EXECUTION_HMAC_SECRET invalido em servidor/.env (exige 64 hex minusculo)"
+        fail=1
+    fi
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?ASSISTANT_EXECUTION_HMAC_SECRET[[:space:]]*=' studio/.env; then
+        print_error "ASSISTANT_EXECUTION_HMAC_SECRET nao pode constar em studio/.env"
+        fail=1
+    fi
+    for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET STUDIO_GATEWAY_HMAC_SECRET PROJECTS_API_HMAC_SECRET ACCESS_ADMISSION_SECRET ACCESS_RATE_REDIS_PASSWORD INTERNAL_HMAC_REDIS_PASSWORD; do
+        hmac_value=$(read_env_value servidor/.env "$hmac_key" 2>/dev/null || true)
+        if [[ -n "$assistant_execution_hmac" && "$assistant_execution_hmac" == "$hmac_value" ]]; then
+            print_error "ASSISTANT_EXECUTION_HMAC_SECRET deve ser distinto de $hmac_key"
+            fail=1
+        fi
+    done
+    if [[ -n "$assistant_execution_hmac" && "$assistant_execution_hmac" == "$studio_analytics_hmac" ]]; then
+        print_error "ASSISTANT_EXECUTION_HMAC_SECRET deve ser distinto de STUDIO_ANALYTICS_HMAC_SECRET"
+        fail=1
+    fi
     if ! python3 - <<'PYEOF'
 import ipaddress
 from pathlib import Path
@@ -606,6 +627,7 @@ main() {
     HOST_AGENT_HMAC_SECRET=$(env_secret servidor/.env HOST_AGENT_HMAC_SECRET generate_hmac_secret)
     STUDIO_GATEWAY_HMAC_SECRET=$(env_secret servidor/.env STUDIO_GATEWAY_HMAC_SECRET generate_hmac_secret)
     PROJECTS_API_HMAC_SECRET=$(env_secret servidor/.env PROJECTS_API_HMAC_SECRET generate_hmac_secret)
+    ASSISTANT_EXECUTION_HMAC_SECRET=$(env_secret servidor/.env ASSISTANT_EXECUTION_HMAC_SECRET generate_hmac_secret)
     STUDIO_ANALYTICS_HMAC_SECRET=$(env_secret studio/.env STUDIO_ANALYTICS_HMAC_SECRET generate_hmac_secret)
 
     print_status "Configurando servidor principal..."
@@ -698,6 +720,7 @@ PYEOF
     safe_sed "s|^HOST_AGENT_HMAC_SECRET=.*|HOST_AGENT_HMAC_SECRET=$HOST_AGENT_HMAC_SECRET|g" servidor/.env
     safe_sed "s|^STUDIO_GATEWAY_HMAC_SECRET=.*|STUDIO_GATEWAY_HMAC_SECRET=$STUDIO_GATEWAY_HMAC_SECRET|g" servidor/.env
     safe_sed "s|^PROJECTS_API_HMAC_SECRET=.*|PROJECTS_API_HMAC_SECRET=$PROJECTS_API_HMAC_SECRET|g" servidor/.env
+    safe_sed "s|^ASSISTANT_EXECUTION_HMAC_SECRET=.*|ASSISTANT_EXECUTION_HMAC_SECRET=$ASSISTANT_EXECUTION_HMAC_SECRET|g" servidor/.env
     safe_sed "s|PROJECT_DELETE_PASSWORD=pass|PROJECT_DELETE_PASSWORD=$PROJECT_DELETE_PASSWORD|g" servidor/.env
     PROTO="https"
     BACKEND_HOST="$SERVER_IP"
@@ -752,6 +775,7 @@ PYEOF
     assert_env_value servidor/.env INTERNAL_HMAC_SECRET "$SHARED_INTERNAL_HMAC_SECRET"
     assert_env_value studio/.env INTERNAL_HMAC_SECRET "$SHARED_INTERNAL_HMAC_SECRET"
     assert_env_value servidor/.env HOST_AGENT_HMAC_SECRET "$HOST_AGENT_HMAC_SECRET"
+    assert_env_value servidor/.env ASSISTANT_EXECUTION_HMAC_SECRET "$ASSISTANT_EXECUTION_HMAC_SECRET"
     assert_env_value studio/.env STUDIO_ANALYTICS_HMAC_SECRET "$STUDIO_ANALYTICS_HMAC_SECRET"
     assert_env_value servidor/.analytics.env LOGFLARE_PUBLIC_ACCESS_TOKEN "$LOGFLARE_PUBLIC_ACCESS_TOKEN"
     assert_env_value servidor/.analytics.env LOGFLARE_PRIVATE_ACCESS_TOKEN "$LOGFLARE_PRIVATE_ACCESS_TOKEN"
@@ -779,6 +803,7 @@ PYEOF
     echo "  - NGINX_HMAC_SECRET (servidor e studio; tokens de usuario)"
     echo "  - STUDIO_GATEWAY_HMAC_SECRET (servidor e studio; gerado pelo configurador)"
     echo "  - PROJECTS_API_HMAC_SECRET (servidor e studio; gerado pelo configurador)"
+    echo "  - ASSISTANT_EXECUTION_HMAC_SECRET (somente projects-api e studio-assistant)"
     echo "  - STUDIO_ANALYTICS_HMAC_SECRET (studio; autenticacao analytics)"
     echo "  - INTERNAL_HMAC_SECRET (servidor e studio)"
     echo "  - HOST_AGENT_HMAC_SECRET (servidor e host-agent)"

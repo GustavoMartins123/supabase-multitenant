@@ -33,6 +33,7 @@ os.environ.setdefault("STUDIO_SERVICE_KEY_ENCRYPTION_KEY", _keys[2])
 os.environ.setdefault("NGINX_HMAC_SECRET", "v" * 32)
 os.environ.setdefault("STUDIO_GATEWAY_HMAC_SECRET", "u" * 32)
 os.environ.setdefault("PROJECTS_API_HMAC_SECRET", "t" * 32)
+os.environ.setdefault("ASSISTANT_EXECUTION_HMAC_SECRET", "5" * 64)
 os.environ.setdefault("INTERNAL_HMAC_REDIS_PASSWORD", "4" * 64)
 os.environ.setdefault("LOGFLARE_PRIVATE_ACCESS_TOKEN", "s" * 16)
 
@@ -404,6 +405,7 @@ class InternalHmacRedisNoncesTest(unittest.IsolatedAsyncioTestCase):
             "NGINX_HMAC_SECRET": "n" * 32,
             "STUDIO_GATEWAY_HMAC_SECRET": "g" * 32,
             "PROJECTS_API_HMAC_SECRET": "p" * 32,
+            "ASSISTANT_EXECUTION_HMAC_SECRET": "5" * 64,
             "INTERNAL_HMAC_REDIS_PASSWORD": "4" * 64,
             "LOGFLARE_PRIVATE_ACCESS_TOKEN": "l" * 16,
         }
@@ -436,6 +438,19 @@ class InternalHmacRedisNoncesTest(unittest.IsolatedAsyncioTestCase):
             (
                 "matches_projects_hmac",
                 {"INTERNAL_HMAC_REDIS_PASSWORD": base_env["PROJECTS_API_HMAC_SECRET"]},
+            ),
+            ("missing_assistant_exec_secret", {"ASSISTANT_EXECUTION_HMAC_SECRET": None}),
+            ("invalid_assistant_exec_secret", {"ASSISTANT_EXECUTION_HMAC_SECRET": "A" * 64}),
+            (
+                "assistant_exec_matches_gateway_hmac",
+                {
+                    "STUDIO_GATEWAY_HMAC_SECRET": "a" * 64,
+                    "ASSISTANT_EXECUTION_HMAC_SECRET": "a" * 64,
+                },
+            ),
+            (
+                "assistant_exec_matches_redis_password",
+                {"ASSISTANT_EXECUTION_HMAC_SECRET": base_env["INTERNAL_HMAC_REDIS_PASSWORD"]},
             ),
         )
         for label, overrides in invalid_cases:

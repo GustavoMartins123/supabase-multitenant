@@ -409,16 +409,88 @@ def generate_certificate(
     return created_ca
 
 
-def configure_assistant_runtime(secrets_root: Path = SECRETS_ROOT, ssl_root: Path = SSL_ROOT) -> None:
+def configure_assistant_runtime(
+    secrets_root: Path = SECRETS_ROOT,
+    ssl_root: Path = SSL_ROOT,
+    *,
+    server_env: Path = SERVER_ENV,
+) -> None:
     assistant_root = secrets_root.parent / "assistant"
     assistant_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    local_keys: dict[str, str] = {}
     for name in ("MASTER_KEY", "GATEWAY_KEY"):
         path = assistant_root / name
         if path.exists():
-            if not re.fullmatch(r"[0-9a-f]{64}", path.read_text(encoding="utf-8").strip()):
+            value = path.read_text(encoding="utf-8").strip()
+            if not re.fullmatch(r"[0-9a-f]{64}", value):
                 raise RuntimeConfigError(f"secret do assistente invalido: {path}")
+            path.chmod(0o600)
+            local_keys[name] = value
         else:
-            atomic_write(path, secrets.token_hex(32) + "\n", mode=0o600, replace=False)
+            value = secrets.token_hex(32)
+            atomic_write(path, value + "\n", mode=0o600, replace=False)
+            local_keys[name] = value
+    if local_keys["MASTER_KEY"] == local_keys["GATEWAY_KEY"]:
+        raise RuntimeConfigError("MASTER_KEY e GATEWAY_KEY do assistente devem ser distintos")
+
+    exec_path = assistant_root / "EXECUTION_HMAC_SECRET"
+    exec_file_value = ""
+    if exec_path.exists():
+        exec_file_value = exec_path.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", exec_file_value):
+            raise RuntimeConfigError(f"secret do assistente invalido: {exec_path}")
+
+    server_content = server_env.read_text(encoding="utf-8") if server_env.is_file() else None
+    exec_env_value = (
+        (_read_env_value(server_content, "ASSISTANT_EXECUTION_HMAC_SECRET") or "")
+        if server_content is not None
+        else ""
+    )
+    if exec_env_value and not re.fullmatch(r"[0-9a-f]{64}", exec_env_value):
+        raise RuntimeConfigError(
+            "ASSISTANT_EXECUTION_HMAC_SECRET deve conter 64 caracteres hexadecimais minusculos"
+        )
+    if exec_file_value and exec_env_value and exec_file_value != exec_env_value:
+        raise RuntimeConfigError(
+            "ASSISTANT_EXECUTION_HMAC_SECRET diverge entre servidor/.env e studio/secrets/assistant/EXECUTION_HMAC_SECRET"
+        )
+    exec_secret = exec_file_value or exec_env_value or secrets.token_hex(32)
+    while exec_secret in local_keys.values():
+        if exec_file_value or exec_env_value:
+            raise RuntimeConfigError(
+                "ASSISTANT_EXECUTION_HMAC_SECRET deve ser distinto de MASTER_KEY e GATEWAY_KEY"
+            )
+        exec_secret = secrets.token_hex(32)
+    if server_content is not None:
+        other_server_keys = (
+            "NGINX_HMAC_SECRET",
+            "INTERNAL_HMAC_SECRET",
+            "HOST_AGENT_HMAC_SECRET",
+            "STUDIO_GATEWAY_HMAC_SECRET",
+            "PROJECTS_API_HMAC_SECRET",
+            "INTERNAL_HMAC_REDIS_PASSWORD",
+            "ACCESS_RATE_REDIS_PASSWORD",
+            "ACCESS_ADMISSION_SECRET",
+        )
+        for key in other_server_keys:
+            other_value = _read_env_value(server_content, key) or ""
+            if other_value and exec_secret == other_value:
+                raise RuntimeConfigError(
+                    f"ASSISTANT_EXECUTION_HMAC_SECRET deve ser distinto de {key}"
+                )
+    if not exec_path.exists():
+        atomic_write(exec_path, exec_secret + "\n", mode=0o600, replace=False)
+    else:
+        exec_path.chmod(0o600)
+    if server_content is not None and exec_env_value != exec_secret:
+        server_mode = server_env.stat().st_mode & 0o777
+        atomic_write(
+            server_env,
+            _set_env_value(server_content, "ASSISTANT_EXECUTION_HMAC_SECRET", exec_secret),
+            mode=server_mode or 0o600,
+            replace=True,
+        )
+
     issue_server_certificate(
         assistant_root / "tls", host="studio-assistant",
         ca_certificate=ssl_root / "ca.pem", ca_key=secrets_root / CA_KEY_NAME, only_host=True,
@@ -463,7 +535,7 @@ def configure_runtime(
         ca_key=secrets_root / CA_KEY_NAME,
         rotate_ca=rotate_ca,
     )
-    configure_assistant_runtime(secrets_root, ssl_root)
+    configure_assistant_runtime(secrets_root, ssl_root, server_env=server_env)
     if server_host is not None:
         _, validated_host = parse_origin(f"https://{server_host}")
         issue_server_certificate(

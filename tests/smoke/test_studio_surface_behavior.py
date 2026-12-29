@@ -41,6 +41,7 @@ os.environ.setdefault("STUDIO_SERVICE_KEY_ENCRYPTION_KEY", _keys[2])
 os.environ.setdefault("NGINX_HMAC_SECRET", "v" * 32)
 os.environ.setdefault("STUDIO_GATEWAY_HMAC_SECRET", "u" * 32)
 os.environ.setdefault("PROJECTS_API_HMAC_SECRET", "t" * 32)
+os.environ.setdefault("ASSISTANT_EXECUTION_HMAC_SECRET", "5" * 64)
 os.environ.setdefault("INTERNAL_HMAC_REDIS_PASSWORD", "4" * 64)
 os.environ.setdefault("LOGFLARE_PRIVATE_ACCESS_TOKEN", "s" * 16)
 
@@ -400,6 +401,134 @@ class EdgeFunctionsModelsAndGuardsTest(unittest.TestCase):
         self.assertIn("response.headers['Cache-Control'] = 'no-store'", context)
         self.assertIn("Project identity changed while waiting", context)
         self.assertIn("edge_functions.withdraw(ROOT, project['name'])", context)
+        self.assertEqual(context.count("ensure_project_admin_access("), 2)
+
+        for admin_route in ("quotas_update", "registry_create", "registry_update", "registry_delete"):
+            with self.subTest(admin_route=admin_route):
+                self.assertIn("require_admin=True", route_block(admin_route))
+
+        for member_route in (
+            "quotas_get", "registries_list", "secrets_get", "secrets_update",
+            "function_draft", "function_publish", "function_unpublish", "function_delete",
+            "function_config_update", "logs_list", "function_invoke", "function_rollback",
+        ):
+            with self.subTest(member_route=member_route):
+                if f"async def {member_route}" in source:
+                    self.assertNotIn("require_admin=True", route_block(member_route))
+
+    def test_management_context_enforces_admin_before_and_after_lock(self):
+        from contextlib import asynccontextmanager
+
+        class DummyAcquire:
+            def __init__(self, conn):
+                self.conn = conn
+
+            async def __aenter__(self):
+                return self.conn
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class DummyPool:
+            def __init__(self, conn):
+                self.conn = conn
+
+            def acquire(self):
+                return DummyAcquire(self.conn)
+
+        user_id = "00000000-0000-0000-0000-000000000001"
+        project = {"id": "p1", "name": "proj", "tenant_uuid": "t1"}
+        user = {
+            "db_user_id": user_id,
+            "username": "member",
+            "display_name": "Member",
+            "groups": ["active"],
+            "is_global_admin": False,
+        }
+        user_row = {
+            "id": user_id,
+            "authelia_username": "member",
+            "display_name": "Member",
+            "is_active": True,
+            "groups": ["active"],
+        }
+        conn = FakeConn(row=user_row)
+        pool = DummyPool(conn)
+        request = SimpleNamespace(state=SimpleNamespace(internal_service="studio-nginx"), query_params={})
+        events = []
+
+        @asynccontextmanager
+        async def fake_lock(_root, _name):
+            events.append("lock")
+            yield
+
+        async def fake_member(*_args, **_kwargs):
+            events.append("member")
+
+        async def fake_admin_allow(*_args, **_kwargs):
+            events.append("admin")
+
+        async def fake_admin_deny(*_args, **_kwargs):
+            events.append("admin_deny")
+            raise HTTPException(403, "admin required")
+
+        async def fake_resolve(*_args, **_kwargs):
+            return user
+
+        async def fake_project(*_args, **_kwargs):
+            return project
+
+        async def fake_confirm(*_args, **_kwargs):
+            return SimpleNamespace(revision="rev-1")
+
+        async def fake_config(*_args, **_kwargs):
+            return {"enabled": True, "network_allowlist": []}
+
+        async def drive(require_admin):
+            async with functions_router.management_context(
+                REF, request, None, pool, require_admin=require_admin
+            ):
+                events.append("yield")
+
+        with (
+            patch.object(functions_router, "resolve_authenticated_user", fake_resolve),
+            patch.object(functions_router, "get_public_project_row", fake_project),
+            patch.object(functions_router, "ensure_project_member_access", fake_member),
+            patch.object(functions_router, "ensure_project_admin_access", fake_admin_allow),
+            patch.object(functions_router.edge_functions, "configuration_lock", fake_lock),
+            patch.object(functions_router, "resolve_user_claims_from_hmac_token", lambda _req: (user_id, {"directory_revision": "rev-1"})),
+            patch.object(functions_router, "confirm_directory", fake_confirm),
+            patch.object(functions_router, "configuration", fake_config),
+        ):
+            asyncio.run(drive(True))
+            self.assertEqual(events, ["member", "admin", "lock", "member", "admin", "yield"])
+
+            events.clear()
+            asyncio.run(drive(False))
+            self.assertEqual(events, ["member", "lock", "member", "yield"])
+
+            events.clear()
+            with patch.object(functions_router, "ensure_project_admin_access", fake_admin_deny):
+                with self.assertRaises(HTTPException) as ctx:
+                    asyncio.run(drive(True))
+                self.assertEqual(ctx.exception.status_code, 403)
+            self.assertEqual(events, ["member", "admin_deny"])
+
+            events.clear()
+            admin_calls = 0
+
+            async def deny_after_lock(*_args, **_kwargs):
+                nonlocal admin_calls
+                admin_calls += 1
+                events.append("admin")
+                if admin_calls == 2:
+                    raise HTTPException(403, "demoted while waiting")
+
+            with patch.object(functions_router, "ensure_project_admin_access", deny_after_lock):
+                with self.assertRaises(HTTPException) as ctx:
+                    asyncio.run(drive(True))
+                self.assertEqual(ctx.exception.status_code, 403)
+            self.assertEqual(events, ["member", "admin", "lock", "member", "admin"])
 
 
 class FakePublicationStore:

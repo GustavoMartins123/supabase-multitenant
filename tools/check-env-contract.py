@@ -112,6 +112,7 @@ REQUIRED_IN_REAL_ENV = [
     "NGINX_HMAC_SECRET",
     "STUDIO_GATEWAY_HMAC_SECRET",
     "PROJECTS_API_HMAC_SECRET",
+    "ASSISTANT_EXECUTION_HMAC_SECRET",
     "LOGFLARE_PRIVATE_ACCESS_TOKEN",
     "HOST_AGENT_HMAC_SECRET",
     "ACCESS_ADMISSION_SECRET",
@@ -396,6 +397,7 @@ def check_real_files(
                 "STUDIO_SERVICE_KEY_ENCRYPTION_KEY",
                 "NGINX_HMAC_SECRET",
                 "HOST_AGENT_HMAC_SECRET",
+                "ASSISTANT_EXECUTION_HMAC_SECRET",
             ):
                 continue
             if key in values and (
@@ -404,6 +406,10 @@ def check_real_files(
                 report.error(
                     f"{relative}: {key} vazio ou placeholder apos setup"
                 )
+        if relative == "studio/.env" and "ASSISTANT_EXECUTION_HMAC_SECRET" in values:
+            report.error(
+                "studio/.env: ASSISTANT_EXECUTION_HMAC_SECRET nao pode constar em studio/.env"
+            )
         for key, value in values.items():
             if key in OPTIONAL_EMPTY_IN_REAL_ENV:
                 continue

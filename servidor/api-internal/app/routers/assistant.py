@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import os
+import re
+import time
 import asyncpg
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from app import internal_service_auth, runtime_config
 from app.control_plane_service import audit_studio_action
 from app.assistant_sql_execution import ExecuteSqlBody, execute_assistant_sql
 from app.assistant_sql_errors import assistant_sql_failure
@@ -140,19 +142,74 @@ async def assistant_execute(ref: str, body: dict, request: Request, pool=Depends
     return await execute_project_function(ref, body, request, pool)
 
 
-def _require_execution_proof(request: Request, action: str):
-    signature = request.headers.get("X-Internal-Signature", "")
-    user_token = request.headers.get("X-User-Token", "")
-    proof = request.headers.get("X-Assistant-Execution-Proof", "")
-    expected = hmac.new(os.environ["STUDIO_GATEWAY_HMAC_SECRET"].encode(),
-                        f"assistant-{action}-execution-v1\n{signature}\n{user_token}".encode(), hashlib.sha256).hexdigest()
-    if not signature or not user_token or not hmac.compare_digest(expected, proof):
+_HEX_64_RE = re.compile(r"^[0-9a-f]{64}$")
+_EXECUTION_TIMESTAMP_RE = re.compile(r"^[1-9][0-9]*$")
+_EXECUTION_NONCE_RE = re.compile(r"^[0-9a-f]{32,128}$")
+
+
+def _single_header(request: Request, name: str) -> str:
+    values = request.headers.getlist(name)
+    return values[0] if len(values) == 1 else ""
+
+
+async def _require_execution_proof(request: Request, action: str, ref: str) -> None:
+    if getattr(request.state, "internal_service", None) != "studio-nginx":
+        raise HTTPException(403, "Assistant tools require the Studio gateway")
+    if action not in {"sql", "privileges"}:
         raise HTTPException(403, "Operation requires a verified assistant execution gateway")
+    secret = runtime_config.ASSISTANT_EXECUTION_HMAC_SECRET or ""
+    gateway_secret = runtime_config.STUDIO_GATEWAY_HMAC_SECRET or ""
+    if not _HEX_64_RE.fullmatch(secret) or (
+        gateway_secret and hmac.compare_digest(secret, gateway_secret)
+    ):
+        raise HTTPException(503, "Assistant execution proof secret is unavailable")
+
+    user_token = _single_header(request, "X-User-Token")
+    raw_timestamp = _single_header(request, "X-Assistant-Execution-Timestamp")
+    nonce = _single_header(request, "X-Assistant-Execution-Nonce")
+    proof = _single_header(request, "X-Assistant-Execution-Proof")
+    if (
+        not user_token
+        or not _EXECUTION_TIMESTAMP_RE.fullmatch(raw_timestamp)
+        or not _EXECUTION_NONCE_RE.fullmatch(nonce)
+        or not _HEX_64_RE.fullmatch(proof)
+    ):
+        raise HTTPException(403, "Operation requires a verified assistant execution gateway")
+
+    timestamp = int(raw_timestamp)
+    now = int(time.time())
+    if abs(now - timestamp) > runtime_config.INTERNAL_HMAC_MAX_SKEW_SECONDS:
+        raise HTTPException(401, "Expired assistant execution proof")
+
+    body = await request.body()
+    body_sha256 = hashlib.sha256(body).hexdigest()
+    canonical = (
+        f"assistant-{action}-execution-v1\n"
+        f"{ref}\n"
+        f"{user_token}\n"
+        f"{timestamp}\n"
+        f"{nonce}\n"
+        f"{body_sha256}"
+    )
+    expected = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, proof):
+        raise HTTPException(403, "Operation requires a verified assistant execution gateway")
+
+    try:
+        claimed = await internal_service_auth._claim_nonce(
+            "assistant-execution",
+            nonce,
+            now=float(now),
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(503, "Assistant execution replay protection is unavailable") from exc
+    if not claimed:
+        raise HTTPException(401, "Replayed assistant execution proof")
 
 
 @router.post("/api/projects/{ref}/assistant/privileges")
 async def assistant_privileges(ref: str, body: PrivilegeChangeBody, request: Request, pool=Depends(get_pool)):
-    _require_execution_proof(request, "privileges")
+    await _require_execution_proof(request, "privileges", ref)
     project, user, _ = await _context(ref, request, pool, database=True)
     try:
         async with pool.acquire() as audit_connection:
@@ -176,7 +233,7 @@ async def assistant_privileges(ref: str, body: PrivilegeChangeBody, request: Req
 
 @router.post("/api/projects/{ref}/assistant/sql")
 async def assistant_sql(ref: str, body: ExecuteSqlBody, request: Request, pool=Depends(get_pool)):
-    _require_execution_proof(request, "sql")
+    await _require_execution_proof(request, "sql", ref)
     project, user, _ = await _context(ref, request, pool, database=True)
     try:
         async with pool.acquire() as audit_connection:

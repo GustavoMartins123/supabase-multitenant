@@ -76,6 +76,38 @@ for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET ST
 done
 [[ "$internal_hmac_redis_password" != "$studio_analytics_hmac" ]] \
   || fail "INTERNAL_HMAC_REDIS_PASSWORD deve ser distinto de STUDIO_ANALYTICS_HMAC_SECRET"
+
+assistant_execution_hmac="$(env_value "$SERVER_ENV" ASSISTANT_EXECUTION_HMAC_SECRET)"
+[[ "$assistant_execution_hmac" =~ ^[0-9a-f]{64}$ ]] \
+  || fail "ASSISTANT_EXECUTION_HMAC_SECRET deve conter 64 caracteres hexadecimais minusculos"
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?ASSISTANT_EXECUTION_HMAC_SECRET[[:space:]]*=' "$STUDIO_ENV"; then
+  fail "ASSISTANT_EXECUTION_HMAC_SECRET nao pode constar em studio/.env"
+fi
+for hmac_key in NGINX_HMAC_SECRET INTERNAL_HMAC_SECRET HOST_AGENT_HMAC_SECRET STUDIO_GATEWAY_HMAC_SECRET PROJECTS_API_HMAC_SECRET ACCESS_ADMISSION_SECRET ACCESS_RATE_REDIS_PASSWORD INTERNAL_HMAC_REDIS_PASSWORD; do
+  hmac_value="$(env_value "$SERVER_ENV" "$hmac_key")"
+  [[ "$assistant_execution_hmac" != "$hmac_value" ]] \
+    || fail "ASSISTANT_EXECUTION_HMAC_SECRET deve ser distinto de $hmac_key"
+done
+[[ "$assistant_execution_hmac" != "$studio_analytics_hmac" ]] \
+  || fail "ASSISTANT_EXECUTION_HMAC_SECRET deve ser distinto de STUDIO_ANALYTICS_HMAC_SECRET"
+
+assistant_secrets_dir="$ROOT_DIR/studio/secrets/assistant"
+assistant_exec_file="$assistant_secrets_dir/EXECUTION_HMAC_SECRET"
+[[ -f "$assistant_exec_file" ]] \
+  || fail "studio/secrets/assistant/EXECUTION_HMAC_SECRET ausente"
+assistant_exec_file_value="$(tr -d '[:space:]' < "$assistant_exec_file")"
+[[ "$assistant_exec_file_value" =~ ^[0-9a-f]{64}$ ]] \
+  || fail "studio/secrets/assistant/EXECUTION_HMAC_SECRET deve conter 64 caracteres hexadecimais minusculos"
+[[ "$assistant_exec_file_value" == "$assistant_execution_hmac" ]] \
+  || fail "ASSISTANT_EXECUTION_HMAC_SECRET diverge entre servidor/.env e studio/secrets/assistant/EXECUTION_HMAC_SECRET"
+for assistant_key_name in MASTER_KEY GATEWAY_KEY; do
+  assistant_key_file="$assistant_secrets_dir/$assistant_key_name"
+  [[ -f "$assistant_key_file" ]] \
+    || fail "studio/secrets/assistant/$assistant_key_name ausente"
+  assistant_key_value="$(tr -d '[:space:]' < "$assistant_key_file")"
+  [[ "$assistant_exec_file_value" != "$assistant_key_value" ]] \
+    || fail "ASSISTANT_EXECUTION_HMAC_SECRET deve ser distinto de $assistant_key_name"
+done
 ok "segredos de admissao e Redis estao presentes, validos e distintos"
 
 key_authorizer_password="$(env_value "$SERVER_ENV" KEY_AUTHORIZER_DB_PASSWORD)"

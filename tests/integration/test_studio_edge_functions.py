@@ -1,11 +1,16 @@
 """Function publication and credentials against disposable PostgreSQL databases."""
 from __future__ import annotations
+import base64
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import secrets
 import sys
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 import uuid
@@ -65,8 +70,15 @@ class StudioFunctionsTest(unittest.IsolatedAsyncioTestCase):
                 'db_user_id': row['id'],
                 'is_global_admin': bool(await pool.fetchval("SELECT EXISTS(SELECT 1 FROM user_groups WHERE user_id=$1 AND group_name='admin')", row['id'])),
             }
+        from app.dependencies import NGINX_HMAC_SECRET
+        from app.security_tokens import USER_TOKEN_AUDIENCE
+        self.nginx_hmac_secret = NGINX_HMAC_SECRET
+        self.user_token_audience = USER_TOKEN_AUDIENCE
+        self.directory_revision = 'synthetic-test-revision'
         self.user_patch = patch.object(routes,'resolve_authenticated_user',side_effect=user)
         self.user_patch.start()
+        self.directory_patch = patch.object(routes,'confirm_directory',new=AsyncMock(return_value=SimpleNamespace(revision=self.directory_revision)))
+        self.directory_patch.start()
         app=FastAPI()
         app.include_router(routes.router)
         app.dependency_overrides[routes.get_pool]=lambda:self.pool
@@ -85,21 +97,37 @@ class StudioFunctionsTest(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.client.aclose()
-        self.root_patch.stop();self.user_patch.stop()
+        self.root_patch.stop();self.user_patch.stop();self.directory_patch.stop()
         self.temp.cleanup()
         await self.pool.close()
         await self.admin.execute(f'DROP DATABASE "{self.database}" WITH (FORCE)')
         await self.admin.close()
 
+    def _user_token(self, user=0):
+        b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b'=').decode('ascii')
+        now = int(time.time())
+        payload = {
+            'sub': str(self.users[user]),
+            'aud': self.user_token_audience,
+            'jti': b64(secrets.token_bytes(16)),
+            'iat': now,
+            'exp': now + 300,
+            'login_session': b64(secrets.token_bytes(32)),
+            'directory_revision': self.directory_revision,
+        }
+        encoded = b64(json.dumps(payload).encode())
+        signature = hmac.new(self.nginx_hmac_secret.encode(), encoded.encode('ascii'), hashlib.sha256).hexdigest()
+        return f'v1.{encoded}.{signature}'
+
     async def request(self,method,suffix='',body=None,project=0,user=0,service='studio-nginx'):
         return await self.client.request(method,f'/api/projects/{self.refs[project]}/edge-functions'+suffix,json=body,
-            headers={'X-Test-User':str(self.users[user]),'X-Test-Service':service})
+            headers={'X-Test-User':str(self.users[user]),'X-Test-Service':service,'X-User-Token':self._user_token(user)})
 
     async def configure(self,enabled,project=0,user=0,allowlist=None):
         settings={'EDGE_FUNCTIONS_ENABLED':str(enabled).lower()}
         if allowlist is not None:settings['FUNCTIONS_ALLOWED_NETWORK_HOSTS']=allowlist
         return await self.client.put(f'/api/projects/{self.refs[project]}/settings',json={'settings':settings},
-                                    headers={'X-Test-User':str(self.users[user]),'X-Test-Service':'studio-nginx'})
+                                    headers={'X-Test-User':str(self.users[user]),'X-Test-Service':'studio-nginx','X-User-Token':self._user_token(user)})
 
     async def save(self,version='one',expected=None,project=0,user=0):
         result=await self.request('PUT','/my-function',{'expected_revision':expected,'files':[{'name':'index.ts','content':f'Deno.serve(()=>Response.json({{"version":"{version}"}}))'}]},project,user)
@@ -285,6 +313,10 @@ class StudioFunctionsTest(unittest.IsolatedAsyncioTestCase):
     async def test_member_can_manage_while_other_project_and_unsigned_gateway_cannot(self):
         self.assertEqual((await self.request('GET','',None,user=2)).status_code,200)
         self.assertEqual((await self.configure(True,user=2)).status_code,200)
+        member_draft = await self.save('member-v1', user=2)
+        self.assertEqual((await self.publish(member_draft, user=2)).status_code, 200)
+        self.assertEqual((await self.request('PUT', '/secrets', {'secrets': [{'name': 'MEMBER_KEY', 'value': 'mv-1'}]}, user=2)).status_code, 200)
+        self.assertEqual((await self.request('DELETE', '/secrets/MEMBER_KEY', user=2)).status_code, 200)
         for method,path,body in [('GET','',None),('PUT','/my-function',{'expected_revision':None,'files':[{'name':'index.ts','content':''}]}),('POST','/my-function/publish',{'revision':'a'*64,'expected_published_revision':None}),('POST','/my-function/unpublish',{'revision':'a'*64,'expected_published_revision':None}),('DELETE','/my-function',{'revision':'a'*64,'expected_published_revision':None})]:
             self.assertEqual((await self.request(method,path,body,user=1)).status_code,403)
             self.assertEqual((await self.request(method,path,body,service='forged')).status_code,403)
@@ -1100,6 +1132,8 @@ class StudioFunctionsTest(unittest.IsolatedAsyncioTestCase):
     async def test_custom_project_quotas_runtime_limits_and_saturation_alerts(self):
         from app import edge_functions
         await self.configure(True)
+        self.assertEqual((await self.request('GET', '/quotas', user=2)).status_code, 200)
+        self.assertEqual((await self.request('PUT', '/quotas', {'max_functions': 2}, user=2)).status_code, 403)
         # Project admin cannot raise limits above platform defaults, but can tighten limits & alert thresholds.
         denied_raise = await self.request('PUT', '/quotas', {'memory_limit_mb': 256, 'max_concurrent_project': 4})
         self.assertEqual(denied_raise.status_code, 403, denied_raise.text)
@@ -1546,6 +1580,14 @@ class StudioFunctionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(listed_user.status_code, 200, listed_user.text)
         self.assertEqual(listed_user.json()['registries'], [])
         self.assertFalse(listed_user.json()['limits']['can_configure_private_network'])
+        self.assertEqual((await self.request('GET', '/registries', user=2)).status_code, 200)
+        self.assertEqual((await self.request('POST', '/registries', {
+            'name': 'member-blocked',
+            'kind': 'npm',
+            'registry_url': 'https://registry.example.org',
+            'auth_type': 'none',
+            'enabled': True,
+        }, user=2)).status_code, 403)
 
         # Non-global admin cannot set allow_private_network=True, ca_pem, private IPs, or http://.
         for payload, code in (
@@ -1658,6 +1700,8 @@ class StudioFunctionsTest(unittest.IsolatedAsyncioTestCase):
         rebuilt_regs = rebuild_mock.call_args.kwargs['registries']
         self.assertEqual({r['scope']: r['token'] for r in rebuilt_regs}, {'@acme': 'ghp_mt_rotated', '': 'ci-user:ci-pass-mt'})
 
+        self.assertEqual((await self.request('PUT', f"/registries/{pub_reg['id']}", {'token': 'ghp_mt_rotated'}, user=2)).status_code, 403)
+        self.assertEqual((await self.request('DELETE', f"/registries/{jsr_disabled.json()['registry']['id']}", user=2)).status_code, 403)
         # Project isolation & deletion + completed audit log.
         other_proj = await self.request('GET', '/registries', project=1, user=1)
         self.assertEqual(other_proj.json()['registries'], [])

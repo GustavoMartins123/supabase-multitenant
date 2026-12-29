@@ -24,6 +24,8 @@ secrets:
     file: ./secrets/assistant/MASTER_KEY
   ASSISTANT_GATEWAY_KEY:
     file: ./secrets/assistant/GATEWAY_KEY
+  ASSISTANT_EXECUTION_HMAC_SECRET:
+    file: ./secrets/assistant/EXECUTION_HMAC_SECRET
   ASSISTANT_TLS_KEY:
     file: ./secrets/assistant/tls/server.key
 
@@ -146,7 +148,7 @@ services:
     restart: unless-stopped
     logging: *vector-logging
     networks: [assistant]
-    secrets: [ASSISTANT_MASTER_KEY, ASSISTANT_GATEWAY_KEY, ASSISTANT_TLS_KEY]
+    secrets: [ASSISTANT_MASTER_KEY, ASSISTANT_GATEWAY_KEY, ASSISTANT_EXECUTION_HMAC_SECRET, ASSISTANT_TLS_KEY]
     volumes:
       - assistant-data:/data
       - ./secrets/assistant/tls/server.pem:/tls/server.pem:ro

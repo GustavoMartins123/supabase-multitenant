@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 from app import edge_bundler, edge_function_store as store, edge_functions
 from app.database import get_pool
 from app.dependencies import (
+    ensure_project_admin_access,
     ensure_project_member_access,
     get_public_project_row,
     resolve_authenticated_user,
@@ -398,7 +399,7 @@ async def settings_values(conn, project_id):
 
 
 @asynccontextmanager
-async def management_context(ref, request, response, pool, *, allow_query: bool = False):
+async def management_context(ref, request, response, pool, *, allow_query: bool = False, require_admin: bool = False):
     ref = validate_project_ref(ref)
     if getattr(request.state, 'internal_service', None) != 'studio-nginx':
         raise HTTPException(403, 'Function management requires the authenticated Studio gateway')
@@ -410,6 +411,8 @@ async def management_context(ref, request, response, pool, *, allow_query: bool 
     async with pool.acquire() as conn:
         project = await get_public_project_row(conn, ref)
         await ensure_project_member_access(conn, project_id=project['id'], auth_user=user)
+        if require_admin:
+            await ensure_project_admin_access(conn, project_id=project['id'], auth_user=user)
     locked_project = (project['id'], project['name'], project['tenant_uuid'])
     async with edge_functions.configuration_lock(ROOT, project['name']):
         signed_user_id, token_claims = resolve_user_claims_from_hmac_token(request)
@@ -453,6 +456,8 @@ async def management_context(ref, request, response, pool, *, allow_query: bool 
             if (project['id'], project['name'], project['tenant_uuid']) != locked_project:
                 raise HTTPException(409, 'Project identity changed while waiting; reload before continuing')
             await ensure_project_member_access(conn, project_id=project['id'], auth_user=user)
+            if require_admin:
+                await ensure_project_admin_access(conn, project_id=project['id'], auth_user=user)
             request.state.edge_actor_label = str(
                 user.get('username') or user.get('display_name') or user['db_user_id']
             )[:128]
@@ -1178,7 +1183,7 @@ async def quotas_get(ref: str, request: Request, response: Response, pool=Depend
 
 @router.put('/quotas')
 async def quotas_update(ref: str, body: QuotasUpdateBody, request: Request, response: Response, pool=Depends(get_pool)):
-    async with management_context(ref, request, response, pool) as (conn, project, actor, config):
+    async with management_context(ref, request, response, pool, require_admin=True) as (conn, project, actor, config):
         is_global_admin = bool(getattr(request.state, 'edge_actor_is_global_admin', False))
         current_quotas, current_raw = await load_project_quotas(conn, project['id'])
         if body.reset_defaults:
@@ -1442,7 +1447,7 @@ async def registries_list(ref: str, request: Request, response: Response, pool=D
 
 @router.post('/registries')
 async def registry_create(ref: str, body: RegistryCreateBody, request: Request, response: Response, pool=Depends(get_pool)):
-    async with management_context(ref, request, response, pool) as (conn, project, actor, _):
+    async with management_context(ref, request, response, pool, require_admin=True) as (conn, project, actor, _):
         is_global_admin = _is_global_admin(request)
         if not is_global_admin and (body.allow_private_network or bool((body.ca_pem or '').strip())):
             raise HTTPException(
@@ -1516,7 +1521,7 @@ async def registry_update(
     request: Request, response: Response, pool=Depends(get_pool),
 ):
     reg_uuid = _parse_registry_uuid(registry_id)
-    async with management_context(ref, request, response, pool) as (conn, project, actor, _):
+    async with management_context(ref, request, response, pool, require_admin=True) as (conn, project, actor, _):
         is_global_admin = _is_global_admin(request)
         existing = await conn.fetchrow(
             '''SELECT id, name, kind, scope, registry_url, auth_type, token_ciphertext,
@@ -1629,7 +1634,7 @@ async def registry_update(
 @router.delete('/registries/{registry_id}')
 async def registry_delete(ref: str, registry_id: str, request: Request, response: Response, pool=Depends(get_pool)):
     reg_uuid = _parse_registry_uuid(registry_id)
-    async with management_context(ref, request, response, pool) as (conn, project, actor, _):
+    async with management_context(ref, request, response, pool, require_admin=True) as (conn, project, actor, _):
         existing = await conn.fetchrow(
             'SELECT id, name FROM project_edge_function_registries WHERE id=$1 AND project_id=$2',
             reg_uuid, project['id'],

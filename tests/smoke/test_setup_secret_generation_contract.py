@@ -154,10 +154,32 @@ class SetupSecretGenerationContract(unittest.TestCase):
             "ACCESS_ADMISSION_SECRET",
             "ACCESS_RATE_REDIS_PASSWORD",
             "INTERNAL_HMAC_REDIS_PASSWORD",
+            "ASSISTANT_EXECUTION_HMAC_SECRET",
         ):
             with self.subTest(key=key):
                 self.assertIn(key, self.setup)
                 self.assertIn(key, verify)
+        self.assertIn(
+            "ASSISTANT_EXECUTION_HMAC_SECRET=$(env_secret servidor/.env ASSISTANT_EXECUTION_HMAC_SECRET generate_hmac_secret)",
+            self.setup,
+        )
+        self.assertIn(
+            'safe_sed "s|^ASSISTANT_EXECUTION_HMAC_SECRET=.*|ASSISTANT_EXECUTION_HMAC_SECRET=$ASSISTANT_EXECUTION_HMAC_SECRET|g" servidor/.env',
+            self.setup,
+        )
+        self.assertNotIn(
+            'safe_sed "s|^ASSISTANT_EXECUTION_HMAC_SECRET=.*|ASSISTANT_EXECUTION_HMAC_SECRET=$ASSISTANT_EXECUTION_HMAC_SECRET|g" studio/.env',
+            self.setup,
+        )
+        self.assertNotIn(
+            "ASSISTANT_EXECUTION_HMAC_SECRET",
+            (ROOT / "studio" / ".env.example").read_text(encoding="utf-8"),
+        )
+        studio_compose = (ROOT / "studio" / "docker-compose.yml").read_text(encoding="utf-8")
+        nginx_block = studio_compose.split("\n  nginx:", 1)[1].split("\n  studio-assistant:", 1)[0]
+        assistant_block = studio_compose.split("\n  studio-assistant:", 1)[1].split("\n  studio:", 1)[0]
+        self.assertNotIn("ASSISTANT_EXECUTION_HMAC_SECRET", nginx_block)
+        self.assertIn("ASSISTANT_EXECUTION_HMAC_SECRET", assistant_block)
         self.assertIn("ACCESS_ADMIN_CIDRS", self.setup)
         self.assertIn("PROJECT_RESOURCE_PROFILE", self.setup)
         self.assertIn("PROJECT_RES_", self.setup)
@@ -181,6 +203,7 @@ class SetupSecretGenerationContract(unittest.TestCase):
                 "HOST_AGENT_HMAC_SECRET": key_hex("4"),
                 "STUDIO_GATEWAY_HMAC_SECRET": key_hex("5"),
                 "PROJECTS_API_HMAC_SECRET": key_hex("6"),
+                "ASSISTANT_EXECUTION_HMAC_SECRET": key_hex("0"),
                 "ACCESS_ADMISSION_SECRET": key_hex("7"),
                 "ACCESS_RATE_REDIS_PASSWORD": key_hex("8"),
                 "INTERNAL_HMAC_REDIS_PASSWORD": key_hex("9"),
@@ -227,6 +250,16 @@ class SetupSecretGenerationContract(unittest.TestCase):
                 lines.append(raw)
             (root / rel).write_text("\n".join(lines) + "\n", encoding="utf-8")
             os.chmod(root / rel, 0o600)
+        assistant_secrets = root / "studio" / "secrets" / "assistant"
+        assistant_secrets.mkdir(parents=True, exist_ok=True)
+        for name, value in (
+            ("MASTER_KEY", "12" * 32),
+            ("GATEWAY_KEY", "34" * 32),
+            ("EXECUTION_HMAC_SECRET", key_hex("0")),
+        ):
+            target = assistant_secrets / name
+            target.write_text(value + "\n", encoding="utf-8")
+            os.chmod(target, 0o600)
 
     @staticmethod
     def _replace_env_key(path: pathlib.Path, key: str, value: str) -> None:
@@ -260,11 +293,21 @@ class SetupSecretGenerationContract(unittest.TestCase):
                 ("servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "5" * 64, "STUDIO_GATEWAY_HMAC_SECRET"),
                 ("servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "6" * 64, "PROJECTS_API_HMAC_SECRET"),
                 ("servidor/.env", "INTERNAL_HMAC_REDIS_PASSWORD", "f" * 64, "STUDIO_ANALYTICS_HMAC_SECRET"),
+                ("servidor/.env", "ASSISTANT_EXECUTION_HMAC_SECRET", "A" * 64, "ASSISTANT_EXECUTION_HMAC_SECRET"),
+                ("servidor/.env", "ASSISTANT_EXECUTION_HMAC_SECRET", "5" * 64, "STUDIO_GATEWAY_HMAC_SECRET"),
+                ("studio/secrets/assistant/EXECUTION_HMAC_SECRET", None, "d" * 64, "diverge"),
+                ("studio/.env", "ASSISTANT_EXECUTION_HMAC_SECRET", "0" * 64, "studio/.env"),
             ]
             for rel, key, bad_val, expected_msg in cases:
-                with self.subTest(key=key, bad_val=bad_val[:8]):
+                with self.subTest(key=key or rel, bad_val=bad_val[:8]):
                     self._seed_valid_env_tree(root)
-                    self._replace_env_key(root / rel, key, bad_val)
+                    if key is None:
+                        (root / rel).write_text(bad_val + "\n", encoding="utf-8")
+                    elif rel == "studio/.env" and key == "ASSISTANT_EXECUTION_HMAC_SECRET":
+                        with (root / rel).open("a", encoding="utf-8") as handle:
+                            handle.write(f"{key}={bad_val}\n")
+                    else:
+                        self._replace_env_key(root / rel, key, bad_val)
                     res = subprocess.run([bash, str(verify_target)], capture_output=True, text=True)
                     self.assertNotEqual(res.returncode, 0)
                     self.assertIn(expected_msg, res.stderr)
@@ -310,6 +353,19 @@ class SetupSecretGenerationContract(unittest.TestCase):
             res = subprocess.run([bash, "-c", script], cwd=root, capture_output=True, text=True)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("INTERNAL_HMAC_REDIS_PASSWORD", res.stderr)
+
+            self._seed_valid_env_tree(root)
+            self._replace_env_key(root / "servidor/.env", "ASSISTANT_EXECUTION_HMAC_SECRET", "5" * 64)
+            res = subprocess.run([bash, "-c", script], cwd=root, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("ASSISTANT_EXECUTION_HMAC_SECRET", res.stderr)
+
+            self._seed_valid_env_tree(root)
+            with (root / "studio/.env").open("a", encoding="utf-8") as handle:
+                handle.write(f"ASSISTANT_EXECUTION_HMAC_SECRET={'0' * 64}\n")
+            res = subprocess.run([bash, "-c", script], cwd=root, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("studio/.env", res.stderr)
 
             self._seed_valid_env_tree(root)
             self._replace_env_key(root / "servidor/.env", "ACCESS_ADMIN_CIDRS", "0.0.0.0/0")

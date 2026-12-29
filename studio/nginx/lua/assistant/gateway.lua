@@ -23,17 +23,39 @@ local user_token = ngx.req.get_headers()["X-Assistant-User-Token"]
 if type(user_token) ~= "string" or #user_token < 50 or #user_token > 4096 then
     return reject(401, "User authorization required")
 end
+local raw_headers = ngx.req.get_headers(0, true)
+local exec_headers = {}
+local exec_counts = {}
+for header_name, header_value in pairs(raw_headers) do
+    local lower = header_name:lower()
+    if lower:find("^x%-assistant%-execution%-") then
+        exec_counts[lower] = (exec_counts[lower] or 0) + (type(header_value) == "table" and #header_value or 1)
+        if type(header_value) == "string" then
+            exec_headers[lower] = header_value
+        end
+        ngx.req.clear_header(header_name)
+    end
+end
 ngx.req.set_header("X-User-Token", user_token)
 ngx.req.clear_header("X-Assistant-User-Token")
 local target = "/api/projects/" .. ref .. "/assistant/" .. action
 local signed = internal_hmac.apply_current_request(os.getenv("STUDIO_GATEWAY_HMAC_SECRET"), "studio-nginx", target)
 if not signed then return reject(503, "Assistant gateway signature unavailable") end
-ngx.req.clear_header("X-Assistant-Execution-Proof")
 if action == "sql" or action == "privileges" then
-    local signature = ngx.req.get_headers()["X-Internal-Signature"]
-    local proof = require("security.hmac_sha256").hex(os.getenv("STUDIO_GATEWAY_HMAC_SECRET"),
-        "assistant-" .. action .. "-execution-v1\n" .. signature .. "\n" .. user_token)
-    if not proof then return reject(503, "Assistant execution proof unavailable") end
+    local proof = exec_headers["x-assistant-execution-proof"]
+    local exec_timestamp = exec_headers["x-assistant-execution-timestamp"]
+    local exec_nonce = exec_headers["x-assistant-execution-nonce"]
+    if exec_counts["x-assistant-execution-proof"] ~= 1
+        or exec_counts["x-assistant-execution-timestamp"] ~= 1
+        or exec_counts["x-assistant-execution-nonce"] ~= 1
+        or type(proof) ~= "string" or #proof ~= 64 or not proof:match("^[0-9a-f]+$")
+        or type(exec_timestamp) ~= "string" or not exec_timestamp:match("^[1-9][0-9]*$")
+        or type(exec_nonce) ~= "string" or #exec_nonce < 32 or #exec_nonce > 128 or not exec_nonce:match("^[0-9a-f]+$")
+    then
+        return reject(403, "Assistant execution proof required")
+    end
     ngx.req.set_header("X-Assistant-Execution-Proof", proof)
+    ngx.req.set_header("X-Assistant-Execution-Timestamp", exec_timestamp)
+    ngx.req.set_header("X-Assistant-Execution-Nonce", exec_nonce)
 end
 ngx.var.assistant_api_target = target

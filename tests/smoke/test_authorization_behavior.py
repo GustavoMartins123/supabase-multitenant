@@ -36,6 +36,7 @@ GATEWAY_SECRET = "1" * 64
 PROJECTS_API_SECRET = "2" * 64
 ANALYTICS_SECRET = "3" * 64
 INTERNAL_HMAC_REDIS_PASSWORD = "4" * 64
+ASSISTANT_EXECUTION_SECRET = "5" * 64
 NGINX_HMAC_SECRET = "n" * 48
 
 
@@ -50,6 +51,7 @@ def _seed_environment() -> None:
         "NGINX_SHARED_TOKEN": "t" * 32,
         "STUDIO_GATEWAY_HMAC_SECRET": GATEWAY_SECRET,
         "PROJECTS_API_HMAC_SECRET": PROJECTS_API_SECRET,
+        "ASSISTANT_EXECUTION_HMAC_SECRET": ASSISTANT_EXECUTION_SECRET,
         "INTERNAL_HMAC_REDIS_PASSWORD": INTERNAL_HMAC_REDIS_PASSWORD,
         "STUDIO_ANALYTICS_HMAC_SECRET": ANALYTICS_SECRET,
         "LOGFLARE_PRIVATE_ACCESS_TOKEN": "logflare-test",
@@ -352,8 +354,34 @@ class AuthorizationBehaviorTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(assistant, "tenant_connection") as connection:
             for actor in (self.ex_member, self.outsider):
                 headers = self.signed_headers("POST", path, actor, body)
-                proof = f"assistant-sql-execution-v1\n{headers['X-Internal-Signature']}\n{headers['X-User-Token']}"
-                headers["X-Assistant-Execution-Proof"] = hmac.new(GATEWAY_SECRET.encode(), proof.encode(), hashlib.sha256).hexdigest()
+                exec_ts = str(int(time.time()))
+                exec_nonce = secrets.token_hex(16)
+                body_hash = hashlib.sha256(body).hexdigest()
+                proof = (
+                    f"assistant-sql-execution-v1\nabcdefghijklmnopqrst\n"
+                    f"{headers['X-User-Token']}\n{exec_ts}\n{exec_nonce}\n{body_hash}"
+                )
+                headers["X-Assistant-Execution-Timestamp"] = exec_ts
+                headers["X-Assistant-Execution-Nonce"] = exec_nonce
+                headers["X-Assistant-Execution-Proof"] = hmac.new(
+                    ASSISTANT_EXECUTION_SECRET.encode(), proof.encode(), hashlib.sha256
+                ).hexdigest()
+                response = await self.request("POST", path, headers=headers, body=body)
+                self.assertEqual(response.status_code, 403, response.text)
+            for forged_secret in (GATEWAY_SECRET,):
+                headers = self.signed_headers("POST", path, self.owner, body)
+                exec_ts = str(int(time.time()))
+                exec_nonce = secrets.token_hex(16)
+                body_hash = hashlib.sha256(body).hexdigest()
+                proof = (
+                    f"assistant-sql-execution-v1\nabcdefghijklmnopqrst\n"
+                    f"{headers['X-User-Token']}\n{exec_ts}\n{exec_nonce}\n{body_hash}"
+                )
+                headers["X-Assistant-Execution-Timestamp"] = exec_ts
+                headers["X-Assistant-Execution-Nonce"] = exec_nonce
+                headers["X-Assistant-Execution-Proof"] = hmac.new(
+                    forged_secret.encode(), proof.encode(), hashlib.sha256
+                ).hexdigest()
                 response = await self.request("POST", path, headers=headers, body=body)
                 self.assertEqual(response.status_code, 403, response.text)
             connection.assert_not_called()
@@ -374,10 +402,25 @@ class AuthorizationBehaviorTest(unittest.IsolatedAsyncioTestCase):
                 self.project_a,
                 self.ex_member,
             )
-            for actor, contract in ((self.owner,"sql"),(self.ex_member,"privileges"),(self.outsider,"privileges")):
+            for actor, contract, signing_secret in (
+                (self.owner, "sql", ASSISTANT_EXECUTION_SECRET),
+                (self.owner, "privileges", GATEWAY_SECRET),
+                (self.ex_member, "privileges", ASSISTANT_EXECUTION_SECRET),
+                (self.outsider, "privileges", ASSISTANT_EXECUTION_SECRET),
+            ):
                 headers = self.signed_headers("POST", path, actor, body)
-                proof = f"assistant-{contract}-execution-v1\n{headers['X-Internal-Signature']}\n{headers['X-User-Token']}"
-                headers["X-Assistant-Execution-Proof"] = hmac.new(GATEWAY_SECRET.encode(), proof.encode(), hashlib.sha256).hexdigest()
+                exec_ts = str(int(time.time()))
+                exec_nonce = secrets.token_hex(16)
+                body_hash = hashlib.sha256(body).hexdigest()
+                proof = (
+                    f"assistant-{contract}-execution-v1\nabcdefghijklmnopqrst\n"
+                    f"{headers['X-User-Token']}\n{exec_ts}\n{exec_nonce}\n{body_hash}"
+                )
+                headers["X-Assistant-Execution-Timestamp"] = exec_ts
+                headers["X-Assistant-Execution-Nonce"] = exec_nonce
+                headers["X-Assistant-Execution-Proof"] = hmac.new(
+                    signing_secret.encode(), proof.encode(), hashlib.sha256
+                ).hexdigest()
                 response = await self.request("POST", path, headers=headers, body=body)
                 self.assertEqual(response.status_code, 403, response.text)
             connection.assert_not_called()
