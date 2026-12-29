@@ -10,7 +10,12 @@ import stat
 import sys
 import tempfile
 import uuid
-from functions_network import ensure_network_hosts_file, network_hosts
+from functions_network import (
+    allowlist_hostnames,
+    ensure_network_hosts_file,
+    network_hosts,
+    prune_network_hosts_file,
+)
 
 REF = re.compile(r"[a-z_][a-z0-9_]{2,39}\Z")
 FIELDS = ("PROJECT_ID", "PROJECT_UUID", "PROJECT_PUBLIC_REF", "ANON_KEY_PROJETO", "SERVICE_ROLE_KEY_PROJETO", "JWT_SECRET_PROJETO")
@@ -81,6 +86,40 @@ def fsync_directory(path: Path) -> None:
         os.close(fd)
 
 
+def _collect_projected_hosts(root: Path) -> set[str] | None:
+    directory = root / ".functions-tenants"
+    if directory.is_symlink() or not directory.is_dir():
+        return None
+    collected: set[str] = set()
+    for path in directory.iterdir():
+        if path.suffix != ".json":
+            continue
+        if path.is_symlink() or not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return None
+            allowlist = network_hosts(data.get("network_allowlist", []))
+            collected.update(allowlist_hostnames(allowlist))
+        except (OSError, ValueError):
+            return None
+    return collected
+
+
+def _prune_network_hosts(root: Path, active_hosts: set[str] | None = None) -> None:
+    hosts_path = root / ".functions-hosts"
+    if not hosts_path.exists() and not hosts_path.is_symlink():
+        return
+    if hosts_path.is_symlink():
+        prune_network_hosts_file(hosts_path, set())
+        return
+    if active_hosts is None:
+        prune_network_hosts_file(hosts_path, lambda: _collect_projected_hosts(root))
+        return
+    prune_network_hosts_file(hosts_path, active_hosts)
+
+
 def withdraw(root: Path, ref: str) -> None:
     directory = plain_directory(root / ".functions-tenants")
     locks = plain_directory(root / ".functions-locks")
@@ -95,6 +134,7 @@ def withdraw(root: Path, ref: str) -> None:
     path = directory / (ref + ".json")
     path.unlink(missing_ok=True)  # unlink, never follow a symlink
     fsync_directory(directory)
+    _prune_network_hosts(root)
 
 
 def _emit_tenant_warning(ref: str, reason: str, detail: str) -> None:
@@ -132,6 +172,7 @@ def publish(root: Path, ref: str) -> None:
     locks = plain_directory(root / ".functions-locks")
     (locks / (ref + ".withdrawn")).unlink(missing_ok=True)
     fsync_directory(locks)
+    _prune_network_hosts(root)
 
 
 def validate_lock(fd: int | None, path: Path) -> None:
@@ -234,6 +275,7 @@ def clear_withdrawn(root: Path, ref: str) -> dict[str, object]:
             fsync_directory(directory)
             marker.unlink(missing_ok=True)
             fsync_directory(locks)
+            _prune_network_hosts(root)
             return {"project": canonical, "cleared": had_marker, "published": False}
 
 
@@ -265,6 +307,10 @@ def sync(root: Path) -> dict[str, object]:
                 removed_stale = True
         if isolated or removed_stale:
             fsync_directory(directory)
+        active_hosts: set[str] = set()
+        for _, data in staged:
+            active_hosts.update(allowlist_hostnames(data.get("network_allowlist", [])))
+        _prune_network_hosts(root, active_hosts)
         return {"published": [ref for ref, _ in staged], "isolated": isolated}
 
 

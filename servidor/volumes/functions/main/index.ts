@@ -937,10 +937,17 @@ Deno.serve(async (request: Request) => {
   let negotiating = false
   let released = false
   let isolateKey = ''
+  let safety: ReturnType<typeof setTimeout> | 0 = 0
+  const clearSafety = () => {
+    if (safety) {
+      clearTimeout(safety)
+      safety = 0
+    }
+  }
   const release = () => {
     if (released) return
     released = true
-    clearTimeout(safety)
+    clearSafety()
     if (isolateKey) {
       liveIsolates.delete(isolateKey)
       stopSweepIfIdle()
@@ -955,8 +962,14 @@ Deno.serve(async (request: Request) => {
     }
     releaseSlot(project)
   }
+  const armSafety = () => {
+    clearSafety()
+    if (!released) {
+      safety = setTimeout(release, limits.worker_timeout_ms + 5000)
+    }
+  }
   const isolate: Isolate = { free: release }
-  const safety = setTimeout(release, limits.worker_timeout_ms + 5000)
+  armSafety()
   registerTenantRedaction(project, uuid, tenant, canonical)
   const startedAt = Date.now()
   try {
@@ -1007,12 +1020,21 @@ Deno.serve(async (request: Request) => {
       }
     }
     isolateKey = worker.key
-    if (!released) {
-      liveIsolates.set(isolateKey, isolate)
-      ensureSweepRunning()
+    if (released) {
+      dispatching--
+      void userWorkers().terminate?.(isolateKey, true).catch(() => {})
+      return response('function_execution_failed', 500)
     }
+    liveIsolates.set(isolateKey, isolate)
+    ensureSweepRunning()
     const result = await sendToIsolate(worker, request)
+    if (released) {
+      void result.body?.cancel().catch(() => {})
+      void userWorkers().terminate?.(isolateKey, true).catch(() => {})
+      return response('function_execution_failed', 500)
+    }
     if (wsCandidate && result.status === 101 && !released) {
+      clearSafety()
       upgraded = true
       upgradedAlive++
     }
@@ -1026,41 +1048,61 @@ Deno.serve(async (request: Request) => {
       status: result.status,
       duration_ms: durationMs,
     })
-    if (result.status === 101) return result
+    if (result.status === 101) {
+      if (!upgraded) responseEnded()
+      return result
+    }
     if (!result.body) {
       responseEnded()
       return result
     }
+    clearSafety()
     const headers = new Headers(result.headers)
     if (headers.get('content-type')?.toLowerCase().includes('text/event-stream') && !headers.has('x-accel-buffering')) {
       headers.set('x-accel-buffering', 'no')
     }
     const reader = result.body.getReader()
-    request.signal?.addEventListener('abort', () => {
-      responseEnded()
+    let streamFinished = false
+    const onAbort = () => {
+      finishStream()
       void reader.cancel().catch(() => {})
-    }, { once: true })
+    }
+    const finishStream = () => {
+      if (streamFinished) return
+      streamFinished = true
+      request.signal?.removeEventListener('abort', onAbort)
+      if (!released) armSafety()
+      responseEnded()
+    }
+    if (request.signal?.aborted) {
+      onAbort()
+    } else {
+      request.signal?.addEventListener('abort', onAbort, { once: true })
+    }
     const body = new ReadableStream({
       async pull(controller) {
         try {
           const chunk = await reader.read()
           if (chunk.done) {
-            responseEnded()
+            finishStream()
             controller.close()
           } else controller.enqueue(chunk.value)
         } catch (error) {
           recordLog(project, name, 'error', 'worker', error instanceof Error ? error.message : 'Stream read error')
-          responseEnded()
+          finishStream()
           controller.error(error)
         }
       },
       cancel(reason) {
-        responseEnded()
+        finishStream()
         return reader.cancel(reason)
       },
     })
     return new Response(body, { status: result.status, statusText: result.statusText, headers })
   } catch (error) {
+    if (released && isolateKey) {
+      void userWorkers().terminate?.(isolateKey, true).catch(() => {})
+    }
     release()
     const message = error instanceof Error ? error.message : 'Edge function failed to start or complete'
     recordLog(project, name, 'error', 'boot', message, { status: 500, duration_ms: Date.now() - startedAt })
