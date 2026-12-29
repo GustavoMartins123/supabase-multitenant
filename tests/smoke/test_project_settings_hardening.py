@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -174,6 +175,68 @@ class ProjectSettingsHardeningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ps._write_env_whitelisted(env_path, {"JWT_EXPIRY": "7200"})
         self.assertEqual(victim.read_text(encoding="utf-8"), "untouched\n")
+
+    def test_implicit_flow_removed_and_ui_metadata_matches_backend(self) -> None:
+        removed_key = "GOTRUE_EXTERNAL_IMPLICIT_FLOW_ENABLED"
+        self.assertNotIn(removed_key, ps.SETTINGS_WHITELIST)
+        self.assertNotIn(removed_key, ps.BOOLEAN_SETTINGS)
+        self.assertNotIn(removed_key, ps.SETTING_TO_SERVICES)
+
+        with self.assertRaises(HTTPException) as ctx:
+            ps._normalize_settings_updates({removed_key: "true"})
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        self.assertTrue(ps.BOOLEAN_SETTINGS.issubset(ps.SETTINGS_WHITELIST))
+        self.assertTrue(set(ps.INTEGER_SETTING_RANGES).issubset(ps.SETTINGS_WHITELIST))
+        self.assertTrue(set(ps.SETTING_TO_SERVICES).issubset(ps.SETTINGS_WHITELIST))
+
+        metadata_path = (
+            ROOT
+            / "studio"
+            / "seletor_de_projetos"
+            / "lib"
+            / "widgets"
+            / "project_settings"
+            / "env_settings_metadata.dart"
+        )
+        source = metadata_path.read_text(encoding="utf-8")
+        self.assertNotIn(removed_key, source)
+
+        settings_match = re.search(
+            r"const\s+kEnvSettings\s*=\s*\[(.*?)\];",
+            source,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(settings_match)
+        ui_keys_list = re.findall(r"key:\s*'([A-Z0-9_]+)'", settings_match.group(1))
+        self.assertEqual(len(ui_keys_list), len(set(ui_keys_list)))
+        self.assertEqual(set(ui_keys_list), ps.SETTINGS_WHITELIST)
+
+        booleans_match = re.search(
+            r"const\s+kEnvBooleanKeys\s*=\s*\{(.*?)\};",
+            source,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(booleans_match)
+        ui_boolean_keys = set(re.findall(r"'([A-Z0-9_]+)'", booleans_match.group(1)))
+        self.assertEqual(ui_boolean_keys, ps.BOOLEAN_SETTINGS)
+
+        ranges_match = re.search(
+            r"const\s+kEnvIntegerRanges\s*=\s*\{(.*?)\};",
+            source,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(ranges_match)
+        ui_range_keys = set(re.findall(r"'([A-Z0-9_]+)'\s*:", ranges_match.group(1)))
+        self.assertEqual(ui_range_keys, set(ps.INTEGER_SETTING_RANGES))
+
+        self.assertEqual(
+            ps._normalize_setting_value(
+                "FUNCTIONS_ALLOWED_NETWORK_HOSTS",
+                "API.OpenAI.COM:443, [2001:4860:4860::8888]:8443",
+            ),
+            "[2001:4860:4860::8888]:8443,api.openai.com:443",
+        )
 
 
 if __name__ == "__main__":

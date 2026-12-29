@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import '../../supabase_colors.dart';
 import 'env_settings_metadata.dart';
 
-class EnvSettingField extends StatelessWidget {
+class EnvSettingField extends StatefulWidget {
   const EnvSettingField({
     super.key,
     required this.meta,
@@ -19,6 +19,48 @@ class EnvSettingField extends StatelessWidget {
   final ValueChanged<String> onChanged;
   final bool enabled;
   final String? error;
+
+  @override
+  State<EnvSettingField> createState() => _EnvSettingFieldState();
+}
+
+class _EnvSettingFieldState extends State<EnvSettingField> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.value ?? '');
+  }
+
+  @override
+  void didUpdateWidget(covariant EnvSettingField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextText = widget.value ?? '';
+    if (_controller.text != nextText) {
+      final oldSelection = _controller.selection;
+      final sameField = oldWidget.meta.key == widget.meta.key &&
+          oldWidget.meta.type == widget.meta.type;
+      final nextSelection = sameField && oldSelection.isValid
+          ? TextSelection(
+              baseOffset: oldSelection.baseOffset.clamp(0, nextText.length),
+              extentOffset: oldSelection.extentOffset.clamp(0, nextText.length),
+              affinity: oldSelection.affinity,
+              isDirectional: oldSelection.isDirectional,
+            )
+          : TextSelection.collapsed(offset: nextText.length);
+      _controller.value = TextEditingValue(
+        text: nextText,
+        selection: nextSelection,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   bool _isTrue(String? value) {
     if (value == null) return false;
@@ -44,6 +86,23 @@ class EnvSettingField extends StatelessWidget {
     }
 
     return '${size.toStringAsFixed(2)} ${units[unitIndex]}';
+  }
+
+  List<TextInputFormatter> _textInputFormattersForKey(String key) {
+    switch (key) {
+      case 'FUNCTIONS_ALLOWED_NETWORK_HOSTS':
+        return [
+          FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z0-9._:\-\[\], ]')),
+        ];
+      case 'PGRST_DB_SCHEMAS':
+        return [
+          FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z0-9_, ]')),
+        ];
+      default:
+        return [
+          FilteringTextInputFormatter.deny(RegExp(r'[\r\n\x00]')),
+        ];
+    }
   }
 
   InputDecoration _fieldDecoration(String? error) {
@@ -88,8 +147,9 @@ class EnvSettingField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final current = value ?? '';
-    switch (meta.type) {
+    final current = widget.value ?? '';
+    final error = widget.error;
+    switch (widget.meta.type) {
       case EnvFieldType.toggle:
         return SizedBox(
           height: 28,
@@ -97,8 +157,8 @@ class EnvSettingField extends StatelessWidget {
             fit: BoxFit.contain,
             child: Switch(
               value: _isTrue(current),
-              onChanged: enabled
-                  ? (v) => onChanged(v ? 'true' : 'false')
+              onChanged: widget.enabled
+                  ? (v) => widget.onChanged(v ? 'true' : 'false')
                   : null,
               activeThumbColor: SupabaseColors.brand,
               inactiveThumbColor: SupabaseColors.textMuted,
@@ -107,7 +167,7 @@ class EnvSettingField extends StatelessWidget {
           ),
         );
       case EnvFieldType.number:
-        final isFileSize = meta.key == 'FILE_SIZE_LIMIT';
+        final isFileSize = widget.meta.key == 'FILE_SIZE_LIMIT';
         final bytes = int.tryParse(current) ?? 0;
         final formattedSize = _formatBytes(bytes);
 
@@ -121,14 +181,11 @@ class EnvSettingField extends StatelessWidget {
                   width: 120,
                   height: 32,
                   child: TextField(
-                    controller: TextEditingController(text: current)
-                      ..selection = TextSelection.collapsed(
-                        offset: current.length,
-                      ),
-                    enabled: enabled,
+                    controller: _controller,
+                    enabled: widget.enabled,
                     keyboardType: TextInputType.number,
                     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    onChanged: onChanged,
+                    onChanged: widget.onChanged,
                     style: const TextStyle(
                       fontSize: 12,
                       fontFamily: 'monospace',
@@ -150,13 +207,10 @@ class EnvSettingField extends StatelessWidget {
                 ],
               ],
             ),
-            if (error != null) _buildFieldError(error!),
+            if (error != null) _buildFieldError(error),
           ],
         );
       case EnvFieldType.text:
-        final formatters = <TextInputFormatter>[
-          FilteringTextInputFormatter.allow(RegExp(r'[a-z0-9_,]')),
-        ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
@@ -164,11 +218,10 @@ class EnvSettingField extends StatelessWidget {
               width: 180,
               height: 32,
               child: TextField(
-                controller: TextEditingController(text: current)
-                  ..selection = TextSelection.collapsed(offset: current.length),
-                enabled: enabled,
-                inputFormatters: formatters,
-                onChanged: onChanged,
+                controller: _controller,
+                enabled: widget.enabled,
+                inputFormatters: _textInputFormattersForKey(widget.meta.key),
+                onChanged: widget.onChanged,
                 style: const TextStyle(
                   fontSize: 12,
                   fontFamily: 'monospace',
@@ -177,7 +230,7 @@ class EnvSettingField extends StatelessWidget {
                 decoration: _fieldDecoration(error),
               ),
             ),
-            if (error != null) _buildFieldError(error!),
+            if (error != null) _buildFieldError(error),
           ],
         );
     }

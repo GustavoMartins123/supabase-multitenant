@@ -37,7 +37,6 @@ const kEnvBooleanKeys = {
   'ENABLE_ANONYMOUS_USERS',
   'ENABLE_PHONE_SIGNUP',
   'ENABLE_PHONE_AUTOCONFIRM',
-  'GOTRUE_EXTERNAL_IMPLICIT_FLOW_ENABLED',
   'ENABLE_IMAGE_TRANSFORMATION',
   'S3_PROTOCOL_ENABLED',
   'VECTOR_BUCKETS_ENABLED',
@@ -121,13 +120,6 @@ const kEnvSettings = [
     label: 'Tamanho mín. da senha',
     description: 'Número mínimo de caracteres para senhas',
     type: EnvFieldType.number,
-    category: 'Tokens e Segurança',
-  ),
-  SettingMeta(
-    key: 'GOTRUE_EXTERNAL_IMPLICIT_FLOW_ENABLED',
-    label: 'Implicit Flow Externo',
-    description: 'Habilitar OAuth implicit flow para provedores externos',
-    type: EnvFieldType.toggle,
     category: 'Tokens e Segurança',
   ),
   SettingMeta(
